@@ -2059,3 +2059,34 @@ func TestMarkAsFailedReconciliation(t *testing.T) {
 		})
 	}
 }
+
+// TestCalculateJobSchedulingInfo_UsesAggregateForRunningDemand checks running
+// info comes from the aggregate and scanned jobs are ignored.
+func TestCalculateJobSchedulingInfo_UsesAggregateForRunningDemand(t *testing.T) {
+	ctx := armadacontext.Background()
+	pool := "aggregate-running-use-pool"
+	pc := testfixtures.PriorityClass0
+	queues := map[string]*api.Queue{"q1": {Name: "q1"}}
+
+	leased := testfixtures.Test1Cpu4GiJob("q1", pc).
+		WithNewRun("executor-1", "node-1", "node-1", pool, 0)
+	phantom := testfixtures.Test1Cpu4GiJob("q1", testfixtures.PriorityClass1).
+		WithNewRun("executor-2", "node-2", "node-2", pool, 0)
+	txn := testfixtures.NewJobDbWithJobs([]*jobdb.Job{leased}).ReadTxn()
+	info, err := (&FairSchedulingAlgo{useRunningAggregateDemand: true}).newCalculateJobSchedulingInfo(
+		ctx, txn, map[string]bool{"executor-1": true, "executor-2": true}, queues,
+		[]*jobdb.Job{phantom}, pool, nil, []string{pool}, nil,
+	)
+	require.NoError(t, err)
+
+	demand := info.demandByQueueAndPriorityClass()["q1"]
+	cpu := demand[pc].GetByNameZeroIfMissing("cpu")
+	require.Equal(t, int64(1), cpu.Value())
+	require.NotContains(t, demand, testfixtures.PriorityClass1)
+	allocatedCpu := info.allocatedByQueueAndPriorityClass["q1"][pc].GetByNameZeroIfMissing("cpu")
+	require.Equal(t, int64(1), allocatedCpu.Value())
+	require.ElementsMatch(t, []*jobdb.Job{leased}, info.jobsByPool[pool])
+	require.ElementsMatch(t, []*jobdb.Job{leased}, info.jobsByExecutorId["executor-1"])
+	require.Empty(t, info.jobsByExecutorId["executor-2"])
+	require.True(t, info.inUsePriorityClasses[pc])
+}
