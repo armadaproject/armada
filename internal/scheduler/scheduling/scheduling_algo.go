@@ -76,6 +76,8 @@ type FairSchedulingAlgo struct {
 	useQueuedAggregateDemand bool
 	// Whether to compare the running aggregate against the scan.
 	compareRunningAggregateDemand bool
+	// Whether running demand is sourced from the aggregate.
+	useRunningAggregateDemand bool
 }
 
 // FairSchedulingAlgoOption configures a scheduling algorithm at construction.
@@ -129,6 +131,7 @@ func NewFairSchedulingAlgo(
 		compareQueuedAggregateDemand:  config.ExperimentalAggregateDemand.Compare,
 		useQueuedAggregateDemand:      config.ExperimentalAggregateDemand.Use,
 		compareRunningAggregateDemand: config.ExperimentalRunningAggregate.Compare,
+		useRunningAggregateDemand:     config.ExperimentalRunningAggregate.Use,
 	}
 	for _, option := range options {
 		option(algo)
@@ -468,15 +471,14 @@ func (l *FairSchedulingAlgo) newFairSchedulingAlgoContext(ctx *armadacontext.Con
 	allPools = append(allPools, poolsSchedulingOntoCurrentPool...)
 	allPools = armadaslices.Unique(allPools)
 
-	leasedJobs := txn.GetAllLeasedJobs()
-	var queuedJobs []*jobdb.Job
-	if l.queuedScanRequired() {
-		queuedJobs = getQueuedJobs(txn, allPools)
+	// Only fetch queued and running jobs when the scan needs them.
+	var allJobs []*jobdb.Job
+	if !l.useRunningAggregateDemand || l.compareRunningAggregateDemand {
+		allJobs = append(allJobs, txn.GetAllLeasedJobs()...)
 	}
-
-	allJobs := make([]*jobdb.Job, 0, len(leasedJobs)+len(queuedJobs))
-	allJobs = append(allJobs, leasedJobs...)
-	allJobs = append(allJobs, queuedJobs...)
+	if l.queuedScanRequired() {
+		allJobs = append(allJobs, getQueuedJobs(txn, allPools)...)
+	}
 
 	activeExecutorsSet := armadamaps.FromSlice(executors,
 		func(ex *schedulerobjects.Executor) string { return ex.Id },
@@ -648,10 +650,9 @@ func (l *FairSchedulingAlgo) newCalculateJobSchedulingInfo(
 		observeJobAggregateLookupDuration(currentPool, time.Since(lookupStart).Seconds())
 	}
 
-	// Running scheduling info, derived from the aggregate. Only read when it is
-	// being compared against the scan.
+	// Running scheduling info, derived from the aggregate.
 	var aggregateRunningInfo *jobdb.SchedulingInfo
-	if l.compareRunningAggregateDemand {
+	if l.compareRunningAggregateDemand || l.useRunningAggregateDemand {
 		knownQueues := make(map[string]bool, len(queues))
 		for name := range queues {
 			knownQueues[name] = true
@@ -685,6 +686,16 @@ func (l *FairSchedulingAlgo) newCalculateJobSchedulingInfo(
 			for pc := range byPriorityClass {
 				info.inUsePriorityClasses[pc] = true
 			}
+		}
+	}
+	if l.useRunningAggregateDemand {
+		info.runningDemandByQueueAndPriorityClass = aggregateRunningInfo.DemandByQueueAndPriorityClass
+		info.allocatedByQueueAndPriorityClass = aggregateRunningInfo.AllocatedByQueueAndPriorityClass
+		info.awayAllocatedByQueueAndPriorityClass = aggregateRunningInfo.AwayAllocatedByQueueAndPriorityClass
+		info.jobsByPool = aggregateRunningInfo.JobsByPool
+		info.jobsByExecutorId = aggregateRunningInfo.JobsByExecutorId
+		for pc := range aggregateRunningInfo.InUsePriorityClasses {
+			info.inUsePriorityClasses[pc] = true
 		}
 	}
 	return info, nil
