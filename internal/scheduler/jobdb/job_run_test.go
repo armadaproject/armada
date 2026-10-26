@@ -119,6 +119,10 @@ func TestJobRun_TestReturned(t *testing.T) {
 	assert.True(t, returnedRun.Returned())
 }
 
+func TestJobRun_Equal_Preempted(t *testing.T) {
+	assert.False(t, baseJobRun.Equal(baseJobRun.WithPreempted(true)))
+}
+
 func TestJobRun_TestRunAttempted(t *testing.T) {
 	attemptedRun := baseJobRun.WithAttempted(true)
 	assert.False(t, baseJobRun.RunAttempted())

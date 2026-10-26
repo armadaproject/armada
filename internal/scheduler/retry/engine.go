@@ -28,9 +28,9 @@ func NewEngine(globalMaxRetries uint) *Engine {
 
 // Counts holds the per-job tallies the engine needs to enforce retry limits.
 type Counts struct {
-	// Failures is the number of genuinely failed runs, including the run being
-	// evaluated. Preempted and lease-returned runs are not failures the job
-	// caused; they are excluded upstream, so they never consume a retry budget.
+	// Failures is the number of failed or preempted runs, including the run that the
+	// engine evaluates. The count excludes lease-returned runs, so a returned lease
+	// never consumes a retry budget.
 	Failures uint32
 }
 
