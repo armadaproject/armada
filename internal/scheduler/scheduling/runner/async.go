@@ -462,7 +462,7 @@ func (r *AsyncSchedulingRunner) updatePreemptedJobs(ctx *armadacontext.Context, 
 	preemptedJobs := make([]*schedulercontext.JobSchedulingContext, 0, len(poolResult.SchedulingResult.PreemptedJobs))
 	for _, preemptedJob := range poolResult.SchedulingResult.PreemptedJobs {
 		currentJob := txn.GetById(preemptedJob.JobId)
-		if isJobActionable(currentJob) {
+		if isRunActionable(currentJob, preemptedJob.Job) {
 			updatedCurrentJob, err := markJobPreempted(currentJob, r.clock.Now())
 			if err != nil {
 				return err
@@ -487,7 +487,7 @@ func (r *AsyncSchedulingRunner) updateReconciliationResult(ctx *armadacontext.Co
 	preemptedJobs := make([]*scheduling.FailedReconciliationResult, 0, len(poolResult.ReconciliationResult.PreemptedJobs))
 	for _, preemptedJob := range poolResult.ReconciliationResult.PreemptedJobs {
 		currentJob := txn.GetById(preemptedJob.Job.Id())
-		if isJobActionable(currentJob) {
+		if isRunActionable(currentJob, preemptedJob.Job) {
 			updatedJob, err := markJobFailedReconciliation(currentJob, r.clock.Now())
 			if err != nil {
 				return err
@@ -503,7 +503,7 @@ func (r *AsyncSchedulingRunner) updateReconciliationResult(ctx *armadacontext.Co
 	failedJobs := make([]*scheduling.FailedReconciliationResult, 0, len(poolResult.ReconciliationResult.FailedJobs))
 	for _, failedJob := range poolResult.ReconciliationResult.FailedJobs {
 		currentJob := txn.GetById(failedJob.Job.Id())
-		if isJobActionable(currentJob) {
+		if isRunActionable(currentJob, failedJob.Job) {
 			updatedJob, err := markJobFailedReconciliation(currentJob, r.clock.Now())
 			if err != nil {
 				return err
@@ -520,6 +520,13 @@ func (r *AsyncSchedulingRunner) updateReconciliationResult(ctx *armadacontext.Co
 
 func isQueuedJobActionable(job *jobdb.Job) bool {
 	return isJobActionable(job) && job.Queued()
+}
+
+// isRunActionable reports whether a decision on the latest run of the job still applies. While the async run computes
+// the result, a cycle can end that run, requeue the job, or lease the job again. Each requeue and each lease increases
+// the queued version, so an equal version shows that the job still has the run that the decision is about.
+func isRunActionable(currentJob *jobdb.Job, resultJob *jobdb.Job) bool {
+	return isJobActionable(currentJob) && currentJob.QueuedVersion() == resultJob.QueuedVersion()
 }
 
 // isJobActionable reports whether a decision on the job still applies. A job that waits for its pod
