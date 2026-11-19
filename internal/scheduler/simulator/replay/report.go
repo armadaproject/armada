@@ -62,15 +62,14 @@ type groupComparison struct {
 }
 
 type comparisonReport struct {
-	Version      int    `json:"version"`
-	Change       string `json:"change"`
-	BinarySHA256 string `json:"binary_sha256"`
-
-	Window      Window            `json:"window"`
-	Allocated   metric            `json:"allocated_cpu_seconds"`
-	Available   metric            `json:"available_cpu_seconds"`
-	Utilisation metric            `json:"cpu_utilisation"`
-	Groups      []groupComparison `json:"groups"`
+	Version      int               `json:"version"`
+	Change       string            `json:"change"`
+	BinarySHA256 string            `json:"binary_sha256"`
+	Window       Window            `json:"window"`
+	Allocated    metric            `json:"allocated_cpu_seconds"`
+	Available    metric            `json:"available_cpu_seconds"`
+	Utilisation  metric            `json:"cpu_utilisation"`
+	Groups       []groupComparison `json:"groups"`
 }
 
 type groupKey struct{ queue, priority string }

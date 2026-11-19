@@ -281,6 +281,8 @@ func (srv *SubmitChecker) Check(ctx *armadacontext.Context, jobs []*jobdb.Job) (
 // an already validated individual job. Empty pools with a nil error indicate
 // that the job does not fit this configuration. The check uses the latest
 // loaded executor snapshot.
+// Replay needs a complete eligibility result, so a pool error fails this
+// check even when another pool can place the job.
 func (srv *SubmitChecker) CheckJobEligibility(ctx *armadacontext.Context, job *jobdb.Job) (pools []string, reason string, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, "", err

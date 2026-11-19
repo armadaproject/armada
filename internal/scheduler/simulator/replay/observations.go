@@ -126,6 +126,8 @@ func checkParquetSchema(path string, row any) error {
 		return err
 	}
 	defer file.Close()
+	// ReadFooter decodes Thrift metadata at the stored offset. Check both
+	// file markers and the footer bounds before passing it that offset.
 	var header [4]byte
 	var trailer [8]byte
 	maxFooterSize := info.Size() - int64(len(header)+len(trailer))

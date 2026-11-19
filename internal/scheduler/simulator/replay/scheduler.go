@@ -282,6 +282,19 @@ func (s *productionScheduler) Complete(ctx context.Context, nowSeconds int64, id
 	return nil
 }
 
+func (s *productionScheduler) removePreemptedRun(job *jobdb.Job) error {
+	run := job.LatestRun()
+	if run == nil {
+		return fmt.Errorf("preempted job %q has no associated run", job.Id())
+	}
+	node := s.nodes[run.NodeId()]
+	if node == nil {
+		return fmt.Errorf("preempted job %q references unknown node %q", job.Id(), run.NodeId())
+	}
+	delete(node.StateByJobRunId, run.Id())
+	return nil
+}
+
 func (s *productionScheduler) Schedule(ctx context.Context, nowSeconds int64) (Decisions, error) {
 	var decisions Decisions
 	if nowSeconds < -maxDurationSeconds || nowSeconds > maxDurationSeconds {
@@ -302,8 +315,9 @@ func (s *productionScheduler) Schedule(ctx context.Context, nowSeconds int64) (D
 	}
 	for _, preempted := range result.GetAllPreemptedJobs() {
 		job := preempted.Job
-		run := job.LatestRun()
-		delete(s.nodes[run.NodeId()].StateByJobRunId, run.Id())
+		if err := s.removePreemptedRun(job); err != nil {
+			return decisions, err
+		}
 		// Retry the same logical job with its original demand. Run history lives
 		// in the replay results and need not be retained in the scheduler index.
 		queued, err := s.db.NewJob(job.Id(), job.Jobset(), job.Queue(), job.Priority(),

@@ -16,6 +16,7 @@ import (
 
 	"github.com/armadaproject/armada/internal/common/armadacontext"
 	"github.com/armadaproject/armada/internal/common/pointer"
+	"github.com/armadaproject/armada/internal/common/types"
 	"github.com/armadaproject/armada/internal/common/util"
 	"github.com/armadaproject/armada/internal/scheduler/configuration"
 	"github.com/armadaproject/armada/internal/scheduler/floatingresources"
@@ -508,6 +509,39 @@ func TestSubmitChecker_CheckJobDbJobs(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSubmitChecker_CheckJobEligibilityFailsWhenOnePoolErrors(t *testing.T) {
+	ctx := armadacontext.Background()
+	config := testfixtures.TestSchedulingConfigWithPools([]configuration.PoolConfig{
+		{Name: "cpu"},
+		{Name: "broken"},
+	})
+	job := testfixtures.Test1Cpu4GiJob("queue", testfixtures.PriorityClass1)
+	priority := job.PriorityClass()
+	// Placement succeeds on the CPU pool. The empty pool tries away
+	// placement and encounters a missing node type.
+	priority.AwayNodeTypes = []types.AwayNodeType{{WellKnownNodeTypeName: "unknown"}}
+	job = job.WithPriorityClass(priority)
+
+	ctrl := gomock.NewController(t)
+	executors := schedulermocks.NewMockExecutorRepository(ctrl)
+	executors.EXPECT().GetExecutors(ctx).Return([]*schedulerobjects.Executor{Executor(SmallNode("cpu"))}, nil)
+	queues := schedulermocks.NewMockQueueCache(ctrl)
+	queues.EXPECT().GetAll(ctx).Return([]*api.Queue{{Name: "queue"}}, nil)
+	checker := NewSubmitChecker(config, configuration.SubmitCheckConfig{}, executors, queues,
+		testfixtures.TestFloatingResources, testfixtures.TestResourceListFactory)
+	require.NoError(t, checker.Initialise(ctx))
+
+	legacy, _, err := checker.Check(ctx, []*jobdb.Job{job})
+	require.NoError(t, err)
+	require.True(t, legacy[job.Id()].isSchedulable)
+	require.Equal(t, []string{"cpu"}, legacy[job.Id()].pools)
+
+	pools, reason, err := checker.CheckJobEligibility(ctx, job)
+	require.ErrorContains(t, err, "pool broken: unknown well-known node type unknown")
+	require.Empty(t, pools)
+	require.Empty(t, reason)
 }
 
 func TestSubmitChecker_Initialise(t *testing.T) {

@@ -31,14 +31,13 @@ const (
 )
 
 type experiment struct {
-	Version                    int    `json:"version"`
-	Workload                   string `json:"workload"`
-	Window                     Window `json:"window"`
-	AcknowledgeUnboundedRounds bool   `json:"acknowledge_unbounded_rounds"`
-	Change                     string `json:"change"`
-
-	A candidate `json:"a"`
-	B candidate `json:"b"`
+	Version                    int       `json:"version"`
+	Workload                   string    `json:"workload"`
+	Window                     Window    `json:"window"`
+	AcknowledgeUnboundedRounds bool      `json:"acknowledge_unbounded_rounds"`
+	Change                     string    `json:"change"`
+	A                          candidate `json:"a"`
+	B                          candidate `json:"b"`
 }
 
 type candidate struct {
