@@ -480,8 +480,10 @@ func isQueuedJobActionable(job *jobdb.Job) bool {
 	return isJobActionable(job) && job.Queued()
 }
 
+// isJobActionable reports whether a decision on the job still applies. A job that waits for its pod
+// to stop already has its outcome, so a decision from an older snapshot must not change it.
 func isJobActionable(job *jobdb.Job) bool {
-	return job != nil && !job.InTerminalState()
+	return job != nil && !job.InTerminalState() && !job.Stopping()
 }
 
 func markJobScheduled(currentJob *jobdb.Job, jctx *schedulercontext.JobSchedulingContext) (*jobdb.Job, error) {
