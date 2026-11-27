@@ -6,11 +6,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	clock "k8s.io/utils/clock/testing"
 
 	"github.com/armadaproject/armada/internal/common/stringinterner"
 	"github.com/armadaproject/armada/internal/common/types"
 	"github.com/armadaproject/armada/internal/scheduler/internaltypes"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
 const (
@@ -181,4 +183,64 @@ func TestDeepCopy(t *testing.T) {
 	run.nodeId = "new nodeId"
 	run.executor = "new executor"
 	assert.Equal(t, expected, actual)
+}
+
+func TestStopRequestFromProto(t *testing.T) {
+	stopRequest := func(cause armadaevents.StopCause) *armadaevents.JobRunStopRequested {
+		return &armadaevents.JobRunStopRequested{
+			JobId:           "job-1",
+			RunId:           "run-1",
+			Cause:           cause,
+			Reason:          "reason",
+			Requestor:       "requestor",
+			PreemptionType:  "fairshare",
+			PreemptingJobId: "preempting-job",
+		}
+	}
+	tests := []struct {
+		name          string
+		proto         *armadaevents.JobRunStopRequested
+		expectedCause StopCause
+		expectedError bool
+	}{
+		{name: "a preemption keeps its cause", proto: stopRequest(armadaevents.StopCause_STOP_CAUSE_PREEMPTION), expectedCause: StopCausePreemption},
+		{name: "a cancellation keeps its cause", proto: stopRequest(armadaevents.StopCause_STOP_CAUSE_CANCELLATION), expectedCause: StopCauseCancellation},
+		{name: "an unknown cause is an error", proto: stopRequest(armadaevents.StopCause_STOP_CAUSE_UNSPECIFIED), expectedError: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			converted, err := stopRequestFromProto(tc.proto)
+			if tc.expectedError {
+				assert.EqualError(t, err, "stop request of run run-1 has the unknown cause STOP_CAUSE_UNSPECIFIED")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, &StopRequest{
+				Cause:           tc.expectedCause,
+				Reason:          "reason",
+				Requestor:       "requestor",
+				PreemptionType:  "fairshare",
+				PreemptingJobId: "preempting-job",
+			}, converted)
+		})
+	}
+}
+
+func TestJobRun_Equal_StopRequest(t *testing.T) {
+	preemption := &StopRequest{Cause: StopCausePreemption}
+	tests := []struct {
+		name     string
+		a, b     *StopRequest
+		expected bool
+	}{
+		{name: "two runs without a stop request are equal", expected: true},
+		{name: "a stop request makes a run different", a: preemption, expected: false},
+		{name: "equal stop requests are equal", a: preemption, b: &StopRequest{Cause: StopCausePreemption}, expected: true},
+		{name: "a different cause makes a run different", a: preemption, b: &StopRequest{Cause: StopCauseCancellation}, expected: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, baseJobRun.WithStopRequest(tc.a).Equal(baseJobRun.WithStopRequest(tc.b)))
+		})
+	}
 }

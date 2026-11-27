@@ -7,6 +7,8 @@ import (
 	"github.com/hashicorp/go-multierror"
 	"github.com/pkg/errors"
 	"k8s.io/utils/ptr"
+
+	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
 // JobRun is the scheduler-internal representation of a job run.
@@ -73,6 +75,53 @@ type JobRun struct {
 	returned bool
 	// True if the job has been returned and the job was given a chance to run.
 	runAttempted bool
+	// The first request to stop this run, or nil. The run and the job end after the pod stops.
+	stopRequest *StopRequest
+}
+
+// StopCause is the cause of a stop request.
+type StopCause string
+
+const (
+	StopCausePreemption   StopCause = "preemption"
+	StopCauseCancellation StopCause = "cancellation"
+)
+
+// StopRequest is the request of the scheduler to stop a run of a job that it preempts or cancels.
+// It holds all the data that ends the job after the pod of the run stops.
+type StopRequest struct {
+	Cause           StopCause
+	Reason          string
+	Requestor       string
+	PreemptionType  string
+	PreemptingJobId string
+}
+
+// stopRequestFromProto converts a stored stop request. It returns an error for an unknown cause.
+func stopRequestFromProto(stopRequest *armadaevents.JobRunStopRequested) (*StopRequest, error) {
+	var cause StopCause
+	switch stopRequest.Cause {
+	case armadaevents.StopCause_STOP_CAUSE_PREEMPTION:
+		cause = StopCausePreemption
+	case armadaevents.StopCause_STOP_CAUSE_CANCELLATION:
+		cause = StopCauseCancellation
+	default:
+		return nil, errors.Errorf("stop request of run %s has the unknown cause %s", stopRequest.RunId, stopRequest.Cause)
+	}
+	return &StopRequest{
+		Cause:           cause,
+		Reason:          stopRequest.Reason,
+		Requestor:       stopRequest.Requestor,
+		PreemptionType:  stopRequest.PreemptionType,
+		PreemptingJobId: stopRequest.PreemptingJobId,
+	}, nil
+}
+
+func (r *StopRequest) equal(other *StopRequest) bool {
+	if r == nil || other == nil {
+		return r == other
+	}
+	return *r == *other
 }
 
 func (run *JobRun) String() string {
@@ -214,6 +263,11 @@ func (run *JobRun) Equal(other *JobRun) bool {
 		return false
 	}
 	if !ptr.Equal(run.preemptUser, other.preemptUser) {
+		return false
+	}
+	// A decision that only adds a stop request must count as a change, so that the
+	// scheduler stores the job.
+	if !run.stopRequest.equal(other.stopRequest) {
 		return false
 	}
 	return true
@@ -451,6 +505,18 @@ func (run *JobRun) PreemptRequested() bool {
 func (run *JobRun) WithPreemptRequested(preemptRequested bool) *JobRun {
 	run = run.DeepCopy()
 	run.preemptRequested = preemptRequested
+	return run
+}
+
+// StopRequest returns the first request to stop this run, or nil.
+func (run *JobRun) StopRequest() *StopRequest {
+	return run.stopRequest
+}
+
+// WithStopRequest returns a copy of the job run with the stop request updated.
+func (run *JobRun) WithStopRequest(stopRequest *StopRequest) *JobRun {
+	run = run.DeepCopy()
+	run.stopRequest = stopRequest
 	return run
 }
 
