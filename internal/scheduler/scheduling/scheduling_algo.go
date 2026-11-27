@@ -418,7 +418,7 @@ func (l *FairSchedulingAlgo) reconcilePoolJobs(config configuration.PoolConfig, 
 
 		for _, job := range jobs {
 			_, alreadyProcessed := jobsUpdated[job.Id()]
-			if alreadyProcessed || job.InTerminalState() || !job.PriorityClass().Preemptible {
+			if alreadyProcessed || job.InTerminalState() || job.Stopping() || !job.PriorityClass().Preemptible {
 				continue
 			}
 
@@ -691,6 +691,9 @@ func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Conte
 		if job.InTerminalState() {
 			continue
 		}
+		// The resources of a job that stops for a preemption belong to the job that replaces it.
+		// The job stays in jobsByPool and jobsByExecutorId, so that the checks of its run see it.
+		resourcesReleased := job.StoppingForPreemption()
 
 		inUsePriorityClasses[job.PriorityClassName()] = true
 
@@ -714,7 +717,7 @@ func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Conte
 					pcName := job.PriorityClassName()
 					queueResources[pcName] = queueResources[pcName].Add(job.AllResourceRequirements())
 				}
-			} else {
+			} else if !resourcesReleased {
 				queueResources, ok := runningDemandByQueueAndPriorityClass[job.Queue()]
 				if !ok {
 					queueResources = map[string]internaltypes.ResourceList{}
@@ -755,7 +758,7 @@ func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Conte
 			continue
 		}
 
-		if _, isActive := activeExecutorsSet[executorId]; isActive {
+		if _, isActive := activeExecutorsSet[executorId]; isActive && !resourcesReleased {
 			if pool == currentPool {
 				allocation := allocatedByQueueAndPriorityClass[queue.Name]
 				if allocation == nil {
@@ -1167,7 +1170,8 @@ func populateNodeDb(poolConfig configuration.PoolConfig, nodeDb *nodedb.NodeDb, 
 	allocatedByNodeId := make(map[string]internaltypes.ResourceList, len(nodes))
 	allocatedToOtherPoolsByNodeId := make(map[string]internaltypes.ResourceList, len(nodes))
 	for _, job := range currentPoolJobs {
-		if job.InTerminalState() || !job.HasRuns() {
+		// The node gives the resources of a job that stops for a preemption to the job that replaces it.
+		if job.InTerminalState() || !job.HasRuns() || job.StoppingForPreemption() {
 			continue
 		}
 		nodeId := job.LatestRun().NodeId()
@@ -1187,7 +1191,7 @@ func populateNodeDb(poolConfig configuration.PoolConfig, nodeDb *nodedb.NodeDb, 
 		allocatedByNodeId[nodeId] = allocatedByNodeId[nodeId].Add(job.KubernetesResourceRequirements())
 	}
 	for _, job := range otherPoolsJobs {
-		if job.InTerminalState() || !job.HasRuns() {
+		if job.InTerminalState() || !job.HasRuns() || job.StoppingForPreemption() {
 			continue
 		}
 		nodeId := job.LatestRun().NodeId()
@@ -1285,7 +1289,9 @@ func (l *FairSchedulingAlgo) filterLaggingExecutors(
 
 		var numUnacknowledgedJobs uint
 		for _, leasedJob := range leasedJobs {
-			if leasedJob.HasRuns() && !leasedJob.InTerminalState() {
+			// The executor already acknowledged the run of a job that stops, and the lease API
+			// never sends that run again.
+			if leasedJob.HasRuns() && !leasedJob.InTerminalState() && !leasedJob.Stopping() {
 				if !executorRunIds[leasedJob.LatestRun().Id()] {
 					numUnacknowledgedJobs++
 				}

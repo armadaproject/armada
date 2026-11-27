@@ -615,6 +615,23 @@ func TestSchedule_Errors_WhenInformationMissingFromState(t *testing.T) {
 	assert.True(t, result.scheduled)
 }
 
+func TestPreemptingNodeScheduler_IsJobPreemptionCandidate(t *testing.T) {
+	running := createTestCpuJob("A", 1).WithQueued(false).WithNewRun("executor", "node", "node", testfixtures.TestPool, 0)
+	tests := []struct {
+		name     string
+		job      *jobdb.Job
+		expected bool
+	}{
+		{name: "a running preemptible job is a candidate", job: running, expected: true},
+		{name: "a job in Stopping is not a candidate", job: running.WithUpdatedRun(running.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: jobdb.StopCausePreemption})), expected: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, (&PreemptingNodeScheduler{}).isJobPreemptionCandidate(tc.job, nil))
+		})
+	}
+}
+
 func TestIsTooLargeToEvict(t *testing.T) {
 	job := testfixtures.Test1Cpu4GiJob("test", testfixtures.PriorityClass1)
 
@@ -651,6 +668,7 @@ func TestSchedule_GangPreemption(t *testing.T) {
 		sibling               *jobdb.Job
 		disableGangPreemption bool
 		siblingEvicted        bool
+		siblingStopping       bool
 		higherPriority        bool
 		expectPreemptions     int
 	}{
@@ -672,6 +690,9 @@ func TestSchedule_GangPreemption(t *testing.T) {
 		"evicted sibling prevents preemption": {
 			sibling: gang[1], siblingEvicted: true,
 		},
+		"a stopping sibling leaves the other member preemptible": {
+			sibling: gang[1], siblingStopping: true, expectPreemptions: 1,
+		},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -684,6 +705,9 @@ func TestSchedule_GangPreemption(t *testing.T) {
 				siblingPriority = testfixtures.TestPriorityClasses[testfixtures.PriorityClass3].Priority
 			}
 			sibling := tc.sibling.WithNewRun(nodes[1].GetExecutor(), nodes[1].GetId(), nodes[1].GetName(), testfixtures.TestPool, siblingPriority)
+			if tc.siblingStopping {
+				sibling = sibling.WithQueued(false).WithUpdatedRun(sibling.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: jobdb.StopCauseCancellation}))
+			}
 			jobs := []*jobdb.Job{local, sibling}
 			jobDb := testfixtures.NewJobDbWithJobs(jobs)
 			nodeDb, err := NewNodeDb(testfixtures.TestSchedulingConfig())

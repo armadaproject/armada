@@ -171,7 +171,7 @@ func (r *RunNodeReconciler) getJobsToReconcileByNodeId(txn *jobdb.Txn) map[strin
 	activeJobByNodeId := map[string][]*jobdb.Job{}
 	jobs := txn.GetAllLeasedJobs()
 	for _, job := range jobs {
-		if job.InTerminalState() || job.Queued() || job.LatestRun() == nil {
+		if job.InTerminalState() || job.Queued() || job.LatestRun() == nil || job.Stopping() {
 			continue
 		}
 
