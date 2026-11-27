@@ -240,3 +240,40 @@ func createPod() *v1.Pod {
 		},
 	}
 }
+
+// submitDuringPodRead is a cluster context that ends the submission of a run while the processor
+// reads the pods. The returned pod list is the one from before the submission.
+type submitDuringPodRead struct {
+	*fakecontext.SyncFakeClusterContext
+	submit func()
+}
+
+func (c *submitDuringPodRead) GetBatchPods() ([]*v1.Pod, error) {
+	pods, err := c.SyncFakeClusterContext.GetBatchPods()
+	if c.submit != nil {
+		c.submit()
+		c.submit = nil
+	}
+	return pods, err
+}
+
+// TestRun_RemoveRunProcessor_KeepsACancelledRunWhoseSubmissionEndsDuringThePodRead provokes the race
+// in which a submission ends between the read of the runs and the read of the pods.
+func TestRun_RemoveRunProcessor_KeepsACancelledRunWhoseSubmissionEndsDuringThePodRead(t *testing.T) {
+	pod := createPod()
+	runMeta, err := job.ExtractJobRunMeta(pod)
+	require.NoError(t, err)
+	jobRunState := job.NewJobRunStateStoreWithInitialState([]*job.RunState{{Meta: runMeta, Phase: job.Submitting, CancelRequested: true}})
+	clusterContext := &submitDuringPodRead{SyncFakeClusterContext: fakecontext.NewSyncFakeClusterContext()}
+	clusterContext.submit = func() {
+		_, err := clusterContext.SubmitPod(pod, "test", []string{})
+		require.NoError(t, err)
+		jobRunState.ReportSuccessfulSubmission(runMeta.RunId)
+	}
+	processor := NewRemoveRunProcessor(clusterContext, jobRunState, mocks.NewFakeEventReporter(), reporter.NewDebugMessageRenderer(clusterContext, testDebugConfig()))
+
+	processor.Run()
+
+	require.NotNil(t, jobRunState.Get(runMeta.RunId), "the run keeps its cancellation, so the next pass deletes the new pod")
+	assert.Equal(t, job.SuccessfulSubmission, jobRunState.Get(runMeta.RunId).Phase)
+}
