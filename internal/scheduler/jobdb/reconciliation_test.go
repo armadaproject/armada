@@ -2,6 +2,7 @@ package jobdb
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -9,6 +10,7 @@ import (
 	protoutil "github.com/armadaproject/armada/internal/common/proto"
 	"github.com/armadaproject/armada/internal/scheduler/database"
 	schedulerobjects "github.com/armadaproject/armada/internal/scheduler/schedulerobjects"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
 var testSchedulingInfoBytes = protoutil.MustMarshall(&schedulerobjects.JobSchedulingInfo{
@@ -135,4 +137,45 @@ func TestReconcileJobDifferences_InitialLoadWithCancelReason(t *testing.T) {
 	require.NotNil(t, jst.Job)
 	require.NotNil(t, jst.Job.CancelReason())
 	assert.Equal(t, cancelReason, *jst.Job.CancelReason())
+}
+
+func TestReconcileRunDifferences_StopRequestAndStopTime(t *testing.T) {
+	stopTime := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	earlier := stopTime.Add(-time.Minute)
+	stored := &StopRequest{Cause: StopCausePreemption, Reason: "stored"}
+	storedBytes := protoutil.MustMarshall(&armadaevents.JobRunStopRequested{
+		JobId:  baseJobRun.JobId(),
+		RunId:  baseJobRun.Id(),
+		Cause:  armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+		Reason: "stored",
+	})
+	dbRun := func(stopRequest []byte, terminatedTimestamp *time.Time) *database.Run {
+		return &database.Run{RunID: baseJobRun.Id(), JobID: baseJobRun.JobId(), StopRequest: stopRequest, TerminatedTimestamp: terminatedTimestamp}
+	}
+	tests := []struct {
+		name                string
+		jobRun              *JobRun
+		dbRun               *database.Run
+		expectedStopRequest *StopRequest
+		expectedStopTime    *time.Time
+	}{
+		{name: "a new run gets its stored stop request", dbRun: dbRun(storedBytes, nil), expectedStopRequest: stored},
+		{name: "the stored stop request replaces a request in memory", jobRun: baseJobRun.WithStopRequest(&StopRequest{Cause: StopCauseCancellation}), dbRun: dbRun(storedBytes, nil), expectedStopRequest: stored},
+		{name: "a run that is not terminal gets its stop time", jobRun: baseJobRun, dbRun: dbRun(nil, &stopTime), expectedStopTime: &stopTime},
+		{name: "a run with an end time keeps it", jobRun: baseJobRun.WithTerminatedTime(&earlier), dbRun: dbRun(nil, &stopTime), expectedStopTime: &earlier},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rst, err := NewTestJobDb().reconcileRunDifferences(tc.jobRun, tc.dbRun)
+			require.NoError(t, err)
+			assert.Equal(t, tc.expectedStopRequest, rst.JobRun.StopRequest())
+			assert.Equal(t, tc.expectedStopTime, rst.JobRun.TerminatedTime())
+		})
+	}
+}
+
+func TestReconcileRunDifferences_UndecodableStopRequestIsAnError(t *testing.T) {
+	dbRun := &database.Run{RunID: baseJobRun.Id(), JobID: baseJobRun.JobId(), StopRequest: []byte("not a proto")}
+	_, err := NewTestJobDb().reconcileRunDifferences(baseJobRun, dbRun)
+	assert.ErrorContains(t, err, baseJobRun.Id())
 }
