@@ -169,15 +169,13 @@ go mod tidy -diff
 
 `mage lintCheck` runs golangci-lint with [`.golangci.yml`](../.golangci.yml) and fails on formatting drift as well as lint findings. Use the version pinned in [`tools.yaml`](../tools.yaml), which the [Go lint workflow](../.github/workflows/lint.yml) also uses. Mage also accepts newer stable releases, but they can give different results from CI.
 
-To install it, follow [Step 2 of the published developer guide](https://armadaproject.io/docs/developer-guide#step-2-set-up-mage-and-the-build-tools), then run `golangci-lint --version` to check that your shell finds the pinned version. If `mage BootstrapTools` skips a missing or wrong binary because its record already lists the tool, run `go install` with the package path and version from `tools.yaml`.
+To install it, follow [Step 2 of the published developer guide](https://armadaproject.io/docs/developer-guide#step-2-set-up-mage-and-the-build-tools), then run `golangci-lint --version` to check that your shell finds the pinned version. If native `mage lintCheck` prints a reinstall command, run it from the repository root.
 
 With `TESTS_IN_DOCKER=true`, Mage lints inside a Go container and skips the version check. The container runs the golangci-lint from the first `GOPATH` entry's `bin` folder, so that binary must be a Linux build.
 
 `mage lintFix` applies the available fixes, including formatting, in place. Review its changes before committing.
 
 `go mod tidy -diff` prints the changes that `go mod tidy` would make to `go.mod` and `go.sum` and fails if there are any. Builds and tests can pass despite this drift, for example when a module that tests import directly is still marked `// indirect`. Run `go mod tidy` to apply the changes, then review them.
-
-Before a manual reinstall from Armada’s root, set `GOTOOLCHAIN` to the output of `go env GOVERSION` (`local` for a development compiler) and confirm that `GOWORK=off go list -m` succeeds with that setting. For an incompatible Go build, use the reinstall command printed by native `mage lintCheck`.
 
 ### Other CI checks
 

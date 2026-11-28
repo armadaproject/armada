@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	goversion "go/version"
+	"os"
 	"strings"
 
 	semver "github.com/Masterminds/semver/v3"
@@ -12,8 +13,6 @@ import (
 )
 
 const golangciLintModule = "github.com/golangci/golangci-lint/v2/cmd/golangci-lint"
-
-const golangciLintInstallHint = "run `mage BootstrapTools` and put Go's tool folder ($(go env GOPATH)/bin, or GOBIN if set) first on your PATH"
 
 // Extract the golangci-lint version pinned in tools.yaml. The Go lint workflow pins the same version separately.
 func golangciLintPinnedVersion() (*semver.Version, error) {
@@ -29,12 +28,8 @@ func golangciLintPinnedVersion() (*semver.Version, error) {
 	return nil, errors.Errorf("%s not found in tools.yaml", golangciLintModule)
 }
 
-func golangciLintVersions() (*semver.Version, string, error) {
-	output, err := golangcilintOutput("--version")
-	if err != nil {
-		return nil, "", errors.Wrap(err, "error running version cmd")
-	}
-	fields := strings.Fields(string(output))
+func parseGolangciLintVersion(output string) (*semver.Version, string, error) {
+	fields := strings.Fields(output)
 	if len(fields) < 4 {
 		return nil, "", errors.Errorf("unexpected version cmd output: %s", output)
 	}
@@ -58,30 +53,47 @@ func golangciLintCheck() error {
 	if err != nil {
 		return errors.Wrap(err, "error getting pinned version")
 	}
-	release, buildGo, err := golangciLintVersions()
+	output, err := golangcilintOutput("--version")
 	if err != nil {
-		return errors.Wrapf(err, "error getting version; to install golangci-lint %v, %s", pinned, golangciLintInstallHint)
+		return golangciLintReinstallError(errors.Wrap(err, "running golangci-lint --version"), pinned)
+	}
+	release, buildGo, err := parseGolangciLintVersion(output)
+	if err != nil {
+		return golangciLintReinstallError(err, pinned)
 	}
 	if err := constraintCheck(release, ">= "+pinned.String(), "golangci-lint"); err != nil {
-		return errors.Wrapf(err, "to install golangci-lint %v, %s", pinned, golangciLintInstallHint)
+		return golangciLintReinstallError(err, pinned)
+	}
+	if buildGo == "" {
+		fmt.Fprintln(os.Stderr, "Warning: could not determine the Go version used to build golangci-lint. Continuing with lint.")
+		return nil
 	}
 	requiredGo, err := goModuleLanguageVersion()
 	if err != nil {
 		return errors.Wrap(err, "reading Go language version for golangci-lint")
 	}
 	// Match golangci-lint's compatibility check, which compares language versions.
-	if buildGo != "" && goversion.Compare(buildGo, requiredGo) >= 0 {
-		return nil
+	if goversion.Compare(buildGo, requiredGo) < 0 {
+		return golangciLintReinstallError(fmt.Errorf("golangci-lint was built with %s. Armada requires Go language version %s", buildGo, requiredGo), pinned)
 	}
-	problem := fmt.Sprintf("golangci-lint was built with %s but Armada requires %s", buildGo, requiredGo)
-	if buildGo == "" {
-		problem = "could not determine the Go version used to build golangci-lint"
-	}
+	return nil
+}
+
+func golangciLintReinstallError(problem error, pinned *semver.Version) error {
 	toolchain, err := armadaGoToolchain()
 	if err != nil {
 		return fmt.Errorf("%s. Could not select Go for reinstall: %w", problem, err)
 	}
-	return fmt.Errorf("%s. From the repository root, reinstall it with `GOTOOLCHAIN=%s go install %s@v%s` and put the install directory first on PATH", problem, toolchain, golangciLintModule, pinned)
+	command := golangciLintReinstallCommand(toolchain, pinned.String(), onWindows())
+	return fmt.Errorf("%s. From the repository root, reinstall it with `%s` and put the install directory first on PATH", problem, command)
+}
+
+func golangciLintReinstallCommand(toolchain, release string, windows bool) string {
+	install := fmt.Sprintf("go install %s@v%s", golangciLintModule, release)
+	if windows {
+		return fmt.Sprintf(`cmd.exe /C "set GOTOOLCHAIN=%s&& %s"`, toolchain, install)
+	}
+	return fmt.Sprintf("GOTOOLCHAIN=%s %s", toolchain, install)
 }
 
 // Fixing Linting
