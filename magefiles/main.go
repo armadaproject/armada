@@ -77,7 +77,7 @@ func BootstrapTools() error {
 			return err
 		}
 
-		installEnv := toolchain.environment()
+		installEnv := map[string]string{"GOTOOLCHAIN": toolchain}
 		if isGitHubActions() {
 			for _, cache := range []string{"GOMODCACHE", "GOCACHE"} {
 				path, err := os.MkdirTemp("", cache)
@@ -88,7 +88,7 @@ func BootstrapTools() error {
 			}
 
 			defer func() {
-				if err := toolchain.runWith(installEnv, "clean", "-cache", "-modcache"); err != nil {
+				if err := goRunWith(installEnv, "clean", "-cache", "-modcache"); err != nil {
 					fmt.Printf("Error occurred while running 'go clean': %v\n", err)
 				}
 			}()
@@ -96,7 +96,7 @@ func BootstrapTools() error {
 
 		for _, requiredTool := range requiredTools.Tools {
 			if !installedToolsMap[requiredTool] {
-				if err := toolchain.runWith(installEnv, "install", requiredTool); err != nil {
+				if err := goRunWith(installEnv, "install", requiredTool); err != nil {
 					return err
 				}
 				installedTools.Tools = append(installedTools.Tools, requiredTool)

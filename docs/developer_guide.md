@@ -121,7 +121,7 @@ The broad Go check used by CI is:
 mage -v tests
 ```
 
-The [runner](../magefiles/tests.go) requires Docker and image access, starts Redis and Postgres, and installs test tooling if missing. It covers packages under `cmd`, `pkg`, and `internal` as well as the `magefiles` package. It writes reports under `test-reports/`. CI calls this “Golang Unit Tests”, but it uses services and does not run the YAML integration suites or UI tests.
+The [runner](../magefiles/tests.go) requires Docker and image access, starts Redis and Postgres, and installs test tooling if missing. It covers `cmd`, `pkg` and `internal` packages and writes reports under `test-reports/`. CI calls this “Golang Unit Tests”, but it uses services and does not run the YAML integration suites or UI tests.
 
 The runner uses container names `redis` and `postgres` and ports `6379` and `5432`, which overlap the development stacks. Stop your own stack first and check for existing containers or listeners; remove only containers you created.
 
@@ -169,7 +169,7 @@ go mod tidy -diff
 
 `mage lintCheck` runs golangci-lint with [`.golangci.yml`](../.golangci.yml) and fails on formatting drift as well as lint findings. Use the version pinned in [`tools.yaml`](../tools.yaml), which the [Go lint workflow](../.github/workflows/lint.yml) also uses. Mage also accepts newer stable releases, but they can give different results from CI.
 
-To install it, follow [Step 2 of the published developer guide](https://armadaproject.io/docs/developer-guide#step-2-set-up-mage-and-the-build-tools), then run `golangci-lint --version` to check that your shell finds the pinned version. If native `mage lintCheck` prints a reinstall command, run it from the repository root.
+To install it, follow [Step 2 of the published developer guide](https://armadaproject.io/docs/developer-guide#step-2-set-up-mage-and-the-build-tools), then run `golangci-lint --version` to check that your shell finds the pinned version. If native `mage lintCheck` suggests `mage reinstallGolangciLint`, run it from the repository root to rebuild the pinned release with Armada’s selected Go compiler.
 
 With `TESTS_IN_DOCKER=true`, Mage lints inside a Go container and skips the version check. The container runs the golangci-lint from the first `GOPATH` entry's `bin` folder, so that binary must be a Linux build.
 

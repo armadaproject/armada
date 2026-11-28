@@ -96,7 +96,7 @@ func ReinstallGolangciLint() error {
 	if err != nil {
 		return err
 	}
-	return toolchain.runWith(toolchain.environment(), "install", golangciLintModule+"@v"+pinned.String())
+	return goRunWith(map[string]string{"GOTOOLCHAIN": toolchain}, "install", golangciLintModule+"@v"+pinned.String())
 }
 
 // Fixing Linting
