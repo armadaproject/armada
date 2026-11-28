@@ -72,19 +72,29 @@ func BootstrapTools() error {
 	}
 
 	if len(requiredTools.Tools) > 0 {
-		var envPaths map[string]string
+		// Use the toolchain selected in Armada for each versioned install.
+		toolchain, err := goEnv("GOVERSION")
+		if err != nil {
+			return fmt.Errorf("error selecting the Armada Go toolchain for tools: %w", err)
+		}
+		// Validate the selected compiler against Armada's go.mod, even in a workspace.
+		moduleEnv := map[string]string{"GOTOOLCHAIN": toolchain, "GOWORK": "off"}
+		if err := goRunWith(moduleEnv, "list", "-m"); err != nil {
+			return fmt.Errorf("error loading the Armada Go module for tool installation: %w", err)
+		}
+
+		installEnv := map[string]string{"GOTOOLCHAIN": toolchain}
 		if isGitHubActions() {
-			envPaths = make(map[string]string)
 			for _, cache := range []string{"GOMODCACHE", "GOCACHE"} {
 				path, err := os.MkdirTemp("", cache)
 				if err != nil {
 					return fmt.Errorf("error creating temporary %s directory: %w", cache, err)
 				}
-				envPaths[cache] = path
+				installEnv[cache] = path
 			}
 
 			defer func() {
-				if err := goRunWith(envPaths, "clean", "-cache", "-modcache"); err != nil {
+				if err := goRunWith(installEnv, "clean", "-cache", "-modcache"); err != nil {
 					fmt.Printf("Error occurred while running 'go clean': %v\n", err)
 				}
 			}()
@@ -92,7 +102,7 @@ func BootstrapTools() error {
 
 		for _, requiredTool := range requiredTools.Tools {
 			if !installedToolsMap[requiredTool] {
-				if err := goRunWith(envPaths, "install", requiredTool); err != nil {
+				if err := goRunWith(installEnv, "install", requiredTool); err != nil {
 					return err
 				}
 				installedTools.Tools = append(installedTools.Tools, requiredTool)

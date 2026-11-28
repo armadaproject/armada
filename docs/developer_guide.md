@@ -167,7 +167,20 @@ mage lintCheck
 go mod tidy -diff
 ```
 
-`mage lintCheck` runs golangci-lint across the repository with [`.golangci.yml`](../.golangci.yml), whose formatters make it fail on formatting drift as well as lint findings. It needs the golangci-lint version pinned in [`tools.yaml`](../tools.yaml) first on your `PATH`, which [Step 2 of the published developer guide](https://armadaproject.io/docs/developer-guide#step-2-set-up-mage-and-the-build-tools) installs; with another version or none, it fails before linting and says how to install it. `mage lintFix` applies the available fixes, including formatting, in place; review its changes before committing.
+`mage lintCheck` runs golangci-lint across the repository with [`.golangci.yml`](../.golangci.yml), whose formatters make it fail on formatting drift as well as lint findings. For host linting, use the release pinned in [`tools.yaml`](../tools.yaml) to match CI. [Step 2 of the published developer guide](https://armadaproject.io/docs/developer-guide#step-2-set-up-mage-and-the-build-tools) shows how to install it and put Go's tool directory first on your `PATH`.
+
+If the pinned linter is missing, has the wrong release, or was built with a Go version older than Armada requires, reinstall just that tool from the repository root. Use the full package path and version from `tools.yaml`. This uses the toolchain selected for Armada and replaces the binary even if the bootstrap registry already lists the pin.
+
+```bash
+armada_go=$(go env GOVERSION) &&
+  GOTOOLCHAIN="$armada_go" GOWORK=off go list -m >/dev/null &&
+  GOTOOLCHAIN="$armada_go" go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0 &&
+  golangci-lint --version
+```
+
+The version output shows both the golangci-lint release and the Go compiler that built it.
+
+`mage lintFix` applies the available fixes, including formatting, in place. Review its changes before committing.
 
 `go mod tidy -diff` prints the changes that `go mod tidy` would make to `go.mod` and `go.sum` and fails if there are any. Builds and tests can pass despite this drift, for example when a module that tests import directly is still marked `// indirect`. Run `go mod tidy` to apply the changes, then review them.
 
