@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	goversion "go/version"
 	"strings"
 
 	semver "github.com/Masterminds/semver/v3"
@@ -28,37 +29,59 @@ func golangciLintPinnedVersion() (*semver.Version, error) {
 	return nil, errors.Errorf("%s not found in tools.yaml", golangciLintModule)
 }
 
-// Extract the version of golangci-lint
-func golangciLintVersion() (*semver.Version, error) {
+func golangciLintVersions() (*semver.Version, string, error) {
 	output, err := golangcilintOutput("--version")
 	if err != nil {
-		return nil, errors.Wrap(err, "error running version cmd")
+		return nil, "", errors.Wrap(err, "error running version cmd")
 	}
 	fields := strings.Fields(string(output))
 	if len(fields) < 4 {
-		return nil, errors.Errorf("unexpected version cmd output: %s", output)
+		return nil, "", errors.Errorf("unexpected version cmd output: %s", output)
 	}
-	version, err := semver.NewVersion(strings.TrimPrefix(fields[3], "v")) // adjusted index and removed prefix 'v'
+	release, err := semver.NewVersion(strings.TrimPrefix(fields[3], "v"))
 	if err != nil {
-		return nil, errors.Wrap(err, "error parsing version")
+		return nil, "", errors.Wrap(err, "error parsing version")
 	}
-	return version, nil
+	_, build, _ := strings.Cut(output, " built with ")
+	build, _, _ = strings.Cut(build, " from ")
+	for field := range strings.FieldsSeq(build) {
+		if lang := goversion.Lang(field); lang != "" {
+			return release, lang, nil
+		}
+	}
+	return release, "", nil
 }
 
-// Check that native golangci-lint is at least the version pinned in tools.yaml
+// Check the native golangci-lint release and its Go language version.
 func golangciLintCheck() error {
 	pinned, err := golangciLintPinnedVersion()
 	if err != nil {
 		return errors.Wrap(err, "error getting pinned version")
 	}
-	version, err := golangciLintVersion()
+	release, buildGo, err := golangciLintVersions()
 	if err != nil {
 		return errors.Wrapf(err, "error getting version; to install golangci-lint %v, %s", pinned, golangciLintInstallHint)
 	}
-	if err := constraintCheck(version, ">= "+pinned.String(), "golangci-lint"); err != nil {
+	if err := constraintCheck(release, ">= "+pinned.String(), "golangci-lint"); err != nil {
 		return errors.Wrapf(err, "to install golangci-lint %v, %s", pinned, golangciLintInstallHint)
 	}
-	return nil
+	requiredGo, err := goModuleLanguageVersion()
+	if err != nil {
+		return errors.Wrap(err, "reading Go language version for golangci-lint")
+	}
+	// Match golangci-lint's compatibility check, which compares language versions.
+	if buildGo != "" && goversion.Compare(buildGo, requiredGo) >= 0 {
+		return nil
+	}
+	problem := fmt.Sprintf("golangci-lint was built with %s but Armada requires %s", buildGo, requiredGo)
+	if buildGo == "" {
+		problem = "could not determine the Go version used to build golangci-lint"
+	}
+	toolchain, err := armadaGoToolchain()
+	if err != nil {
+		return fmt.Errorf("%s. Could not select Go for reinstall: %w", problem, err)
+	}
+	return fmt.Errorf("%s. From the repository root, reinstall it with `GOTOOLCHAIN=%s go install %s@v%s` and put the install directory first on PATH", problem, toolchain, golangciLintModule, pinned)
 }
 
 // Fixing Linting

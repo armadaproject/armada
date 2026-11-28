@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"go/version"
 	"os"
 	"os/exec"
 	"strings"
@@ -64,6 +66,39 @@ func goCheck() error {
 
 func goEnv(name string) (string, error) {
 	return goOutput("env", name)
+}
+
+func armadaGoToolchain() (string, error) {
+	toolchain, err := goEnv("GOVERSION")
+	if err != nil {
+		return "", fmt.Errorf("selecting the Armada Go toolchain: %w", err)
+	}
+	if strings.HasPrefix(toolchain, "devel ") {
+		// The bundled development compiler has no selectable toolchain name.
+		toolchain = "local"
+	}
+	// Validate the selected compiler against Armada's go.mod, even in a workspace.
+	moduleEnv := map[string]string{"GOTOOLCHAIN": toolchain, "GOWORK": "off"}
+	if err := goRunWith(moduleEnv, "list", "-m"); err != nil {
+		return "", fmt.Errorf("loading the Armada Go module: %w", err)
+	}
+	return toolchain, nil
+}
+
+func goModuleLanguageVersion() (string, error) {
+	output, err := goOutput("mod", "edit", "-json", "go.mod")
+	if err != nil {
+		return "", err
+	}
+	var module struct{ Go string }
+	if err := json.Unmarshal([]byte(output), &module); err != nil {
+		return "", err
+	}
+	lang := version.Lang("go" + module.Go)
+	if lang == "" {
+		return "", fmt.Errorf("invalid Go version %q in go.mod", module.Go)
+	}
+	return lang, nil
 }
 
 func goModuleVersion(name string) (string, error) {

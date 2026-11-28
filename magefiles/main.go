@@ -50,7 +50,6 @@ func mageCheck() error {
 // BootstrapTools installs all tools needed tobuild and release Armada.
 // For the list of tools this will install, see tools.yaml in the root directory
 func BootstrapTools() error {
-	mg.Deps(goCheck)
 	requiredTools := &ToolsList{}
 	if err := readYaml("tools.yaml", requiredTools); err != nil {
 		return err
@@ -73,14 +72,9 @@ func BootstrapTools() error {
 
 	if len(requiredTools.Tools) > 0 {
 		// Use the toolchain selected in Armada for each versioned install.
-		toolchain, err := goEnv("GOVERSION")
+		toolchain, err := armadaGoToolchain()
 		if err != nil {
-			return fmt.Errorf("error selecting the Armada Go toolchain for tools: %w", err)
-		}
-		// Validate the selected compiler against Armada's go.mod, even in a workspace.
-		moduleEnv := map[string]string{"GOTOOLCHAIN": toolchain, "GOWORK": "off"}
-		if err := goRunWith(moduleEnv, "list", "-m"); err != nil {
-			return fmt.Errorf("error loading the Armada Go module for tool installation: %w", err)
+			return err
 		}
 
 		installEnv := map[string]string{"GOTOOLCHAIN": toolchain}

@@ -167,22 +167,17 @@ mage lintCheck
 go mod tidy -diff
 ```
 
-`mage lintCheck` runs golangci-lint across the repository with [`.golangci.yml`](../.golangci.yml), whose formatters make it fail on formatting drift as well as lint findings. For host linting, use the release pinned in [`tools.yaml`](../tools.yaml) to match CI. [Step 2 of the published developer guide](https://armadaproject.io/docs/developer-guide#step-2-set-up-mage-and-the-build-tools) shows how to install it and put Go's tool directory first on your `PATH`.
+`mage lintCheck` runs golangci-lint with [`.golangci.yml`](../.golangci.yml) and fails on formatting drift as well as lint findings. Use the version pinned in [`tools.yaml`](../tools.yaml), which the [Go lint workflow](../.github/workflows/lint.yml) also uses. Mage also accepts newer stable releases, but they can give different results from CI.
 
-If the pinned linter is missing, has the wrong release, or was built with a Go version older than Armada requires, reinstall just that tool from the repository root. Use the full package path and version from `tools.yaml`. This uses the toolchain selected for Armada and replaces the binary even if the bootstrap registry already lists the pin.
+To install it, follow [Step 2 of the published developer guide](https://armadaproject.io/docs/developer-guide#step-2-set-up-mage-and-the-build-tools), then run `golangci-lint --version` to check that your shell finds the pinned version. If `mage BootstrapTools` skips a missing or wrong binary because its record already lists the tool, run `go install` with the package path and version from `tools.yaml`.
 
-```bash
-armada_go=$(go env GOVERSION) &&
-  GOTOOLCHAIN="$armada_go" GOWORK=off go list -m >/dev/null &&
-  GOTOOLCHAIN="$armada_go" go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0 &&
-  golangci-lint --version
-```
-
-The version output shows both the golangci-lint release and the Go compiler that built it.
+With `TESTS_IN_DOCKER=true`, Mage lints inside a Go container and skips the version check. The container runs the golangci-lint from the first `GOPATH` entry's `bin` folder, so that binary must be a Linux build.
 
 `mage lintFix` applies the available fixes, including formatting, in place. Review its changes before committing.
 
 `go mod tidy -diff` prints the changes that `go mod tidy` would make to `go.mod` and `go.sum` and fails if there are any. Builds and tests can pass despite this drift, for example when a module that tests import directly is still marked `// indirect`. Run `go mod tidy` to apply the changes, then review them.
+
+Before a manual reinstall from Armada’s root, set `GOTOOLCHAIN` to the output of `go env GOVERSION` (`local` for a development compiler) and confirm that `GOWORK=off go list -m` succeeds with that setting. For an incompatible Go build, use the reinstall command printed by native `mage lintCheck`.
 
 ### Other CI checks
 
