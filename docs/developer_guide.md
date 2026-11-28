@@ -167,9 +167,11 @@ mage lintCheck
 go mod tidy -diff
 ```
 
-`mage lintCheck` runs golangci-lint across the repository with [`.golangci.yml`](../.golangci.yml), whose formatters make it fail on formatting drift as well as lint findings. For runs on your host, use the exact version pinned in [`tools.yaml`](../tools.yaml) to match the [Go lint workflow](../.github/workflows/lint.yml). Mage's version gate also accepts newer stable releases, which can produce different results from CI. With `TESTS_IN_DOCKER=true`, Mage runs linting in Docker and skips the host version check. The Go image doesn't include golangci-lint, so the container runs the binary from the `bin` folder of the first `GOPATH` entry, mounted at `/go`. That binary must be a Linux build. A golangci-lint installed for macOS or Windows can't run in the container.
+`mage lintCheck` runs golangci-lint with [`.golangci.yml`](../.golangci.yml) and fails on formatting drift as well as lint findings. Use the version pinned in [`tools.yaml`](../tools.yaml), which the [Go lint workflow](../.github/workflows/lint.yml) also uses. Mage also accepts newer stable releases, but they can give different results from CI.
 
-Follow [Step 2 of the published developer guide](https://armadaproject.io/docs/developer-guide#step-2-set-up-mage-and-the-build-tools) to set up Mage and run `mage BootstrapTools`. Put Go's tool folder first on your `PATH`. Use the directory reported by `go env GOBIN` if set, or the `bin` subdirectory of the first entry reported by `go env GOPATH`. If the pinned binary is still missing or the wrong version is installed in that folder, run `go install` with the full golangci-lint package path and version from `tools.yaml`. This reinstalls the binary even if the bootstrap record already lists it. Run `golangci-lint --version` to confirm your shell finds the pinned version.
+To install it, follow [Step 2 of the published developer guide](https://armadaproject.io/docs/developer-guide#step-2-set-up-mage-and-the-build-tools), then run `golangci-lint --version` to check that your shell finds the pinned version. If `mage BootstrapTools` skips a missing or wrong binary because its record already lists the tool, run `go install` with the package path and version from `tools.yaml`.
+
+With `TESTS_IN_DOCKER=true`, Mage lints inside a Go container and skips the version check. The container runs the golangci-lint from the first `GOPATH` entry's `bin` folder, so that binary must be a Linux build.
 
 `mage lintFix` applies the available fixes, including formatting, in place. Review its changes before committing.
 
