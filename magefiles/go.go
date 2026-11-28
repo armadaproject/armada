@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	semver "github.com/Masterminds/semver/v3"
+	"github.com/magefile/mage/mg"
 	"github.com/magefile/mage/sh"
 	"github.com/pkg/errors"
 )
@@ -34,10 +35,6 @@ func goOutput(args ...string) (string, error) {
 
 func goRun(args ...string) error {
 	return sh.Run(goBinary(), args...)
-}
-
-func goRunWith(env map[string]string, args ...string) error {
-	return sh.RunWith(env, goBinary(), args...)
 }
 
 func goVersion() (*semver.Version, error) {
@@ -68,19 +65,72 @@ func goEnv(name string) (string, error) {
 	return goOutput("env", name)
 }
 
-func armadaGoToolchain() (string, error) {
-	toolchain, err := goEnv("GOVERSION")
+type goToolchain struct {
+	command string
+	setting string
+}
+
+func (toolchain goToolchain) environment() map[string]string {
+	env := map[string]string{"GOTOOLCHAIN": toolchain.setting}
+	if toolchain.command != "go" {
+		// Go clears the launcher's GOROOT when it switches to a named compiler.
+		env["GOROOT"] = ""
+	}
+	return env
+}
+
+func (toolchain goToolchain) runWith(env map[string]string, args ...string) error {
+	if toolchain.command == "go" {
+		return sh.RunWith(env, goBinary(), args...)
+	}
+
+	// Mage's sh package expands dollar signs in the executable name.
+	cmd := exec.Command(binaryWithExt(toolchain.command), args...)
+	cmd.Env = os.Environ()
+	for name, value := range env {
+		cmd.Env = append(cmd.Env, name+"="+value)
+	}
+	cmd.Stderr = os.Stderr
+	if mg.Verbose() {
+		fmt.Fprintln(os.Stderr, "exec:", cmd)
+		cmd.Stdout = os.Stdout
+	}
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("running %s: %w", cmd, err)
+	}
+	return nil
+}
+
+func armadaGoToolchain() (goToolchain, error) {
+	selected, err := goEnv("GOVERSION")
 	if err != nil {
-		return "", fmt.Errorf("selecting the Armada Go toolchain: %w", err)
+		return goToolchain{}, fmt.Errorf("selecting the Armada Go toolchain: %w", err)
 	}
-	if strings.HasPrefix(toolchain, "devel ") {
-		// The bundled development compiler has no selectable toolchain name.
-		toolchain = "local"
+	toolchain := goToolchain{command: "go", setting: selected}
+	if developmentVersion, ok := strings.CutPrefix(selected, "devel "); ok {
+		// Go names a development toolchain by its language version, e.g. go1.28.
+		name, _, _ := strings.Cut(developmentVersion, " ")
+		toolchain.setting = version.Lang(name)
+		if toolchain.setting == "" {
+			return goToolchain{}, fmt.Errorf("cannot identify the selected development Go toolchain from %q", developmentVersion)
+		}
+	} else if strings.Contains(selected, "+") {
+		// Go interprets '+' in GOTOOLCHAIN as a selection mode separator.
+		// Run the selected compiler directly with switching disabled.
+		local, err := sh.OutputWith(map[string]string{"GOTOOLCHAIN": "local"}, goBinary(), "env", "GOVERSION")
+		if err != nil {
+			return goToolchain{}, fmt.Errorf("identifying the launcher's Go toolchain: %w", err)
+		}
+		toolchain.setting = "local"
+		if local != selected {
+			toolchain.command = selected
+		}
 	}
-	// Validate the selected compiler against Armada's go.mod, even in a workspace.
-	moduleEnv := map[string]string{"GOTOOLCHAIN": toolchain, "GOWORK": "off"}
-	if err := goRunWith(moduleEnv, "list", "-m"); err != nil {
-		return "", fmt.Errorf("loading the Armada Go module: %w", err)
+	// Validate Armada's go.mod even in a workspace or with a -modfile in GOFLAGS.
+	moduleEnv := toolchain.environment()
+	moduleEnv["GOWORK"] = "off"
+	if err := toolchain.runWith(moduleEnv, "list", "-m", "-modfile=go.mod"); err != nil {
+		return goToolchain{}, fmt.Errorf("loading the Armada Go module: %w", err)
 	}
 	return toolchain, nil
 }

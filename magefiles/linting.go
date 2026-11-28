@@ -55,14 +55,14 @@ func golangciLintCheck() error {
 	}
 	output, err := golangcilintOutput("--version")
 	if err != nil {
-		return golangciLintReinstallError(errors.Wrap(err, "running golangci-lint --version"), pinned)
+		return golangciLintReinstallError(errors.Wrap(err, "running golangci-lint --version"))
 	}
 	release, buildGo, err := parseGolangciLintVersion(output)
 	if err != nil {
-		return golangciLintReinstallError(err, pinned)
+		return golangciLintReinstallError(err)
 	}
 	if err := constraintCheck(release, ">= "+pinned.String(), "golangci-lint"); err != nil {
-		return golangciLintReinstallError(err, pinned)
+		return golangciLintReinstallError(err)
 	}
 	if buildGo == "" {
 		fmt.Fprintln(os.Stderr, "Warning: could not determine the Go version used to build golangci-lint. Continuing with lint.")
@@ -74,26 +74,29 @@ func golangciLintCheck() error {
 	}
 	// Match golangci-lint's compatibility check, which compares language versions.
 	if goversion.Compare(buildGo, requiredGo) < 0 {
-		return golangciLintReinstallError(fmt.Errorf("golangci-lint was built with %s. Armada requires Go language version %s", buildGo, requiredGo), pinned)
+		return golangciLintReinstallError(fmt.Errorf("golangci-lint was built with %s. Armada requires Go language version %s", buildGo, requiredGo))
 	}
 	return nil
 }
 
-func golangciLintReinstallError(problem error, pinned *semver.Version) error {
-	toolchain, err := armadaGoToolchain()
-	if err != nil {
+func golangciLintReinstallError(problem error) error {
+	if _, err := armadaGoToolchain(); err != nil {
 		return fmt.Errorf("%s. Could not select Go for reinstall: %w", problem, err)
 	}
-	command := golangciLintReinstallCommand(toolchain, pinned.String(), onWindows())
-	return fmt.Errorf("%s. From the repository root, reinstall it with `%s` and put the install directory first on PATH", problem, command)
+	return fmt.Errorf("%s. From the repository root, run `mage reinstallGolangciLint` to reinstall the version pinned in tools.yaml, then put the install directory first on PATH", problem)
 }
 
-func golangciLintReinstallCommand(toolchain, release string, windows bool) string {
-	install := fmt.Sprintf("go install %s@v%s", golangciLintModule, release)
-	if windows {
-		return fmt.Sprintf(`cmd.exe /C "set GOTOOLCHAIN=%s&& %s"`, toolchain, install)
+// ReinstallGolangciLint replaces the native linter with the release pinned in tools.yaml.
+func ReinstallGolangciLint() error {
+	pinned, err := golangciLintPinnedVersion()
+	if err != nil {
+		return err
 	}
-	return fmt.Sprintf("GOTOOLCHAIN=%s %s", toolchain, install)
+	toolchain, err := armadaGoToolchain()
+	if err != nil {
+		return err
+	}
+	return toolchain.runWith(toolchain.environment(), "install", golangciLintModule+"@v"+pinned.String())
 }
 
 // Fixing Linting

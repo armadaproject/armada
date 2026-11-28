@@ -118,6 +118,7 @@ func Tests() error {
 		"--", "-p", testPackageParallelism, "-coverprofile=test-reports/coverage.out",
 		"-covermode=atomic", "./cmd/...",
 		"./pkg/...",
+		"./magefiles",
 	}
 	cmd = append(cmd, strings.Fields(packages)...)
 
