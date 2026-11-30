@@ -67,25 +67,26 @@ func goRunWith(env map[string]string, args ...string) error {
 }
 
 func armadaGoToolchain() (string, error) {
-	toolchain, err := goEnv("GOVERSION")
+	version, err := goEnv("GOVERSION")
 	if err != nil {
 		return "", fmt.Errorf("selecting the Armada Go toolchain: %w", err)
 	}
+	// Use Armada's toolchain as the minimum, but let Go switch up if a tool's go.mod needs newer.
+	toolchain := version + "+auto"
 	// Development and GOEXPERIMENT builds report extra words, e.g. "devel go1.28-abc" or
-	// "go1.25.3 X:boringcrypto". Neither is a downloadable toolchain name, so keep the running one.
-	if strings.Contains(toolchain, " ") {
-		toolchain = "local"
+	// "go1.25.3 X:boringcrypto". Neither is a downloadable toolchain name, so keep the
+	// GOTOOLCHAIN setting that selected this compiler.
+	if strings.Contains(version, " ") {
+		if toolchain, err = goEnv("GOTOOLCHAIN"); err != nil {
+			return "", fmt.Errorf("selecting the Armada Go toolchain: %w", err)
+		}
 	}
 	// Validate Armada's go.mod even in a workspace or with a -modfile in GOFLAGS.
 	moduleEnv := map[string]string{"GOTOOLCHAIN": toolchain, "GOWORK": "off"}
 	if err := goRunWith(moduleEnv, "list", "-m", "-modfile=go.mod"); err != nil {
 		return "", fmt.Errorf("loading the Armada Go module: %w", err)
 	}
-	if toolchain == "local" {
-		return toolchain, nil
-	}
-	// Use Armada's toolchain as the minimum, but let Go switch up if a tool's go.mod needs newer.
-	return toolchain + "+auto", nil
+	return toolchain, nil
 }
 
 func goModuleVersion(name string) (string, error) {
