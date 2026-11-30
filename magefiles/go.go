@@ -81,7 +81,11 @@ func armadaGoToolchain() (string, error) {
 	if err := goRunWith(moduleEnv, "list", "-m", "-modfile=go.mod"); err != nil {
 		return "", fmt.Errorf("loading the Armada Go module: %w", err)
 	}
-	return toolchain, nil
+	if toolchain == "local" {
+		return toolchain, nil
+	}
+	// Use Armada's toolchain as the minimum, but let Go switch up if a tool's go.mod needs newer.
+	return toolchain + "+auto", nil
 }
 
 func goModuleVersion(name string) (string, error) {
