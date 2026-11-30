@@ -15,7 +15,7 @@ import (
 
 const golangciLintModule = "github.com/golangci/golangci-lint/v2/cmd/golangci-lint"
 
-const golangciLintInstallHint = "from the repository root, run `mage reinstallGolangciLint` and put Go's tool folder ($(go env GOPATH)/bin, or GOBIN if set) first on your PATH"
+const golangciLintInstallHint = "from the repository root, run `mage reinstallGolangciLint` and put Go's tool folder (GOBIN if set, otherwise the bin directory under the first GOPATH entry) first on your PATH"
 
 // Return the golangci-lint entry pinned in tools.yaml. The Go lint workflow pins the same version separately.
 func golangciLintPinnedTool() (string, error) {
@@ -79,12 +79,12 @@ func ReinstallGolangciLint() error {
 	if err != nil {
 		return err
 	}
-	toolchain, err := armadaGoToolchain()
+	goTool, installEnv, err := armadaGoToolchain()
 	if err != nil {
 		return err
 	}
 	// Install the exact tools.yaml entry, as BootstrapTools does.
-	return goRunWith(map[string]string{"GOTOOLCHAIN": toolchain}, "install", pinned)
+	return sh.RunWith(installEnv, goTool, "install", pinned)
 }
 
 // Fixing Linting

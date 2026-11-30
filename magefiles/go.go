@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	semver "github.com/Masterminds/semver/v3"
@@ -62,32 +63,26 @@ func goEnv(name string) (string, error) {
 	return goOutput("env", name)
 }
 
-func goRunWith(env map[string]string, args ...string) error {
-	return sh.RunWith(env, goBinary(), args...)
-}
-
-func armadaGoToolchain() (string, error) {
-	version, err := goEnv("GOVERSION")
+func armadaGoToolchain() (binary string, env map[string]string, err error) {
+	env = map[string]string{"GOWORK": "off"}
+	root, err := sh.OutputWith(env, goBinary(), "env", "GOROOT")
 	if err != nil {
-		return "", fmt.Errorf("selecting the Armada Go toolchain: %w", err)
+		return "", nil, fmt.Errorf("selecting the Armada Go toolchain: %w", err)
 	}
-	// Pin the exact toolchain. A "+auto" suffix would let an older local Go pass the go.mod check
-	// below by switching up, and then build tools outside the module with that older Go.
-	toolchain := version
-	// Development and GOEXPERIMENT builds report extra words, e.g. "devel go1.28-abc" or
-	// "go1.25.3 X:boringcrypto". Neither is a downloadable toolchain name, so keep the
-	// GOTOOLCHAIN setting that selected this compiler.
-	if strings.Contains(version, " ") {
-		if toolchain, err = goEnv("GOTOOLCHAIN"); err != nil {
-			return "", fmt.Errorf("selecting the Armada Go toolchain: %w", err)
-		}
+	if root == "" {
+		return "", nil, fmt.Errorf("selecting the Armada Go toolchain: GOROOT is empty")
 	}
-	// Validate Armada's go.mod even in a workspace or with a -modfile in GOFLAGS.
-	moduleEnv := map[string]string{"GOTOOLCHAIN": toolchain, "GOWORK": "off"}
-	if err := goRunWith(moduleEnv, "list", "-m", "-modfile=go.mod"); err != nil {
-		return "", fmt.Errorf("loading the Armada Go module: %w", err)
+	binary = filepath.Join(root, "bin", goBinary())
+
+	// Use the selected executable directly so Go cannot switch compilers when
+	// checking Armada's module outside the workspace or installing a versioned tool.
+	env["GOROOT"] = root
+	env["GOTOOLCHAIN"] = "local"
+	if err := sh.RunWith(env, binary, "list", "-m", "-modfile=go.mod"); err != nil {
+		return "", nil, fmt.Errorf("loading the Armada Go module: %w", err)
 	}
-	return toolchain, nil
+	delete(env, "GOWORK")
+	return binary, env, nil
 }
 
 func goModuleVersion(name string) (string, error) {
