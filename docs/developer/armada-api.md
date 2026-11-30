@@ -38,11 +38,15 @@ The following API subset defined in `/pkg/api` is intended for public use.
  
 * `/api.Submit/SubmitJobs` - submit jobs to be run
 * `/api.Submit/CancelJobs` - cancel jobs
-* `/api.Submit/CreateQueue` - create a new queue
-* `/api.Submit/UpdateQueue` - update an existing queue
+* `/api.Submit/CancelJobSet` - cancel all jobs in a job set
+* `/api.Submit/ReprioritizeJobs` - change the priority of jobs
+* `/api.Submit/PreemptJobs` - preempt running jobs
+* `/api.Submit/CreateQueue` / `CreateQueues` - create one or more queues
+* `/api.Submit/UpdateQueue` / `UpdateQueues` - update one or more existing queues
 * `/api.Submit/DeleteQueue` - remove queue
-* `/api.Submit/GetQueue` - get information about queue (name, permissions)
-* `/api.Submit/GetQueueInfo` - get information about queued (active jobs, including those currently running)
+* `/api.Submit/GetQueue` - get information about a queue (name, permissions)
+* `/api.Submit/GetQueues` - stream all queues
+* `/api.Submit/Health` - health check
 
 [Read the `api.Submit` definition](https://github.com/armadaproject/armada/blob/master/pkg/api/submit.proto).
 
@@ -69,9 +73,10 @@ The REST API only exposes the public part of the gRPC API and it is implemented 
 
 For contributors investigating behaviour behind the `api.Submit` contract:
 
-* [`internal/server/server.go`](../../internal/server/server.go) constructs and registers the Submit service implementation.
-* [`internal/server/submit/submit.go`](../../internal/server/submit/submit.go) contains its RPC handlers; [handler tests](../../internal/server/submit/submit_test.go) live alongside it.
-* [`internal/server/submit/validation/`](../../internal/server/submit/validation) contains request validation and its unit tests.
+* [`internal/server/server.go`](https://github.com/armadaproject/armada/blob/master/internal/server/server.go) wires the services together. It builds the queue server first and passes it into `submit.NewServer`. It then registers the submit server as `api.Submit` and the same queue server, separately, as `api.QueueService`.
+* [`internal/server/submit/submit.go`](https://github.com/armadaproject/armada/blob/master/internal/server/submit/submit.go) implements the job RPCs (`SubmitJobs`, `CancelJobs`, `CancelJobSet`, `ReprioritizeJobs`, `PreemptJobs`), including their authorization checks and job ID validation. [Handler tests](https://github.com/armadaproject/armada/blob/master/internal/server/submit/submit_test.go) live alongside it.
+* [`internal/server/submit/validation/`](https://github.com/armadaproject/armada/tree/master/internal/server/submit/validation) validates job submission requests, plus the queue, job set, filter and reason fields shared by the cancel, preempt and reprioritize requests. Unit tests live alongside it.
+* [`internal/server/queue/queue_service.go`](https://github.com/armadaproject/armada/blob/master/internal/server/queue/queue_service.go) implements the queue RPCs. The queue methods on `api.Submit` only forward to it, so the same logic also serves `api.QueueService`. Change queue behaviour here, and look for its tests in [`queue_service_test.go`](https://github.com/armadaproject/armada/blob/master/internal/server/queue/queue_service_test.go).
 
 ## Authentication
 
