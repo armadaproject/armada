@@ -124,7 +124,12 @@ func getArmadaToolsFilePath() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		goBinDir = filepath.Join(goPathDir, "bin")
+		// go install writes to the first GOPATH entry's bin folder.
+		goPaths := filepath.SplitList(goPathDir)
+		if len(goPaths) == 0 {
+			return "", errors.New("GOPATH is not set")
+		}
+		goBinDir = filepath.Join(goPaths[0], "bin")
 	}
 	return filepath.Join(goBinDir, ".armada-tools.yaml"), nil
 }

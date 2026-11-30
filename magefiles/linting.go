@@ -17,18 +17,27 @@ const golangciLintModule = "github.com/golangci/golangci-lint/v2/cmd/golangci-li
 
 const golangciLintInstallHint = "from the repository root, run `mage reinstallGolangciLint` and put Go's tool folder ($(go env GOPATH)/bin, or GOBIN if set) first on your PATH"
 
-// Extract the golangci-lint version pinned in tools.yaml. The Go lint workflow pins the same version separately.
-func golangciLintPinnedVersion() (*semver.Version, error) {
+// Return the golangci-lint entry pinned in tools.yaml. The Go lint workflow pins the same version separately.
+func golangciLintPinnedTool() (string, error) {
 	tools := &ToolsList{}
 	if err := readYaml("tools.yaml", tools); err != nil {
-		return nil, err
+		return "", err
 	}
 	for _, tool := range tools.Tools {
-		if version, found := strings.CutPrefix(tool, golangciLintModule+"@"); found {
-			return semver.NewVersion(version)
+		if strings.HasPrefix(tool, golangciLintModule+"@") {
+			return tool, nil
 		}
 	}
-	return nil, errors.Errorf("%s not found in tools.yaml", golangciLintModule)
+	return "", errors.Errorf("%s not found in tools.yaml", golangciLintModule)
+}
+
+// Extract the golangci-lint version pinned in tools.yaml.
+func golangciLintPinnedVersion() (*semver.Version, error) {
+	tool, err := golangciLintPinnedTool()
+	if err != nil {
+		return nil, err
+	}
+	return semver.NewVersion(strings.TrimPrefix(tool, golangciLintModule+"@"))
 }
 
 // Extract the version of golangci-lint
@@ -66,7 +75,7 @@ func golangciLintCheck() error {
 
 // ReinstallGolangciLint replaces the native linter with the release pinned in tools.yaml.
 func ReinstallGolangciLint() error {
-	pinned, err := golangciLintPinnedVersion()
+	pinned, err := golangciLintPinnedTool()
 	if err != nil {
 		return err
 	}
@@ -74,7 +83,8 @@ func ReinstallGolangciLint() error {
 	if err != nil {
 		return err
 	}
-	return goRunWith(map[string]string{"GOTOOLCHAIN": toolchain}, "install", golangciLintModule+"@v"+pinned.String())
+	// Install the exact tools.yaml entry, as BootstrapTools does.
+	return goRunWith(map[string]string{"GOTOOLCHAIN": toolchain}, "install", pinned)
 }
 
 // Fixing Linting

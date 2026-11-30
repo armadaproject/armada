@@ -71,8 +71,9 @@ func armadaGoToolchain() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("selecting the Armada Go toolchain: %w", err)
 	}
-	// Use Armada's toolchain as the minimum, but let Go switch up if a tool's go.mod needs newer.
-	toolchain := version + "+auto"
+	// Pin the exact toolchain. A "+auto" suffix would let an older local Go pass the go.mod check
+	// below by switching up, and then build tools outside the module with that older Go.
+	toolchain := version
 	// Development and GOEXPERIMENT builds report extra words, e.g. "devel go1.28-abc" or
 	// "go1.25.3 X:boringcrypto". Neither is a downloadable toolchain name, so keep the
 	// GOTOOLCHAIN setting that selected this compiler.
