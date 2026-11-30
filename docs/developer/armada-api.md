@@ -1,8 +1,9 @@
 # Armada API
-<!-- TOC -->- [Armada API](#armada-api)
+<!-- TOC -->
 - [Armada API](#armada-api)
   - [gRPC methods](#grpc-methods)
     - [`api.Submit`](#apisubmit)
+    - [`api.QueueService`](#apiqueueservice)
     - [`api.Event`](#apievent)
     - [Internal-only methods](#internal-only-methods)
   - [REST API](#rest-api)
@@ -32,23 +33,21 @@ The Armada API is defined in the `/pkg/api` folder, with `*.proto` files as the 
 
 The `/pkg/api` folder also contains generated clients, and together with helper methods from `/pkg/client`, enables you to call the Armada API from go code. For examples, [see the armadactl code](https://github.com/armadaproject/armada/blob/master/cmd/armadactl/cmd/submit.go).
 
-The following API subset defined in `/pkg/api` is intended for public use.
+The following API subset defined in `/pkg/api` is intended for public use. The `.proto` files linked below are the source of truth for the full list of methods and their request and response types.
 
 ### `api.Submit`
- 
-* `/api.Submit/SubmitJobs` - submit jobs to be run
-* `/api.Submit/CancelJobs` - cancel jobs
-* `/api.Submit/CancelJobSet` - cancel all jobs in a job set
-* `/api.Submit/ReprioritizeJobs` - change the priority of jobs
-* `/api.Submit/PreemptJobs` - preempt running jobs
-* `/api.Submit/CreateQueue` / `CreateQueues` - create one or more queues
-* `/api.Submit/UpdateQueue` / `UpdateQueues` - update one or more existing queues
-* `/api.Submit/DeleteQueue` - remove queue
-* `/api.Submit/GetQueue` - get information about a queue (name, permissions)
-* `/api.Submit/GetQueues` - stream all queues
-* `/api.Submit/Health` - health check
+
+Job operations: submitting, cancelling (individual jobs or a whole job set), reprioritising and preempting jobs.
+
+`api.Submit` also still exposes queue methods (`CreateQueue`, `GetQueue` and so on). These are deprecated and only forward to `api.QueueService`, so new clients should use `api.QueueService` instead.
 
 [Read the `api.Submit` definition](https://github.com/armadaproject/armada/blob/master/pkg/api/submit.proto).
+
+### `api.QueueService`
+
+Queue operations: creating, updating, deleting, getting and listing queues, plus cordoning and uncordoning a queue and preempting or cancelling jobs on a queue.
+
+[Read the `api.QueueService` definition](https://github.com/armadaproject/armada/blob/master/pkg/api/submit.proto) (defined in the same file as `api.Submit`).
 
 ### `api.Event`
 
@@ -60,8 +59,7 @@ The following API subset defined in `/pkg/api` is intended for public use.
 
 There are additional API methods defined in `proto` specifications, which are used by Armada executor and not intended to be used by external users. This API can change in any version.
 
-* [`event.proto`](https://github.com/armadaproject/armada/blob/master/pkg/api/event.proto) - methods for event reporting
-* [`queue.proto`](https://github.com/armadaproject/armada/blob/master/pkg/api/queue.proto) - methods related to job leasing by executor
+* [`executorapi.proto`](https://github.com/armadaproject/armada/blob/master/pkg/executorapi/executorapi.proto) - job leasing and event reporting by the executor
 
 ## REST API
 
@@ -73,10 +71,10 @@ The REST API only exposes the public part of the gRPC API and it is implemented 
 
 For contributors investigating behaviour behind the `api.Submit` contract:
 
-* [`internal/server/server.go`](https://github.com/armadaproject/armada/blob/master/internal/server/server.go) wires the services together. It builds the queue server first and passes it into `submit.NewServer`. It then registers the submit server as `api.Submit` and the same queue server, separately, as `api.QueueService`.
-* [`internal/server/submit/submit.go`](https://github.com/armadaproject/armada/blob/master/internal/server/submit/submit.go) implements the job RPCs (`SubmitJobs`, `CancelJobs`, `CancelJobSet`, `ReprioritizeJobs`, `PreemptJobs`), including their authorization checks and job ID validation. [Handler tests](https://github.com/armadaproject/armada/blob/master/internal/server/submit/submit_test.go) live alongside it.
-* [`internal/server/submit/validation/`](https://github.com/armadaproject/armada/tree/master/internal/server/submit/validation) validates job submission requests, plus the queue, job set, filter and reason fields shared by the cancel, preempt and reprioritize requests. Unit tests live alongside it.
-* [`internal/server/queue/queue_service.go`](https://github.com/armadaproject/armada/blob/master/internal/server/queue/queue_service.go) implements the queue RPCs. The queue methods on `api.Submit` only forward to it, so the same logic also serves `api.QueueService`. Change queue behaviour here, and look for its tests in [`queue_service_test.go`](https://github.com/armadaproject/armada/blob/master/internal/server/queue/queue_service_test.go).
+* [`internal/server/server.go`](https://github.com/armadaproject/armada/blob/master/internal/server/server.go) wires the services together. It builds the queue server with `queue.NewServer` and passes it into `submit.NewServer`. It then registers the submit server with `api.RegisterSubmitServer` and the same queue server, separately, with `api.RegisterQueueServiceServer`.
+* [`internal/server/submit/submit.go`](https://github.com/armadaproject/armada/blob/master/internal/server/submit/submit.go) implements the job RPCs (`SubmitJobs`, `CancelJobs`, `CancelJobSet`, `ReprioritizeJobs`, `PreemptJobs`). Authorization (`authorize`) and job ID checks (`validateJobIds`) are written directly in this file. [Handler tests](https://github.com/armadaproject/armada/blob/master/internal/server/submit/submit_test.go) live alongside it.
+* [`internal/server/submit/validation/`](https://github.com/armadaproject/armada/tree/master/internal/server/submit/validation) holds the shared request validators. `ValidateSubmitRequest` checks job submissions, and `ValidateQueueAndJobSet` checks the queue and job set on every cancel, preempt and reprioritize request. `ValidateReason` checks the reason on `CancelJobs`, `CancelJobSet` and `PreemptJobs`, and `ValidateJobSetFilter` checks the filter on `CancelJobSet`. Unit tests live alongside it.
+* [`internal/server/queue/queue_service.go`](https://github.com/armadaproject/armada/blob/master/internal/server/queue/queue_service.go) implements `api.QueueService`. The deprecated queue methods on `api.Submit` only forward to it, so change queue behaviour here. Its tests are in [`queue_service_test.go`](https://github.com/armadaproject/armada/blob/master/internal/server/queue/queue_service_test.go).
 
 ## Authentication
 
@@ -141,5 +139,4 @@ Note that queue-specific permission require a user to be bound to a global permi
 | `UpdateQueue`      | `create_queue`          |                   |
 | `DeleteQueue`      | `delete_queue`          |                   |
 | `GetQueue`         |                         |                   |
-| `GetQueueInfo`     | `watch_all_events`      | `watch`           |
 | `GetJobSetEvents`  | `watch_all_events`      | `watch`           |
