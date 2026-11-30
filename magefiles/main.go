@@ -71,7 +71,7 @@ func BootstrapTools() error {
 	}
 
 	if len(requiredTools.Tools) > 0 {
-		// Use the toolchain selected in Armada for each versioned install.
+		// Resolve Go before replacing GOMODCACHE so cleanup leaves the selected toolchain intact.
 		goTool, installEnv, err := armadaGoToolchain()
 		if err != nil {
 			return err
@@ -87,7 +87,7 @@ func BootstrapTools() error {
 			}
 
 			defer func() {
-				if err := sh.RunWith(installEnv, goTool, "clean", "-cache", "-modcache"); err != nil {
+				if err := runSelectedGo(goTool, installEnv, "clean", "-cache", "-modcache"); err != nil {
 					fmt.Printf("Error occurred while running 'go clean': %v\n", err)
 				}
 			}()
@@ -95,7 +95,7 @@ func BootstrapTools() error {
 
 		for _, requiredTool := range requiredTools.Tools {
 			if !installedToolsMap[requiredTool] {
-				if err := sh.RunWith(installEnv, goTool, "install", requiredTool); err != nil {
+				if err := runSelectedGo(goTool, installEnv, "install", requiredTool); err != nil {
 					return err
 				}
 				installedTools.Tools = append(installedTools.Tools, requiredTool)

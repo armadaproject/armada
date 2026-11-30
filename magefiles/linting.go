@@ -84,7 +84,7 @@ func ReinstallGolangciLint() error {
 		return err
 	}
 	// Install the exact tools.yaml entry, as BootstrapTools does.
-	return sh.RunWith(installEnv, goTool, "install", pinned)
+	return runSelectedGo(goTool, installEnv, "install", pinned)
 }
 
 // Fixing Linting
