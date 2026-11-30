@@ -2,6 +2,8 @@ package service
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -303,12 +305,13 @@ func (p *PodIssueHandler) HandlePodIssues() {
 	managedPods, err := p.clusterContext.GetBatchPods()
 	if err != nil {
 		log.WithError(err).Errorf("unable to handle pod issus as failed to load pods")
+		return
 	}
 	p.detectPodIssues(managedPods)
 	p.detectReconciliationIssues(managedPods)
 	ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), time.Minute*2)
 	defer cancel()
-	p.handleKnownIssues(ctx, managedPods)
+	p.handleKnownIssues(ctx)
 }
 
 func (p *PodIssueHandler) detectPodIssues(allManagedPods []*v1.Pod) {
@@ -489,13 +492,28 @@ func (p *PodIssueHandler) hasExceededActiveDeadline(pod *v1.Pod) bool {
 	return currentRunTimeSeconds > deadline
 }
 
-func (p *PodIssueHandler) handleKnownIssues(ctx *armadacontext.Context, allManagedPods []*v1.Pod) {
+func (p *PodIssueHandler) handleKnownIssues(ctx *armadacontext.Context) {
+	// Load the pods after the snapshot, so an issue's pod is in the list whenever it still exists.
+	knownIssues := p.knownIssuesSnapshot()
+	managedPods, err := p.clusterContext.GetBatchPods()
+	if err != nil {
+		log.WithError(err).Errorf("unable to handle pod issues as failed to load pods")
+		return
+	}
 	// Make issues from pods + issues
-	issues := createIssues(allManagedPods, p.knownPodIssues)
+	issues := createIssues(managedPods, knownIssues)
 	util.ProcessItemsWithThreadPool(ctx, 20, issues, p.handleRunIssue)
 }
 
-func createIssues(managedPods []*v1.Pod, runIssues map[string]*runIssue) []*issue {
+// knownIssuesSnapshot returns the known issues, so they can be handled while new issues are registered.
+// Only the collection is copied; the issues are shared with knownPodIssues.
+func (p *PodIssueHandler) knownIssuesSnapshot() []*runIssue {
+	p.podIssueMutex.Lock()
+	defer p.podIssueMutex.Unlock()
+	return slices.Collect(maps.Values(p.knownPodIssues))
+}
+
+func createIssues(managedPods []*v1.Pod, runIssues []*runIssue) []*issue {
 	podsByRunId := make(map[string]*v1.Pod, len(managedPods))
 
 	for _, pod := range managedPods {
@@ -561,33 +579,10 @@ func (p *PodIssueHandler) handleNonRetryableJobIssue(issue *issue) {
 	if !issue.RunIssue.Reported {
 		log.Infof("Handling non-retryable issue detected for job %s run %s", issue.RunIssue.JobId, issue.RunIssue.RunId)
 		podIssue := issue.RunIssue.PodIssue
-		clusterId := p.clusterContext.GetClusterId()
-
 		classification := podIssue.Classification
-
-		failedEvent, err := reporter.CreateJobFailedEvent(
-			podIssue.OriginalPodState,
-			classification.AppendHint(podIssue.Message),
-			podIssue.Cause,
-			podIssue.DebugMessage,
-			util.ExtractFailedPodContainerStatuses(podIssue.OriginalPodState, clusterId),
-			clusterId,
-			classification.Category,
-			classification.Subcategory,
-		)
-		if err != nil {
-			log.Errorf("Failed to create failed event for job %s because %s", issue.RunIssue.JobId, err)
+		if !p.reportPodIssueFailure(issue, classification.Category, classification.Subcategory, classification.AppendHint(podIssue.Message)) {
 			return
 		}
-		err = p.eventReporter.Report([]reporter.EventMessage{{Event: failedEvent, JobRunId: issue.RunIssue.RunId}})
-		if err != nil {
-			log.Errorf("Failed to report failed event for job %s because %s", issue.RunIssue.JobId, err)
-			return
-		}
-		// Increment only after successful Report so failed sends do not inflate the counter.
-		// RecordJobFailure is a no-op for an empty category.
-		metrics.RecordJobFailure(classification.Category, classification.Subcategory)
-		p.markIssueReported(issue.RunIssue)
 	}
 
 	if issue.CurrentPodState != nil {
@@ -649,7 +644,7 @@ func (p *PodIssueHandler) handleDeleteActionFailure(issue *issue) {
 
 	if issue.CurrentPodState == nil {
 		if !issue.RunIssue.Reported {
-			p.reportDeleteActionFailure(issue, podIssue.Classification.Category, podIssue.Classification.Subcategory,
+			p.reportPodIssueFailure(issue, podIssue.Classification.Category, podIssue.Classification.Subcategory,
 				podIssue.Classification.AppendHint(podIssue.Message))
 		}
 		if issue.RunIssue.Reported {
@@ -667,7 +662,8 @@ func (p *PodIssueHandler) handleDeleteActionFailure(issue *issue) {
 			// Re-render against the pod as it is now, so the failure carries why the delete did not
 			// take effect. This is strictly richer than what was captured at detection time.
 			podIssue.DebugMessage = p.renderTerminationDebugMessage(issue.CurrentPodState, reporter.TriggerUndeletable)
-			p.reportDeleteActionFailure(issue, errormatch.CategoryInternal, errormatch.SubcategoryStuckTerminating,
+			// A failed escalation report must still allow deletion to proceed.
+			p.reportPodIssueFailure(issue, errormatch.CategoryInternal, errormatch.SubcategoryStuckTerminating,
 				podIssue.Message+"\n\nThe failed pod could not be deleted, so the job is failed rather than retried.")
 		}
 	}
@@ -682,7 +678,9 @@ func (p *PodIssueHandler) handleDeleteActionFailure(issue *issue) {
 	podIssue.DeletionRequested = true
 }
 
-func (p *PodIssueHandler) reportDeleteActionFailure(issue *issue, category string, subcategory string, message string) {
+// reportPodIssueFailure reports the original pod's failure synchronously. It marks the issue
+// reported only on success; callers decide whether a failed report prevents deletion.
+func (p *PodIssueHandler) reportPodIssueFailure(issue *issue, category string, subcategory string, message string) bool {
 	podIssue := issue.RunIssue.PodIssue
 	clusterId := p.clusterContext.GetClusterId()
 	failedEvent, err := reporter.CreateJobFailedEvent(
@@ -697,15 +695,18 @@ func (p *PodIssueHandler) reportDeleteActionFailure(issue *issue, category strin
 	)
 	if err != nil {
 		log.Errorf("Failed to create failed event for job %s because %s", issue.RunIssue.JobId, err)
-		return
+		return false
 	}
 	err = p.eventReporter.Report([]reporter.EventMessage{{Event: failedEvent, JobRunId: issue.RunIssue.RunId}})
 	if err != nil {
 		log.Errorf("Failed to report failed event for job %s because %s", issue.RunIssue.JobId, err)
-		return
+		return false
 	}
+	// Increment only after successful Report so failed sends do not inflate the counter.
+	// RecordJobFailure is a no-op for an empty category.
 	metrics.RecordJobFailure(category, subcategory)
 	p.markIssueReported(issue.RunIssue)
+	return true
 }
 
 // For retryable issues we must:
@@ -861,7 +862,7 @@ func (p *PodIssueHandler) handleReconciliationIssue(issue *issue) {
 		return
 	}
 
-	if issue.RunIssue.ReconciliationIssue.OriginalRunState.Phase != currentRunState.Phase || currentRunState.CancelRequested || currentRunState.PreemptionRequested {
+	if issue.RunIssue.ReconciliationIssue.OriginalRunState.Phase != currentRunState.Phase || currentRunState.CancelRequested {
 		// State of the run has changed - resolve
 		// If there is still an issue, it'll be re-detected
 		p.markIssuesResolved(issue.RunIssue)
@@ -908,7 +909,7 @@ func (p *PodIssueHandler) handleReconciliationIssue(issue *issue) {
 
 func (p *PodIssueHandler) detectReconciliationIssues(pods []*v1.Pod) {
 	runs := p.jobRunState.GetAllWithFilter(func(state *job.RunState) bool {
-		return (state.Phase == job.Active || state.Phase == job.SuccessfulSubmission) && !state.CancelRequested && !state.PreemptionRequested
+		return (state.Phase == job.Active || state.Phase == job.SuccessfulSubmission) && !state.CancelRequested
 	})
 
 	runIdsToPod := make(map[string]*v1.Pod, len(pods))
