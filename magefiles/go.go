@@ -1,9 +1,7 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
-	"go/version"
 	"os"
 	"os/exec"
 	"strings"
@@ -73,13 +71,10 @@ func armadaGoToolchain() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("selecting the Armada Go toolchain: %w", err)
 	}
-	if developmentVersion, ok := strings.CutPrefix(toolchain, "devel "); ok {
-		// Go names a development toolchain by its language version, e.g. go1.28.
-		name, _, _ := strings.Cut(developmentVersion, " ")
-		toolchain = version.Lang(name)
-		if toolchain == "" {
-			return "", fmt.Errorf("cannot identify the selected development Go toolchain from %q", developmentVersion)
-		}
+	// Development and GOEXPERIMENT builds report extra words, e.g. "devel go1.28-abc" or
+	// "go1.25.3 X:boringcrypto". Neither is a downloadable toolchain name, so keep the running one.
+	if strings.Contains(toolchain, " ") {
+		toolchain = "local"
 	}
 	// Validate Armada's go.mod even in a workspace or with a -modfile in GOFLAGS.
 	moduleEnv := map[string]string{"GOTOOLCHAIN": toolchain, "GOWORK": "off"}
@@ -87,22 +82,6 @@ func armadaGoToolchain() (string, error) {
 		return "", fmt.Errorf("loading the Armada Go module: %w", err)
 	}
 	return toolchain, nil
-}
-
-func goModuleLanguageVersion() (string, error) {
-	output, err := goOutput("mod", "edit", "-json", "go.mod")
-	if err != nil {
-		return "", err
-	}
-	var module struct{ Go string }
-	if err := json.Unmarshal([]byte(output), &module); err != nil {
-		return "", err
-	}
-	lang := version.Lang("go" + module.Go)
-	if lang == "" {
-		return "", fmt.Errorf("invalid Go version %q in go.mod", module.Go)
-	}
-	return lang, nil
 }
 
 func goModuleVersion(name string) (string, error) {
