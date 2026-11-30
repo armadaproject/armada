@@ -167,7 +167,13 @@ mage lintCheck
 go mod tidy -diff
 ```
 
-`mage lintCheck` runs golangci-lint across the repository with [`.golangci.yml`](../.golangci.yml), whose formatters make it fail on formatting drift as well as lint findings. It needs the golangci-lint version pinned in [`tools.yaml`](../tools.yaml) first on your `PATH`, which [Step 2 of the published developer guide](https://armadaproject.io/docs/developer-guide#step-2-set-up-mage-and-the-build-tools) installs; with an older version or none, it fails before linting and tells you to run `mage reinstallGolangciLint`, which rebuilds the pinned release with Armada's selected Go toolchain. Run the same target if golangci-lint reports that the Go version used to build it is lower than the targeted Go version. `mage lintFix` applies the available fixes, including formatting, in place; review its changes before committing.
+`mage lintCheck` runs golangci-lint with [`.golangci.yml`](../.golangci.yml) and fails on formatting drift as well as lint findings. Use the version pinned in [`tools.yaml`](../tools.yaml), which the [Go lint workflow](../.github/workflows/lint.yml) also uses. Mage also accepts newer stable releases, but they can give different results from CI.
+
+To install it, follow [Step 2 of the published developer guide](https://armadaproject.io/docs/developer-guide#step-2-set-up-mage-and-the-build-tools), then run `golangci-lint --version` to check that your shell finds the pinned version. If it's missing or older, `mage lintCheck` fails before linting and tells you to run `mage reinstallGolangciLint`. That target rebuilds the pinned release with Armada's selected Go toolchain, even when `mage BootstrapTools` skips the tool because its record already lists it. Run the same target if golangci-lint reports that the Go version used to build it is lower than the targeted Go version.
+
+With `TESTS_IN_DOCKER=true`, Mage lints inside a Go container and skips the version check. The container runs the golangci-lint from the first `GOPATH` entry's `bin` folder, so that binary must be a Linux build.
+
+`mage lintFix` applies the available fixes, including formatting, in place. Review its changes before committing.
 
 `go mod tidy -diff` prints the changes that `go mod tidy` would make to `go.mod` and `go.sum` and fails if there are any. Builds and tests can pass despite this drift, for example when a module that tests import directly is still marked `// indirect`. Run `go mod tidy` to apply the changes, then review them.
 
