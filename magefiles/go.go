@@ -2,14 +2,12 @@ package main
 
 import (
 	"fmt"
-	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 
 	semver "github.com/Masterminds/semver/v3"
-	"github.com/magefile/mage/mg"
 	"github.com/magefile/mage/sh"
 	"github.com/pkg/errors"
 )
@@ -65,29 +63,6 @@ func goEnv(name string) (string, error) {
 	return goOutput("env", name)
 }
 
-// Run the resolved Go executable with its path and arguments unchanged.
-func runSelectedGo(binary string, env map[string]string, args ...string) error {
-	cmd := exec.Command(binary, args...)
-	cmd.Env = os.Environ()
-	for name, value := range env {
-		cmd.Env = append(cmd.Env, name+"="+value)
-	}
-	cmd.Stdin = os.Stdin
-	cmd.Stderr = os.Stderr
-	if mg.Verbose() {
-		cmd.Stdout = os.Stdout
-		log.Printf("exec: %q %q", binary, args)
-	}
-	err := cmd.Run()
-	if err == nil {
-		return nil
-	}
-	if sh.CmdRan(err) {
-		return mg.Fatalf(sh.ExitStatus(err), "running %q: %v", cmd.String(), err)
-	}
-	return fmt.Errorf("failed to run %q: %w", cmd.String(), err)
-}
-
 func armadaGoToolchain() (binary string, env map[string]string, err error) {
 	env = map[string]string{"GOWORK": "off"}
 	root, err := sh.OutputWith(env, goBinary(), "env", "GOROOT")
@@ -104,7 +79,7 @@ func armadaGoToolchain() (binary string, env map[string]string, err error) {
 	env["GOROOT"] = root
 	env["GOTOOLCHAIN"] = "local"
 	// An explicit -modfile overrides an alternate module file in GOFLAGS.
-	if err := runSelectedGo(binary, env, "list", "-m", "-modfile=go.mod"); err != nil {
+	if err := sh.RunWith(env, binary, "list", "-m", "-modfile=go.mod"); err != nil {
 		return "", nil, fmt.Errorf("loading the Armada Go module: %w", err)
 	}
 	delete(env, "GOWORK")
