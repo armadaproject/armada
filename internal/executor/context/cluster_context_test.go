@@ -368,7 +368,10 @@ func TestKubernetesClusterContext_GetIngresses_NonExistent(t *testing.T) {
 
 func TestKubernetesClusterContext_DeletePodWithCondition(t *testing.T) {
 	clusterContext, client := setupTest()
-	pod := createSubmittedBatchPod(t, clusterContext)
+	pod := createBatchPod()
+	// The fake client does not set resource versions
+	pod.ResourceVersion = "checked-version"
+	submitPodsWithWait(t, clusterContext, pod)
 
 	client.Fake.ClearActions()
 
@@ -379,10 +382,11 @@ func TestKubernetesClusterContext_DeletePodWithCondition(t *testing.T) {
 	assert.NoError(t, err)
 	actions := nonWatchActions(client.Fake.Actions())
 	require.Len(t, actions, 3)
-	assert.True(t, actions[0].Matches("patch", "pods"))
+	// Reads the live pod, then marks it for deletion before deleting
+	assert.True(t, actions[0].Matches("get", "pods"))
+	assert.True(t, actions[1].Matches("patch", "pods"))
 
-	// Marks pod for deletion before deleting
-	patchAction, ok := actions[0].(clientTesting.PatchAction)
+	patchAction, ok := actions[1].(clientTesting.PatchAction)
 	require.True(t, ok)
 	assert.Equal(t, patchAction.GetName(), pod.Name)
 	patch := &domain.Patch{}
@@ -390,9 +394,15 @@ func TestKubernetesClusterContext_DeletePodWithCondition(t *testing.T) {
 	assert.NoError(t, err)
 	_, exists := patch.MetaData.Annotations[domain.MarkedForDeletion]
 	assert.True(t, exists)
+	assert.Equal(t, pod.UID, patch.MetaData.UID)
+	assert.Equal(t, "checked-version", patch.MetaData.ResourceVersion, "the mark must apply only to the version that was checked")
 
-	// Calls delete
+	// Calls delete, only for this pod
 	assert.True(t, actions[2].Matches("delete", "pods"))
+	deleteAction, ok := actions[2].(clientTesting.DeleteAction)
+	require.True(t, ok)
+	require.NotNil(t, deleteAction.GetDeleteOptions().Preconditions)
+	assert.Equal(t, pod.UID, *deleteAction.GetDeleteOptions().Preconditions.UID)
 }
 
 func TestKubernetesClusterContext_DeletePodWithCondition_DoesNotReapplyMarkForDeletion(t *testing.T) {
@@ -408,8 +418,9 @@ func TestKubernetesClusterContext_DeletePodWithCondition_DoesNotReapplyMarkForDe
 
 	assert.NoError(t, err)
 	actions := nonWatchActions(client.Fake.Actions())
-	require.Len(t, actions, 1)
-	assert.True(t, actions[0].Matches("delete", "pods"))
+	require.Len(t, actions, 2)
+	assert.True(t, actions[0].Matches("get", "pods"))
+	assert.True(t, actions[1].Matches("delete", "pods"))
 }
 
 func TestKubernetesClusterContext_DeletePodWithCondition_WhenPodDoesNotExist(t *testing.T) {
@@ -438,7 +449,9 @@ func TestKubernetesClusterContext_DeletePodWithCondition_ForceDeletesPod(t *test
 		return true
 	}, true)
 	assert.NoError(t, err)
-	assert.Len(t, nonWatchActions(client.Fake.Actions()), 0)
+	actions := nonWatchActions(client.Fake.Actions())
+	require.Len(t, actions, 1)
+	assert.True(t, actions[0].Matches("get", "pods"))
 
 	// create another pod with a deletion event 5 minutes in the past. This should be force killed
 	pod = createBatchPod()
@@ -452,11 +465,14 @@ func TestKubernetesClusterContext_DeletePodWithCondition_ForceDeletesPod(t *test
 		return true
 	}, true)
 	assert.NoError(t, err)
-	assert.Len(t, nonWatchActions(client.Fake.Actions()), 1)
+	actions = nonWatchActions(client.Fake.Actions())
+	require.Len(t, actions, 2)
+	assert.True(t, actions[0].Matches("get", "pods"))
+	assert.True(t, actions[1].Matches("delete", "pods"))
 }
 
 func TestKubernetesClusterContext_DeletePodWithCondition_DoesNotDelete_WhenPodDoesNotMatchCondition(t *testing.T) {
-	clusterContext, _ := setupTest()
+	clusterContext, client := setupTest()
 
 	pod := createSubmittedBatchPod(t, clusterContext)
 	err := clusterContext.DeletePodWithCondition(pod, func(pod *v1.Pod) bool {
@@ -464,6 +480,93 @@ func TestKubernetesClusterContext_DeletePodWithCondition_DoesNotDelete_WhenPodDo
 	}, true)
 
 	assert.Error(t, err)
+	assert.False(t, util.IsMarkedForDeletion(getTrackedPod(t, client, pod)))
+}
+
+// A pod can leave the state the condition checks for between the informer snapshot and the
+// deletion, for example a stuck Pending pod that starts Running. Such a pod must not be marked,
+// as the marker stops its phase changes from being reported.
+func TestKubernetesClusterContext_DeletePodWithCondition_DoesNotMark_WhenLivePodDoesNotMatchCondition(t *testing.T) {
+	clusterContext, client := setupTest()
+	pod := createBatchPod()
+	pod.Status.Phase = v1.PodPending
+	submitPodsWithWait(t, clusterContext, pod)
+
+	running := getTrackedPod(t, client, pod).DeepCopy()
+	running.Status.Phase = v1.PodRunning
+	client.PrependReactor("get", "pods", func(clientTesting.Action) (bool, runtime.Object, error) {
+		return true, running, nil
+	})
+	client.Fake.ClearActions()
+
+	err := clusterContext.DeletePodWithCondition(pod, func(pod *v1.Pod) bool {
+		return pod.Status.Phase == v1.PodPending
+	}, true)
+
+	assert.ErrorContains(t, err, "pod does not match provided condition")
+	actions := nonWatchActions(client.Fake.Actions())
+	require.Len(t, actions, 1)
+	assert.True(t, actions[0].Matches("get", "pods"))
+	assert.False(t, util.IsMarkedForDeletion(getTrackedPod(t, client, pod)))
+}
+
+// The pod can also change after the live read. The mark applies only to the version that was
+// checked, so the API server rejects it and the pod is neither marked nor deleted.
+func TestKubernetesClusterContext_DeletePodWithCondition_DoesNotMarkOrDelete_WhenPodChangesBeforeMark(t *testing.T) {
+	clusterContext, client := setupTest()
+	pod := createBatchPod()
+	pod.Status.Phase = v1.PodPending
+	pod.ResourceVersion = "checked-version"
+	submitPodsWithWait(t, clusterContext, pod)
+
+	checkedVersion := getTrackedPod(t, client, pod).ResourceVersion
+	require.Equal(t, "checked-version", checkedVersion)
+	client.PrependReactor("patch", "pods", func(action clientTesting.Action) (bool, runtime.Object, error) {
+		patch := &domain.Patch{}
+		require.NoError(t, json.Unmarshal(action.(clientTesting.PatchAction).GetPatch(), patch))
+		assert.Equal(t, checkedVersion, patch.MetaData.ResourceVersion)
+		// The fake client does not check resource versions, so return the API server's conflict.
+		return true, nil, errors2.NewConflict(v1.Resource("pods"), pod.Name, errors.New("the object has been modified"))
+	})
+	client.Fake.ClearActions()
+
+	err := clusterContext.DeletePodWithCondition(pod, func(pod *v1.Pod) bool {
+		return pod.Status.Phase == v1.PodPending
+	}, true)
+
+	assert.True(t, errors2.IsConflict(err))
+	for _, action := range nonWatchActions(client.Fake.Actions()) {
+		assert.False(t, action.Matches("delete", "pods"))
+	}
+	assert.False(t, util.IsMarkedForDeletion(getTrackedPod(t, client, pod)))
+}
+
+func TestKubernetesClusterContext_DeletePodWithCondition_DoesNotMarkOrDelete_WhenPodWasReplaced(t *testing.T) {
+	clusterContext, client := setupTest()
+	pod := createSubmittedBatchPod(t, clusterContext)
+
+	replacement := getTrackedPod(t, client, pod).DeepCopy()
+	replacement.UID = types.UID(util2.NewULID())
+	client.PrependReactor("get", "pods", func(clientTesting.Action) (bool, runtime.Object, error) {
+		return true, replacement, nil
+	})
+	client.Fake.ClearActions()
+
+	err := clusterContext.DeletePodWithCondition(pod, func(pod *v1.Pod) bool {
+		return true
+	}, true)
+
+	assert.ErrorContains(t, err, "was replaced")
+	actions := nonWatchActions(client.Fake.Actions())
+	require.Len(t, actions, 1)
+	assert.True(t, actions[0].Matches("get", "pods"))
+}
+
+func getTrackedPod(t *testing.T, client *fake.Clientset, pod *v1.Pod) *v1.Pod {
+	t.Helper()
+	obj, err := client.Tracker().Get(v1.SchemeGroupVersion.WithResource("pods"), pod.Namespace, pod.Name)
+	require.NoError(t, err)
+	return obj.(*v1.Pod)
 }
 
 func TestKubernetesClusterContext_ProcessPodsToDelete_CallDeleteOnClient_WhenPodsMarkedForDeletion(t *testing.T) {

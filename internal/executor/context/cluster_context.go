@@ -315,32 +315,37 @@ func (c *KubernetesClusterContext) DeletePodWithCondition(pod *v1.Pod, condition
 		return errors.Errorf("unable to find current pod state for pod %s because %s", pod.Name, err)
 	}
 
-	if !util.IsMarkedForDeletion(currentPod) {
-		_, err := c.markForDeletion(currentPod)
-		if err != nil {
-			return err
-		}
-		// Get latest pod state - bypassing cache
-		timeout, cancel := armadacontext.WithTimeout(armadacontext.Background(), time.Second*10)
-		defer cancel()
-		currentPod, err = c.kubernetesClient.CoreV1().Pods(currentPod.Namespace).Get(timeout, currentPod.Name, metav1.GetOptions{})
-		if err != nil {
-			return err
-		}
-		if !util.IsMarkedForDeletion(currentPod) {
-			return errors.Errorf("failed to get updated version of pod from kubernetes")
-		}
-	}
-
 	if !condition(currentPod) {
 		return fmt.Errorf("pod does not match provided condition")
 	}
 
-	deleteOptions := metav1.DeleteOptions{GracePeriodSeconds: nil}
-	if pessimistic {
-		deleteOptions.Preconditions = &metav1.Preconditions{
-			ResourceVersion: &currentPod.ResourceVersion,
+	// Check the condition against the latest pod state, bypassing the cache, before marking the pod.
+	// The marker stops phase-change reporting, so a pod that no longer matches must not get one.
+	timeout, cancel := armadacontext.WithTimeout(armadacontext.Background(), time.Second*10)
+	defer cancel()
+	currentPod, err = c.kubernetesClient.CoreV1().Pods(currentPod.Namespace).Get(timeout, currentPod.Name, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	if currentPod.UID != pod.UID {
+		return fmt.Errorf("pod %s/%s was replaced", pod.Namespace, pod.Name)
+	}
+	if !condition(currentPod) {
+		return fmt.Errorf("pod does not match provided condition")
+	}
+
+	if !util.IsMarkedForDeletion(currentPod) {
+		// The pod may change between the check and the mark, so the mark applies only to the version
+		// that was checked. If the pod has changed, the API server rejects it with a conflict.
+		currentPod, err = c.markForDeletionAtVersion(timeout, currentPod)
+		if err != nil {
+			return err
 		}
+	}
+
+	deleteOptions := metav1.DeleteOptions{GracePeriodSeconds: nil, Preconditions: &metav1.Preconditions{UID: &currentPod.UID}}
+	if pessimistic {
+		deleteOptions.Preconditions.ResourceVersion = &currentPod.ResourceVersion
 	}
 
 	if currentPod.DeletionTimestamp != nil {
@@ -466,6 +471,25 @@ func (c *KubernetesClusterContext) markForDeletion(pod *v1.Pod) (*v1.Pod, error)
 	err := c.AddAnnotation(pod, annotations)
 	pod.Annotations = util2.MergeMaps(pod.Annotations, annotations)
 	return pod, err
+}
+
+// markForDeletionAtVersion marks the pod for deletion only if it is still at the given version, and returns
+// the marked pod.
+func (c *KubernetesClusterContext) markForDeletionAtVersion(ctx *armadacontext.Context, pod *v1.Pod) (*v1.Pod, error) {
+	patch := &domain.Patch{
+		MetaData: metav1.ObjectMeta{
+			UID:             pod.UID,
+			ResourceVersion: pod.ResourceVersion,
+			Annotations:     map[string]string{domain.MarkedForDeletion: time.Now().String()},
+		},
+	}
+	patchBytes, err := json.Marshal(patch)
+	if err != nil {
+		return nil, err
+	}
+	return c.kubernetesClient.CoreV1().
+		Pods(pod.Namespace).
+		Patch(ctx, pod.Name, types.StrategicMergePatchType, patchBytes, metav1.PatchOptions{})
 }
 
 func (c *KubernetesClusterContext) GetServices(pod *v1.Pod) ([]*v1.Service, error) {
