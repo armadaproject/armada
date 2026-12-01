@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -151,9 +152,10 @@ func TestCancelNode(t *testing.T) {
 func TestCancelQueues(t *testing.T) {
 	// job-states is required by this command, so every case sets it.
 	tests := map[string]struct {
-		args  []string
-		flags []flag
-		want  []queueCall
+		args    []string
+		flags   []flag
+		want    []queueCall
+		preview bool
 	}{
 		// Omitting priority-classes means all priority classes, which the
 		// queue API represents as an empty slice.
@@ -225,9 +227,10 @@ func TestCancelQueues(t *testing.T) {
 		},
 		// dry-run reports what would happen without calling the API.
 		"dry-run calls nothing": {
-			args:  []string{"queue-a"},
-			flags: []flag{{"job-states", "queued"}, {"dry-run", "true"}},
-			want:  nil,
+			preview: true,
+			args:    []string{"queue-a", "queue-b"},
+			flags:   []flag{{"job-states", "queued"}, {"dry-run", "true"}},
+			want:    nil,
 		},
 	}
 	for name, tc := range tests {
@@ -237,13 +240,17 @@ func TestCancelQueues(t *testing.T) {
 
 			var got []queueCall
 			withFakeAPIs(t, a, cmd, func() {
-				a.Params.QueueAPI.GetAll = func() ([]*api.Queue, error) { return testQueues(), nil }
+				a.Params.QueueAPI.GetAll = func() ([]*api.Queue, error) {
+					return []*api.Queue{{Name: "queue-a"}, {Name: "queue-other"}, {Name: "queue-b"}}, nil
+				}
 				a.Params.QueueAPI.Cancel = func(queue string, priorityClasses []string, jobStates []api.JobState, pools []string) error {
 					got = append(got, queueCall{queue, priorityClasses, jobStates, pools})
 					return nil
 				}
 			})
 
+			var output bytes.Buffer
+			a.Out = &output
 			cmd.SetArgs(tc.args)
 			for _, f := range tc.flags {
 				require.NoError(t, cmd.Flags().Set(f.name, f.value))
@@ -251,6 +258,11 @@ func TestCancelQueues(t *testing.T) {
 
 			require.NoError(t, cmd.Execute())
 			require.Equal(t, tc.want, got)
+			if tc.preview {
+				require.Contains(t, output.String(), "queue-a")
+				require.Contains(t, output.String(), "queue-b")
+				require.NotContains(t, output.String(), "queue-other")
+			}
 		})
 	}
 }
