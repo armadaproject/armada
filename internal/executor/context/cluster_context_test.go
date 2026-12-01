@@ -541,6 +541,58 @@ func TestKubernetesClusterContext_DeletePodWithCondition_DoesNotMarkOrDelete_Whe
 	assert.False(t, util.IsMarkedForDeletion(getTrackedPod(t, client, pod)))
 }
 
+// Marking the pod changes its resource version. A pessimistic DELETE must use the marked version, or
+// it would conflict with the executor's own mark.
+func TestKubernetesClusterContext_DeletePodWithCondition_DeletesMarkedVersion(t *testing.T) {
+	clusterContext, client := setupTest()
+	pod := createBatchPod()
+	pod.ResourceVersion = "checked-version"
+	submitPodsWithWait(t, clusterContext, pod)
+
+	client.PrependReactor("patch", "pods", func(action clientTesting.Action) (bool, runtime.Object, error) {
+		marked := getTrackedPod(t, client, pod).DeepCopy()
+		marked.ResourceVersion = "marked-version"
+		marked.Annotations = map[string]string{domain.MarkedForDeletion: "now"}
+		return true, marked, nil
+	})
+	client.Fake.ClearActions()
+
+	err := clusterContext.DeletePodWithCondition(pod, func(pod *v1.Pod) bool {
+		return true
+	}, true)
+
+	require.NoError(t, err)
+	actions := nonWatchActions(client.Fake.Actions())
+	require.Len(t, actions, 3)
+	deleteAction, ok := actions[2].(clientTesting.DeleteAction)
+	require.True(t, ok)
+	preconditions := deleteAction.GetDeleteOptions().Preconditions
+	require.NotNil(t, preconditions)
+	require.NotNil(t, preconditions.ResourceVersion)
+	assert.Equal(t, "marked-version", *preconditions.ResourceVersion)
+}
+
+// An admission webhook can accept the mark but drop the annotation. The pod must not then be deleted,
+// as its deletion would look like an external one.
+func TestKubernetesClusterContext_DeletePodWithCondition_DoesNotDelete_WhenMarkIsNotApplied(t *testing.T) {
+	clusterContext, client := setupTest()
+	pod := createSubmittedBatchPod(t, clusterContext)
+
+	client.PrependReactor("patch", "pods", func(action clientTesting.Action) (bool, runtime.Object, error) {
+		return true, getTrackedPod(t, client, pod).DeepCopy(), nil
+	})
+	client.Fake.ClearActions()
+
+	err := clusterContext.DeletePodWithCondition(pod, func(pod *v1.Pod) bool {
+		return true
+	}, true)
+
+	assert.ErrorContains(t, err, "failed to mark pod")
+	for _, action := range nonWatchActions(client.Fake.Actions()) {
+		assert.False(t, action.Matches("delete", "pods"))
+	}
+}
+
 func TestKubernetesClusterContext_DeletePodWithCondition_DoesNotMarkOrDelete_WhenPodWasReplaced(t *testing.T) {
 	clusterContext, client := setupTest()
 	pod := createSubmittedBatchPod(t, clusterContext)

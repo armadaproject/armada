@@ -341,6 +341,11 @@ func (c *KubernetesClusterContext) DeletePodWithCondition(pod *v1.Pod, condition
 		if err != nil {
 			return err
 		}
+		// An admission webhook can accept the patch but drop the annotation. Without the marker,
+		// the deletion would look like an external one.
+		if !util.IsMarkedForDeletion(currentPod) {
+			return errors.Errorf("failed to mark pod %s/%s for deletion", currentPod.Namespace, currentPod.Name)
+		}
 	}
 
 	deleteOptions := metav1.DeleteOptions{GracePeriodSeconds: nil, Preconditions: &metav1.Preconditions{UID: &currentPod.UID}}
