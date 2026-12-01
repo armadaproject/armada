@@ -22,6 +22,7 @@ import (
 	protoutil "github.com/armadaproject/armada/internal/common/proto"
 	armadaslices "github.com/armadaproject/armada/internal/common/slices"
 	"github.com/armadaproject/armada/internal/common/types"
+	"github.com/armadaproject/armada/internal/common/util"
 	"github.com/armadaproject/armada/internal/scheduler/configuration"
 	"github.com/armadaproject/armada/internal/scheduler/database"
 	"github.com/armadaproject/armada/internal/scheduler/floatingresources"
@@ -538,19 +539,9 @@ func (l *FairSchedulingAlgo) newFairSchedulingAlgoContext(ctx *armadacontext.Con
 	}
 
 	awayPoolNames := currentPool.AwayPoolNames()
-	nodePools := make([]string, 0, len(awayPoolNames)+1)
-	nodePools = append(nodePools, awayPoolNames...)
-	nodePools = append(nodePools, currentPool.Name)
-	var poolNodes []*internaltypes.Node
-	if len(awayPoolNames) == 0 {
-		poolNodes = armadaslices.Filter(nodes, func(node *internaltypes.Node) bool {
-			return node.GetPool() == currentPool.Name
-		})
-	} else {
-		poolNodes = armadaslices.Filter(nodes, func(node *internaltypes.Node) bool {
-			return slices.Contains(nodePools, node.GetPool())
-		})
-	}
+	poolNodes := armadaslices.Filter(nodes, func(node *internaltypes.Node) bool {
+		return node.GetPool() == currentPool.Name || slices.Contains(awayPoolNames, node.GetPool())
+	})
 
 	nodeDb, err := l.constructNodeDb(inUsePriorityClasses, currentPool, currentPoolJobs, otherPoolsJobs, poolNodes)
 	if err != nil {
@@ -691,14 +682,8 @@ func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Conte
 	allocatedByQueueAndPriorityClass := make(map[string]map[string]internaltypes.ResourceList, len(queues))
 	awayAllocatedByQueueAndPriorityClass := make(map[string]map[string]internaltypes.ResourceList, len(queues))
 	inUsePriorityClasses := make(map[string]bool, len(l.schedulingConfig.PriorityClasses))
-	allPoolsSet := make(map[string]struct{}, len(allPools))
-	for _, pool := range allPools {
-		allPoolsSet[pool] = struct{}{}
-	}
-	awayAllocationPoolsSet := make(map[string]struct{}, len(awayAllocationPools))
-	for _, pool := range awayAllocationPools {
-		awayAllocationPoolsSet[pool] = struct{}{}
-	}
+	allPoolsSet := util.StringListToSet(allPools)
+	awayAllocationPoolsSet := util.StringListToSet(awayAllocationPools)
 
 	for _, job := range jobs {
 		queue, present := queues[job.Queue()]
@@ -762,7 +747,7 @@ func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Conte
 
 		matches := false
 		for _, pool := range pools {
-			if _, ok := allPoolsSet[pool]; ok {
+			if allPoolsSet[pool] {
 				matches = true
 				break
 			}
@@ -779,7 +764,7 @@ func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Conte
 					allocatedByQueueAndPriorityClass[queue.Name] = allocation
 				}
 				allocation[job.PriorityClassName()] = allocation[job.PriorityClassName()].Add(job.AllResourceRequirements())
-			} else if _, ok := awayAllocationPoolsSet[pool]; ok {
+			} else if awayAllocationPoolsSet[pool] {
 				awayAllocation := awayAllocatedByQueueAndPriorityClass[queue.Name]
 				if awayAllocation == nil {
 					awayAllocation = make(map[string]internaltypes.ResourceList, len(l.schedulingConfig.PriorityClasses))
