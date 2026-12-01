@@ -228,7 +228,7 @@ func TestCancelQueues(t *testing.T) {
 		},
 		// dry-run reports what would happen without calling the API.
 		"dry-run calls nothing": {
-			wantOutputPrefix: "Would cancel jobs matching queue: ",
+			wantOutputPrefix: "(DRY RUN) Would cancel jobs matching queue: ",
 			args:             []string{"queue-a", "queue-b"},
 			flags:            []flag{{"job-states", "queued"}, {"dry-run", "true"}},
 			want:             nil,
@@ -260,9 +260,7 @@ func TestCancelQueues(t *testing.T) {
 			require.NoError(t, cmd.Execute())
 			require.Equal(t, tc.want, got)
 			if tc.wantOutputPrefix != "" {
-				require.Contains(t, output.String(), tc.wantOutputPrefix+"queue-a")
-				require.Contains(t, output.String(), tc.wantOutputPrefix+"queue-b")
-				require.NotContains(t, output.String(), "queue-other")
+				requireQueueMessages(t, output.String(), tc.wantOutputPrefix)
 			}
 		})
 	}

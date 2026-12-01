@@ -129,7 +129,7 @@ func (a *App) CancelOnQueues(args *QueueQueryArgs, priorityClasses []string, poo
 
 	action := "Requesting cancellation of"
 	if dryRun {
-		action = "Would cancel"
+		action = "(DRY RUN) Would cancel"
 	}
 	for _, queue := range queues {
 		fmt.Fprintf(a.Out, "%s jobs matching queue: %s, priorityClasses: %s, jobStates: %s, pools: %s\n", action, queue.Name, priorityClassesMsg, jobStatesMsg, poolsMsg)
