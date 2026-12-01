@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -34,17 +35,33 @@ type authTransport struct {
 	authenticate func(ctx context.Context, url string) (map[string]string, error)
 	ttl          time.Duration
 	now          func() time.Time
+	// lookupTimeout is the longest a lookup of the credentials is given, whichever request started it.
+	lookupTimeout time.Duration
 
-	// lock guards headers and fetched, and makes the lookups of the credentials happen one at a time, which an
-	// interactive command needs. It is a channel that holds a value while it is taken, so that a request can stop
-	// waiting for it when it runs out of time.
-	lock    chan struct{}
+	// mu guards the fields below. It is only held briefly, never while the credentials are asked.
+	mu       sync.Mutex
+	headers  map[string]string
+	fetched  time.Time
+	inflight *lookup
+}
+
+// lookup is a question to the credentials that is being answered, which every request that needs the answer waits for.
+// The answer is in headers and err once done is closed.
+type lookup struct {
+	done    chan struct{}
 	headers map[string]string
-	fetched time.Time
+	err     error
 }
 
 func newAuthTransport(next http.RoundTripper, host string, authenticate func(ctx context.Context, url string) (map[string]string, error), headers map[string]string, o *options) *authTransport {
-	return &authTransport{next: next, host: host, authenticate: authenticate, ttl: o.credentialsTTL, now: o.now, lock: make(chan struct{}, 1), headers: headers, fetched: o.now()}
+	lookupTimeout := o.timeout
+	if lookupTimeout <= 0 {
+		lookupTimeout = defaultTimeout
+	}
+	return &authTransport{
+		next: next, host: host, authenticate: authenticate, ttl: o.credentialsTTL, now: o.now,
+		lookupTimeout: lookupTimeout, headers: headers, fetched: o.now(),
+	}
 }
 
 func (t *authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -112,31 +129,65 @@ func replayableBody(req *http.Request) (body func() io.ReadCloser, ok bool) {
 // current returns the headers to authenticate the request with, and whether they were just asked for. They are asked
 // for again when they are older than the ttl, or when force is set.
 //
-// Neither waiting for the lookup of another request nor the lookup itself outlasts the request. Some credentials do
-// not stop when the context ends, such as a command that is run to get a token, and a command that hangs must not
-// hang the request, or the ones waiting behind it. The lookup is left to finish on its own, and its result is not used.
+// Waiting for the credentials does not outlast the request. Some credentials do not stop when the context ends, such as
+// a command that is run to get a token, and a command that hangs must not hang the request. Only one question is asked
+// of the credentials at a time, which an interactive command needs, and every request that needs an answer while it is
+// being asked waits for that one, each until its own time is up. So a command that hangs is run once, however many
+// requests give up on it, and its answer is kept when it comes, for the next request.
 func (t *authTransport) current(req *http.Request, force bool) (headers map[string]string, fresh bool, err error) {
-	ctx := req.Context()
-	select {
-	case t.lock <- struct{}{}:
-	case <-ctx.Done():
-		return nil, false, ctx.Err()
-	}
-	defer func() { <-t.lock }()
-
+	t.mu.Lock()
 	if !force && t.headers != nil && t.now().Sub(t.fetched) < t.ttl {
-		return t.headers, false, nil
+		headers = t.headers
+		t.mu.Unlock()
+		return headers, false, nil
 	}
+	l := t.inflight
+	if l == nil {
+		l = t.startLookup(req)
+	}
+	t.mu.Unlock()
 
-	headers, err = askCredentials(ctx, t.authenticate, req.URL.String())
-	if err != nil {
-		return nil, false, err
+	select {
+	case <-l.done:
+		if l.err != nil {
+			return nil, false, l.err
+		}
+		return l.headers, true, nil
+	case <-req.Context().Done():
+		return nil, false, req.Context().Err()
 	}
-	t.headers, t.fetched = headers, t.now()
-	return headers, true, nil
 }
 
-// askCredentials asks the credentials for the headers to authenticate a request to url, and gives up when ctx ends.
+// startLookup asks the credentials in the background, for the request that needs them, and makes it the lookup that
+// the requests that come while it is running wait for. It must be called with mu held.
+//
+// The question is not asked with the context of the request, which ends when that request gives up, and would end the
+// lookup for the ones waiting with it. It has the values of that context and a time of its own, so credentials that do
+// stop when their context ends do so, and the question is not asked for longer than a request is given.
+func (t *authTransport) startLookup(req *http.Request) *lookup {
+	l := &lookup{done: make(chan struct{})}
+	t.inflight = l
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(req.Context()), t.lookupTimeout)
+	url := req.URL.String()
+	go func() {
+		defer cancel()
+		headers, err := t.authenticate(ctx, url)
+
+		t.mu.Lock()
+		l.headers, l.err = headers, err
+		if err == nil {
+			t.headers, t.fetched = headers, t.now()
+		}
+		t.inflight = nil
+		t.mu.Unlock()
+		close(l.done)
+	}()
+	return l
+}
+
+// askCredentials asks the credentials once, for the headers to authenticate a request to url, and gives up when ctx
+// ends. It is for the one question that is asked when the client is made, when nothing else is asking: after it gives
+// up there is no client, so there is no later question for a lookup that is still running to hold up.
 // Some credentials do not stop when the context ends, such as a command that is run to get a token, so the question is
 // asked in the background: when it is not answered in time it is left to finish on its own, and its answer is not used.
 func askCredentials(

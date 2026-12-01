@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -499,4 +500,43 @@ func TestNew_AHangingLookupOfTheCredentialsDoesNotHangMakingTheClient(t *testing
 	assert.Contains(t, err.Error(), "the credentials did not answer within 50ms")
 	assert.Less(t, time.Since(started), 2*time.Second)
 	assert.Empty(t, srv.seen)
+}
+
+// A command that hangs is run once, not once for each request that gives up on it: the requests that come while it is
+// running wait for it, each for as long as it has, and the answer is kept when it comes.
+func TestDo_RequestsThatGiveUpOnAHangingLookupDoNotStartMoreLookups(t *testing.T) {
+	srv := newRecordingServer(t)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseLookup := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseLookup)
+	var asked atomic.Int32
+	first := true
+	login := func() (func(context.Context, string) (map[string]string, error), error) {
+		return func(context.Context, string) (map[string]string, error) {
+			if first { // the question when the client is made
+				first = false
+				return map[string]string{"authorization": "Bearer first"}, nil
+			}
+			asked.Add(1)
+			<-release // ignores the context, as a command that is run to get a token does
+			return map[string]string{"authorization": "Bearer renewed"}, nil
+		}, nil
+	}
+	now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	c, err := newClient(&client.ApiConnectionDetails{}, srv.URL, login,
+		withClock(func() time.Time { return now }), WithTimeout(30*time.Millisecond))
+	require.NoError(t, err)
+	now = now.Add(credentialsTTL + time.Second) // the token is old, so the next request asks for another
+
+	for i := 0; i < 5; i++ {
+		var timeout *TimeoutError
+		assert.ErrorAs(t, c.Get("/a", nil), &timeout)
+	}
+	assert.EqualValues(t, 1, asked.Load(), "one lookup, which every request waited for, not one for each")
+
+	releaseLookup()
+	require.Eventually(t, func() bool { return c.Get("/a", nil) == nil }, 2*time.Second, 10*time.Millisecond)
+	assert.EqualValues(t, 1, asked.Load(), "the answer of the lookup was kept, so no other was needed")
+	assert.Equal(t, "Bearer renewed", srv.seen[len(srv.seen)-1])
 }
