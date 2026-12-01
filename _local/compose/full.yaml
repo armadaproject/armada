@@ -213,11 +213,12 @@ services:
       scheduler: {condition: service_started}
     volumes:
       - ../executor/config.yaml:/config/config.yaml:ro
+      - ../executor/image-pull-test.yaml:/config/image-pull-test.yaml:ro
       - ../../.kube/internal:/.kube:ro
     environment:
       KUBECONFIG: /.kube/config
       ARMADA_EXECUTORAPICONNECTION_ARMADAURL: scheduler:50052
-    command: ./executor --config /config/config.yaml
+    command: ./executor --config /config/config.yaml,/config/image-pull-test.yaml
 
   eventingester:
     <<: *component

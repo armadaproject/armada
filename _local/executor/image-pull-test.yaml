@@ -1,0 +1,26 @@
+kubernetes:
+  pendingPodChecks:
+    # First match wins. The config loader replaces this list, so retain the
+    # default event checks and their diagnostic names after the fixture rule.
+    events:
+      - name: failure_errimagepull
+        regexp: '^Failed to pull image "some-non-existing-image:1\.2\.3": failed to pull and unpack image'
+        type: Warning
+        gracePeriod: 30s
+        action: Fail
+      - name: check-0
+        regexp: 'Failed to pull image.* failed to pull and unpack image'
+        type: Warning
+        gracePeriod: 90s
+        action: Fail
+      - name: check-1
+        regexp: 'Failed to pull image.*code = Unknown desc = Error response from daemon'
+        type: Warning
+        gracePeriod: 90s
+        action: Fail
+      - name: check-2
+        regexp: 'nodes are available'
+        inverse: true
+        type: Warning
+        gracePeriod: 5m
+        action: Retry
