@@ -194,10 +194,27 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Some ubuntu-22.04 runners only have ~17GB free on the root disk, which is
-      # less than this job's ~19.5GB peak usage. Remove unused preinstalled
-      # toolchains to make room.
+      # A warm integration run used just over 18 GiB at its sampled peak.
+      # Allow 24 GiB and remove cheaper toolchains first on smaller runners.
+      - name: Check integration disk headroom
+        id: disk
+        run: |
+          enough_space() {
+            local available
+            available=$(df --output=avail -k / | tail -n 1) || return 1
+            echo "Available root space (KiB): $available"
+            [[ "$available" =~ ^[[:space:]]*[0-9]+$ ]] && (( available >= 24 * 1024 * 1024 ))
+          }
+
+          if enough_space; then exit 0; fi
+          sudo rm -rf /opt/ghc /usr/local/.ghcup || echo "::warning::Incomplete Haskell cleanup"
+          if enough_space; then exit 0; fi
+          sudo rm -rf /usr/share/dotnet || echo "::warning::Incomplete .NET cleanup"
+          if enough_space; then exit 0; fi
+          echo "fallback=true" >> "$GITHUB_OUTPUT"
+
       - name: Free Disk Space (Ubuntu)
+        if: steps.disk.outputs.fallback == 'true'
         uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
         with:
           tool-cache: false
