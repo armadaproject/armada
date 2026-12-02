@@ -2425,6 +2425,182 @@ pub struct JobStatusResponse {
     #[prost(map = "string, enumeration(JobState)", tag = "1")]
     pub job_states: ::std::collections::HashMap<::prost::alloc::string::String, i32>,
 }
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StringList {
+    #[prost(string, repeated, tag = "1")]
+    pub values: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
+/// A condition that the jobs of ListJobs must meet.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct JobFilter {
+    /// The field of the job to compare: one of jobId, runId, queue, jobSet, owner, namespace, state, cpu, memory,
+    /// ephemeralStorage, gpu, priority, priorityClass, submitted, cluster, node and pool. Which matches a field supports is
+    /// up to the server, which says so when a filter is not valid. For an annotation it is the name of the annotation, with
+    /// is_annotation set.
+    #[prost(string, tag = "1")]
+    pub field: ::prost::alloc::string::String,
+    #[prost(enumeration = "JobMatch", tag = "2")]
+    pub r#match: i32,
+    #[prost(bool, tag = "6")]
+    pub is_annotation: bool,
+    /// The value to compare with, of the kind the field has. It may be left out for JOB_MATCH_EXISTS.
+    #[prost(oneof = "job_filter::Value", tags = "3, 4, 5")]
+    pub value: ::core::option::Option<job_filter::Value>,
+}
+/// Nested message and enum types in `JobFilter`.
+pub mod job_filter {
+    /// The value to compare with, of the kind the field has. It may be left out for JOB_MATCH_EXISTS.
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Value {
+        /// For text, such as a queue or an annotation. A state is its name in upper case, such as RUNNING, and a time is
+        /// in RFC 3339 format.
+        #[prost(string, tag = "3")]
+        StringValue(::prost::alloc::string::String),
+        /// For a number, such as cpu in millicores, memory in bytes, or priority.
+        #[prost(int64, tag = "4")]
+        NumberValue(i64),
+        /// For JOB_MATCH_ANY_OF.
+        #[prost(message, tag = "5")]
+        StringListValue(super::StringList),
+    }
+}
+/// What the jobs of ListJobs are ordered by. Jobs that have the same value of the field are ordered by their job id, in
+/// the same direction, so that the order of jobs that tie does not change from one request to the next. A page is found
+/// with skip and take, which count the jobs that meet the filters at the time of the request, so jobs that are added,
+/// removed or changed between requests can still move jobs from one page to another.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct JobOrder {
+    /// The field to order by: one of jobId, jobSet, queue, state, submitted and lastTransitionTime. Of these, only
+    /// lastTransitionTime cannot also be filtered on.
+    #[prost(string, tag = "1")]
+    pub field: ::prost::alloc::string::String,
+    #[prost(enumeration = "JobOrderDirection", tag = "2")]
+    pub direction: i32,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ListJobsRequest {
+    /// A job must meet every filter. No filters means every job.
+    #[prost(message, repeated, tag = "1")]
+    pub filters: ::prost::alloc::vec::Vec<JobFilter>,
+    /// If not set, the jobs are ordered by job id, newest first, as a job id starts with the time of its creation.
+    #[prost(message, optional, tag = "2")]
+    pub order: ::core::option::Option<JobOrder>,
+    /// How many jobs to skip, for paging.
+    #[prost(int32, tag = "3")]
+    pub skip: i32,
+    /// The most jobs to return, from 1 to the limit of the server.
+    #[prost(int32, tag = "4")]
+    pub take: i32,
+    /// Only the jobs of job sets that are still active.
+    #[prost(bool, tag = "5")]
+    pub active_job_sets: bool,
+}
+/// A job as it is listed: what is known of it without its job spec. See JobDetails for a job with its spec.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct JobSummary {
+    #[prost(string, tag = "1")]
+    pub job_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub queue: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub jobset: ::prost::alloc::string::String,
+    #[prost(string, tag = "4")]
+    pub namespace: ::prost::alloc::string::String,
+    #[prost(string, tag = "5")]
+    pub owner: ::prost::alloc::string::String,
+    #[prost(enumeration = "JobState", tag = "6")]
+    pub state: i32,
+    #[prost(message, optional, tag = "7")]
+    pub submitted_ts: ::core::option::Option<::prost_types::Timestamp>,
+    #[prost(message, optional, tag = "8")]
+    pub last_transition_ts: ::core::option::Option<::prost_types::Timestamp>,
+    #[prost(message, optional, tag = "9")]
+    pub cancel_ts: ::core::option::Option<::prost_types::Timestamp>,
+    #[prost(string, tag = "10")]
+    pub cancel_reason: ::prost::alloc::string::String,
+    #[prost(string, tag = "11")]
+    pub cancel_user: ::prost::alloc::string::String,
+    #[prost(string, tag = "12")]
+    pub preempt_user: ::prost::alloc::string::String,
+    #[prost(string, tag = "13")]
+    pub reprioritize_user: ::prost::alloc::string::String,
+    #[prost(int64, tag = "14")]
+    pub priority: i64,
+    #[prost(string, tag = "15")]
+    pub priority_class: ::prost::alloc::string::String,
+    /// What the job requests: cpu in millicores, and memory and ephemeral storage in bytes.
+    #[prost(int64, tag = "16")]
+    pub cpu: i64,
+    #[prost(int64, tag = "17")]
+    pub memory: i64,
+    #[prost(int64, tag = "18")]
+    pub ephemeral_storage: i64,
+    #[prost(int64, tag = "19")]
+    pub gpu: i64,
+    #[prost(map = "string, string", tag = "20")]
+    pub annotations: ::std::collections::HashMap<
+        ::prost::alloc::string::String,
+        ::prost::alloc::string::String,
+    >,
+    #[prost(string, tag = "21")]
+    pub latest_run_id: ::prost::alloc::string::String,
+    /// Where the latest run is, or was.
+    #[prost(string, tag = "22")]
+    pub cluster: ::prost::alloc::string::String,
+    #[prost(string, tag = "23")]
+    pub node: ::prost::alloc::string::String,
+    #[prost(string, tag = "24")]
+    pub pool: ::prost::alloc::string::String,
+    /// The exit code of the latest run. It is not set when there is none.
+    #[prost(message, optional, tag = "25")]
+    pub exit_code: ::core::option::Option<i32>,
+    #[prost(int32, tag = "26")]
+    pub runtime_seconds: i32,
+    #[prost(bool, tag = "27")]
+    pub duplicate: bool,
+    #[prost(message, repeated, tag = "28")]
+    pub runs: ::prost::alloc::vec::Vec<JobRunSummary>,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct JobRunSummary {
+    #[prost(string, tag = "1")]
+    pub run_id: ::prost::alloc::string::String,
+    #[prost(enumeration = "JobRunState", tag = "2")]
+    pub state: i32,
+    #[prost(string, tag = "3")]
+    pub cluster: ::prost::alloc::string::String,
+    #[prost(string, tag = "4")]
+    pub node: ::prost::alloc::string::String,
+    #[prost(string, tag = "5")]
+    pub pool: ::prost::alloc::string::String,
+    #[prost(message, optional, tag = "6")]
+    pub leased_ts: ::core::option::Option<::prost_types::Timestamp>,
+    #[prost(message, optional, tag = "7")]
+    pub pending_ts: ::core::option::Option<::prost_types::Timestamp>,
+    #[prost(message, optional, tag = "8")]
+    pub started_ts: ::core::option::Option<::prost_types::Timestamp>,
+    #[prost(message, optional, tag = "9")]
+    pub finished_ts: ::core::option::Option<::prost_types::Timestamp>,
+    /// The exit code of the run. It is not set when there is none.
+    #[prost(message, optional, tag = "10")]
+    pub exit_code: ::core::option::Option<i32>,
+    #[prost(string, tag = "11")]
+    pub pod_name: ::prost::alloc::string::String,
+    #[prost(map = "int32, string", tag = "12")]
+    pub ingress_addresses: ::std::collections::HashMap<
+        i32,
+        ::prost::alloc::string::String,
+    >,
+    #[prost(string, tag = "13")]
+    pub failure_category: ::prost::alloc::string::String,
+    #[prost(string, tag = "14")]
+    pub failure_subcategory: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ListJobsResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub jobs: ::prost::alloc::vec::Vec<JobSummary>,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
 pub enum JobRunState {
@@ -2471,6 +2647,89 @@ impl JobRunState {
             "RUN_STATE_CANCELLED" => Some(Self::RunStateCancelled),
             "RUN_STATE_LEASE_EXPIRED" => Some(Self::RunStateLeaseExpired),
             "RUNS_STATE_LEASE_RETURNED" => Some(Self::RunsStateLeaseReturned),
+            _ => None,
+        }
+    }
+}
+/// How the value of a JobFilter is compared with the field of a job. Which matches a field supports is up to the
+/// server, which says so when a filter is not valid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum JobMatch {
+    Unspecified = 0,
+    Exact = 1,
+    /// The field is any of the values of string_list_value.
+    AnyOf = 2,
+    StartsWith = 3,
+    Contains = 4,
+    GreaterThan = 5,
+    LessThan = 6,
+    GreaterThanOrEqualTo = 7,
+    LessThanOrEqualTo = 8,
+    /// The annotation is set, whatever its value. No value is needed.
+    Exists = 9,
+}
+impl JobMatch {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "JOB_MATCH_UNSPECIFIED",
+            Self::Exact => "JOB_MATCH_EXACT",
+            Self::AnyOf => "JOB_MATCH_ANY_OF",
+            Self::StartsWith => "JOB_MATCH_STARTS_WITH",
+            Self::Contains => "JOB_MATCH_CONTAINS",
+            Self::GreaterThan => "JOB_MATCH_GREATER_THAN",
+            Self::LessThan => "JOB_MATCH_LESS_THAN",
+            Self::GreaterThanOrEqualTo => "JOB_MATCH_GREATER_THAN_OR_EQUAL_TO",
+            Self::LessThanOrEqualTo => "JOB_MATCH_LESS_THAN_OR_EQUAL_TO",
+            Self::Exists => "JOB_MATCH_EXISTS",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "JOB_MATCH_UNSPECIFIED" => Some(Self::Unspecified),
+            "JOB_MATCH_EXACT" => Some(Self::Exact),
+            "JOB_MATCH_ANY_OF" => Some(Self::AnyOf),
+            "JOB_MATCH_STARTS_WITH" => Some(Self::StartsWith),
+            "JOB_MATCH_CONTAINS" => Some(Self::Contains),
+            "JOB_MATCH_GREATER_THAN" => Some(Self::GreaterThan),
+            "JOB_MATCH_LESS_THAN" => Some(Self::LessThan),
+            "JOB_MATCH_GREATER_THAN_OR_EQUAL_TO" => Some(Self::GreaterThanOrEqualTo),
+            "JOB_MATCH_LESS_THAN_OR_EQUAL_TO" => Some(Self::LessThanOrEqualTo),
+            "JOB_MATCH_EXISTS" => Some(Self::Exists),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum JobOrderDirection {
+    Unspecified = 0,
+    Asc = 1,
+    Desc = 2,
+}
+impl JobOrderDirection {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "JOB_ORDER_DIRECTION_UNSPECIFIED",
+            Self::Asc => "JOB_ORDER_DIRECTION_ASC",
+            Self::Desc => "JOB_ORDER_DIRECTION_DESC",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "JOB_ORDER_DIRECTION_UNSPECIFIED" => Some(Self::Unspecified),
+            "JOB_ORDER_DIRECTION_ASC" => Some(Self::Asc),
+            "JOB_ORDER_DIRECTION_DESC" => Some(Self::Desc),
             _ => None,
         }
     }
@@ -2695,6 +2954,28 @@ pub mod jobs_client {
             let path = http::uri::PathAndQuery::from_static("/api.Jobs/GetActiveQueues");
             let mut req = request.into_request();
             req.extensions_mut().insert(GrpcMethod::new("api.Jobs", "GetActiveQueues"));
+            self.inner.unary(req, path, codec).await
+        }
+        /// Lists the jobs that meet the filters, in an order, a page at a time.
+        pub async fn list_jobs(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ListJobsRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListJobsResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static("/api.Jobs/ListJobs");
+            let mut req = request.into_request();
+            req.extensions_mut().insert(GrpcMethod::new("api.Jobs", "ListJobs"));
             self.inner.unary(req, path, codec).await
         }
     }

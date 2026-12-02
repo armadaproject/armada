@@ -121,6 +121,9 @@ type PostgresConfig struct {
 
 type QueryApiConfig struct {
 	MaxQueryItems int
+	// ListJobsTimeout is how long a listing of jobs may take, from the filters of a request, before its query is stopped
+	// in the database. If zero it is 30 seconds. MaxQueryItems is also the most jobs that a listing may ask for.
+	ListJobsTimeout time.Duration
 	// Postgres optionally gives the Query API a connection pool of its own. Without connection settings the Query API
 	// shares the pool of the server's Postgres setting, with queues, retry policies and job deduplication, so queries
 	// that are slow can use up the connections those need. With them, the Query API cannot.
