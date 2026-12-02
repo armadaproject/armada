@@ -6,14 +6,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/armadaproject/armada/internal/common/errormatch"
 	"github.com/armadaproject/armada/internal/executor/categorizer"
 	"github.com/armadaproject/armada/internal/executor/configuration"
 	fakecontext "github.com/armadaproject/armada/internal/executor/context/fake"
+	"github.com/armadaproject/armada/internal/executor/domain"
 	"github.com/armadaproject/armada/internal/executor/job"
 	"github.com/armadaproject/armada/internal/executor/podchecks/failedpodchecks"
 	"github.com/armadaproject/armada/internal/executor/reporter"
@@ -148,6 +151,58 @@ func TestFailedPodReport_FailedSendIsReportedByLaterObservation(t *testing.T) {
 	f.eventReporter.ErrorOnReport = false
 	f.observeAndRelease(t, pod)
 	assert.NotNil(t, requireSingleRunError(t, f).GetPodError(), "the later observation must report the failure")
+}
+
+// A pod whose failure was reported, but which could not be marked as reported, can be replaced by
+// the next run's pod of the same name. An observation still holding the old pod must not mark the
+// replacement as failed, or the replacement's own failure would never be reported.
+func TestFailedPodReport_ObservationOfReplacedPodDoesNotMarkReplacement(t *testing.T) {
+	f := newFailedPodReportFixture(t, nil)
+	pod := makeFailedPodWithExitCode(t, 42)
+	jobId := util.ExtractJobId(pod)
+	addPod(t, f.clusterContext, pod)
+
+	f.clusterContext.failAnnotations(errors.New("annotation rejected"))
+	f.observeAndRelease(t, pod)
+	require.Len(t, f.eventReporter.GetReceivedEvents(), 1)
+
+	f.clusterContext.failAnnotations(nil)
+	addPod(t, f.clusterContext, replacementPod(pod))
+	receiveWithin(t, f.observe(pod), "observation of the replaced pod to finish")
+
+	assert.NotContains(t, f.clusterContext.GetAnnotationsAdded()[jobId], string(v1.PodFailed), "the replacement must not be marked as failed")
+	assert.Len(t, f.eventReporter.GetReceivedEvents(), 1)
+}
+
+// The informer can deliver a pod's replacement as an update rather than a deletion. The record of the
+// old pod's reported failure must still be forgotten.
+func TestFailedPodReport_ReplacementForgetsReportedFailure(t *testing.T) {
+	f := newFailedPodReportFixture(t, nil)
+	pod := makeFailedPodWithExitCode(t, 42)
+	runId := util.ExtractJobRunId(pod)
+	addPod(t, f.clusterContext, pod)
+
+	f.clusterContext.failAnnotations(errors.New("annotation rejected"))
+	f.observeAndRelease(t, pod)
+	require.Len(t, f.eventReporter.GetReceivedEvents(), 1)
+
+	replacement := replacementPod(pod)
+	addPod(t, f.clusterContext, replacement)
+	f.clusterContext.SimulateUpdateAddEvent(pod, replacement)
+
+	f.issueHandler.podIssueMutex.Lock()
+	defer f.issueHandler.podIssueMutex.Unlock()
+	assert.NotContains(t, f.issueHandler.failedPodReports, runId)
+}
+
+// replacementPod returns the next run's pod for the same job, which has the same name.
+func replacementPod(pod *v1.Pod) *v1.Pod {
+	replacement := pod.DeepCopy()
+	replacement.UID = types.UID(uuid.New().String())
+	replacement.Labels[domain.JobRunId] = uuid.New().String()
+	replacement.Annotations = map[string]string{domain.JobSetId: pod.Annotations[domain.JobSetId]}
+	replacement.Status = v1.PodStatus{Phase: v1.PodPending}
+	return replacement
 }
 
 func requireSingleRunError(t *testing.T, f *failedPodReportFixture) *armadaevents.Error {

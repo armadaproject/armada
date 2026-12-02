@@ -295,6 +295,8 @@ func (c *KubernetesClusterContext) SubmitIngress(ingress *networking.Ingress) (*
 func (c *KubernetesClusterContext) AddAnnotation(pod *v1.Pod, annotations map[string]string) error {
 	patch := &domain.Patch{
 		MetaData: metav1.ObjectMeta{
+			// The API server rejects the patch if the pod was replaced by another of the same name.
+			UID:         pod.UID,
 			Annotations: annotations,
 		},
 	}

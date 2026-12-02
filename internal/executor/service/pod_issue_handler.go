@@ -101,7 +101,7 @@ type failedPodReport struct {
 	podUID types.UID
 	// An observation is detecting issues for the pod, or reporting its failure.
 	inProgress bool
-	// The failure has been reported. Kept until the pod is deleted.
+	// The failure has been reported. Kept until the pod is deleted or replaced.
 	sent bool
 }
 
@@ -163,6 +163,17 @@ func NewPodIssuerHandler(
 	}
 
 	_, err := clusterContext.AddPodEventHandler(cache.ResourceEventHandlerFuncs{
+		UpdateFunc: func(oldObj, newObj interface{}) {
+			// The informer can deliver a pod replaced by another of the same name as an update, with
+			// no deletion of the old pod.
+			oldPod, ok := oldObj.(*v1.Pod)
+			if !ok {
+				return
+			}
+			if newPod, ok := newObj.(*v1.Pod); ok && newPod.UID != oldPod.UID {
+				issueHandler.forgetFailedPodReport(oldPod)
+			}
+		},
 		DeleteFunc: func(obj interface{}) {
 			// A deletion the watch missed arrives as a tombstone holding the last observed pod
 			// state. That is good enough to measure termination, but too stale to judge whether the
@@ -255,17 +266,18 @@ func (p *PodIssueHandler) BeginFailedPodReport(pod *v1.Pod) FailedPodReportActio
 	if _, exists := p.knownPodIssues[runId]; exists {
 		return FailedPodReportHandledElsewhere
 	}
-	if report, exists := p.failedPodReports[runId]; exists {
-		if report.podUID == pod.UID && report.sent && !report.inProgress {
-			return FailedPodReportSent
-		}
+	report, exists := p.failedPodReports[runId]
+	if exists && (report.podUID != pod.UID || report.inProgress || !report.sent) {
 		return FailedPodReportHandledElsewhere
 	}
-	// Read under the lock, so that if the pod is still in the cache, its deletion is handled after
-	// this report is recorded, and forgets it.
+	// Read under the lock, so that if the pod is still in the cache, its deletion or replacement is
+	// handled after this report is recorded, and forgets it.
 	current, err := p.clusterContext.GetPod(pod.Namespace, pod.Name)
 	if err != nil || current.UID != pod.UID || current.Status.Phase != v1.PodFailed || util.HasCurrentStateBeenReported(current) {
 		return FailedPodReportHandledElsewhere
+	}
+	if exists {
+		return FailedPodReportSent
 	}
 	p.failedPodReports[runId] = &failedPodReport{podUID: pod.UID, inProgress: true}
 	return FailedPodReportOwned

@@ -215,7 +215,7 @@ func (c *SyncFakeClusterContext) SimulatePodAddEvent(pod *v1.Pod) {
 
 func (c *SyncFakeClusterContext) SimulateUpdateAddEvent(before *v1.Pod, after *v1.Pod) {
 	for _, h := range c.podEventHandlers {
-		if h.AddFunc != nil {
+		if h.UpdateFunc != nil {
 			h.UpdateFunc(before, after)
 		}
 	}
