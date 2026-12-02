@@ -39,9 +39,10 @@ describe("SidebarTabJobLogs", () => {
     })
     mockServer.use(
       http.post("*/v1/binoculars/log", async ({ request }) => {
-        const body = (await request.json()) as Record<string, unknown>
+        const body = (await request.json()) as { podName: string; logOptions: { container: string } }
         logRequests.push({ cluster: new URL(request.url).hostname.replace("binoculars.", ""), body })
-        return HttpResponse.json({ log: [{ timestamp: "2026-01-01T00:00:00Z", line: `logs of ${body.podName}` }] })
+        const line = `logs of ${body.podName}/${body.logOptions.container}`
+        return HttpResponse.json({ log: [{ timestamp: "2026-01-01T00:00:00Z", line }] })
       }),
     )
   })
@@ -81,10 +82,28 @@ describe("SidebarTabJobLogs", () => {
   it("reads the logs of the pod that Lookout stores for the latest run", async () => {
     const { findByText } = renderComponent([run("run-1", "cluster-1", "armada-run-1")])
 
-    await findByText("logs of armada-run-1")
+    await findByText("logs of armada-run-1/main")
     expect(logRequests[0]).toMatchObject({
       cluster: "cluster-1",
       body: { jobId, podNumber: 0, podName: "armada-run-1", podNamespace: "team-a" },
+    })
+  })
+
+  it("shows the logs of the selected init container on the same pod", async () => {
+    mockServer.setPostJobSpecResponse({
+      namespace: "team-a",
+      podSpec: { containers: [{ name: "main" }], initContainers: [{ name: "setup" }] },
+    })
+    const { findByText, getByRole } = renderComponent([run("run-1", "cluster-1", "armada-run-1")])
+
+    await findByText("logs of armada-run-1/main")
+    await userEvent.click(getByRole("combobox", { name: /Container/ }))
+    await userEvent.click(within(getByRole("listbox")).getByRole("option", { name: "setup" }))
+
+    await findByText("logs of armada-run-1/setup")
+    expect(logRequests.at(-1)).toMatchObject({
+      cluster: "cluster-1",
+      body: { podName: "armada-run-1", logOptions: { container: "setup" } },
     })
   })
 
@@ -93,26 +112,26 @@ describe("SidebarTabJobLogs", () => {
       run("run-1", "cluster-1", "armada-run-1"),
       run("run-2", "cluster-2", "armada-run-2"),
     ])
-    await findByText("logs of armada-run-2")
+    await findByText("logs of armada-run-2/main")
 
     await userEvent.click(getByRole("combobox", { name: /Job Run/ }))
     await userEvent.click(within(getByRole("listbox")).getByText(/Run 1/))
 
-    await findByText("logs of armada-run-1")
+    await findByText("logs of armada-run-1/main")
     expect(logRequests.at(-1)).toMatchObject({ cluster: "cluster-1", body: { podName: "armada-run-1" } })
   })
 
   it("keeps the selected run when a refresh adds a run", async () => {
     const runs = [run("run-1", "cluster-1", "armada-run-1"), run("run-2", "cluster-2", "armada-run-2")]
     const { findByText, getByRole, rerenderWithRuns } = renderComponent(runs)
-    await findByText("logs of armada-run-2")
+    await findByText("logs of armada-run-2/main")
     await userEvent.click(getByRole("combobox", { name: /Job Run/ }))
     await userEvent.click(within(getByRole("listbox")).getByText(/Run 1/))
-    await findByText("logs of armada-run-1")
+    await findByText("logs of armada-run-1/main")
 
     rerenderWithRuns([...runs, run("run-3", "cluster-3", "armada-run-3")])
 
-    await findByText("logs of armada-run-1")
+    await findByText("logs of armada-run-1/main")
     expect(getByRole("combobox", { name: /Job Run/ })).toHaveTextContent("Run 1")
   })
 
@@ -126,7 +145,7 @@ describe("SidebarTabJobLogs", () => {
     await userEvent.click(getByRole("combobox", { name: /Job Run/ }))
     await userEvent.click(within(getByRole("listbox")).getByText(/Run 1/))
 
-    await findByText("logs of armada-run-1")
+    await findByText("logs of armada-run-1/main")
   })
 
   it("shows no logs for a run without a pod", async () => {

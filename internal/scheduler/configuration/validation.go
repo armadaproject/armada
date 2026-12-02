@@ -2,11 +2,23 @@ package configuration
 
 import (
 	"fmt"
+	"math"
+	"strings"
 
 	"github.com/go-playground/validator/v10"
 
 	"github.com/armadaproject/armada/internal/common/config"
 	log "github.com/armadaproject/armada/internal/common/logging"
+	armadamaps "github.com/armadaproject/armada/internal/common/maps"
+)
+
+const (
+	invalidDefaultGroup   = "default group must be a direct child group of the hierarchy root"
+	duplicateChildName    = "queue and group names must be unique within a pool hierarchy"
+	missingGroupShare     = "child group must have an explicit share in its parent"
+	unknownShareName      = "share must reference a queue or child group declared at this level"
+	invalidHierarchyShare = "share must be a fraction between 0 and 1"
+	excessHierarchyShare  = "shares at one level must not add up to more than 1"
 )
 
 func (c *Configuration) Mutate() (config.Config, error) {
@@ -26,7 +38,26 @@ func (c *Configuration) Mutate() (config.Config, error) {
 		log.Warnf("scheduling.retryPolicy.enabled is true but globalMaxRetries is 0: the retry engine is active but will never grant a retry (kill-switch semantics). Set globalMaxRetries above 0 to allow policy retries.")
 	}
 
+	for _, pool := range c.Scheduling.Pools {
+		if hierarchy := pool.ExperimentalHierarchicalQueues; hierarchy != nil {
+			hierarchy.DefaultGroup = strings.ToLower(hierarchy.DefaultGroup)
+			hierarchy.Hierarchy = lowercaseHierarchyNames(hierarchy.Hierarchy)
+		}
+	}
 	return c, nil
+}
+
+func lowercaseHierarchyNames(group QueueHierarchyGroup) QueueHierarchyGroup {
+	for i, name := range group.Queues {
+		group.Queues[i] = strings.ToLower(name)
+	}
+	if len(group.Shares) > 0 {
+		group.Shares = armadamaps.MapKeys(group.Shares, strings.ToLower)
+	}
+	if len(group.Groups) > 0 {
+		group.Groups = armadamaps.Map(group.Groups, strings.ToLower, lowercaseHierarchyNames)
+	}
+	return group
 }
 
 func (c *Configuration) Validate() error {
@@ -39,6 +70,9 @@ func SchedulingConfigValidation(sl validator.StructLevel) {
 	c := sl.Current().Interface().(SchedulingConfig)
 
 	for i, pool := range c.Pools {
+		if hierarchy := pool.ExperimentalHierarchicalQueues; hierarchy != nil {
+			validateQueueHierarchy(sl, hierarchy, fmt.Sprintf("Pools[%d].ExperimentalHierarchicalQueues", i))
+		}
 		// The preemption rate limit relies on rescheduling evicted jobs before new jobs, which the
 		// market-driven scheduler does not support. Reject the combination rather than silently no-op.
 		if pool.FairsharePreemptionRateLimit != nil && pool.ExperimentalMarketScheduling != nil && pool.ExperimentalMarketScheduling.Enabled {
@@ -83,5 +117,55 @@ func SchedulingConfigValidation(sl validator.StructLevel) {
 				}
 			}
 		}
+	}
+}
+
+func validateQueueHierarchy(sl validator.StructLevel, hierarchy *HierarchicalQueuesConfig, path string) {
+	if hierarchy.Enabled || hierarchy.DefaultGroup != "" {
+		if _, ok := hierarchy.Hierarchy.Groups[hierarchy.DefaultGroup]; !ok {
+			sl.ReportError(hierarchy.DefaultGroup, path+".DefaultGroup", "", invalidDefaultGroup, "")
+		}
+	}
+	validateQueueHierarchyGroup(sl, hierarchy.Hierarchy, path+".Hierarchy", make(map[string]bool))
+}
+
+func validateQueueHierarchyGroup(sl validator.StructLevel, group QueueHierarchyGroup, path string, poolNames map[string]bool) {
+	// Names are unique across the pool, but a share can only refer to a direct child.
+	childNames := make(map[string]bool)
+	declareChild := func(name, field string) {
+		if poolNames[name] {
+			sl.ReportError(name, field, "", duplicateChildName, "")
+		}
+		poolNames[name] = true
+		childNames[name] = true
+	}
+
+	for i, name := range group.Queues {
+		declareChild(name, fmt.Sprintf("%s.Queues[%d]", path, i))
+	}
+	for name, child := range group.Groups {
+		childPath := fmt.Sprintf("%s.Groups[%s]", path, name)
+		declareChild(name, childPath)
+		if _, ok := group.Shares[name]; !ok {
+			sl.ReportError(name, childPath, "", missingGroupShare, "")
+		}
+		validateQueueHierarchyGroup(sl, child, childPath, poolNames)
+	}
+
+	total := 0.0
+	for name, share := range group.Shares {
+		field := fmt.Sprintf("%s.Shares[%s]", path, name)
+		if !childNames[name] {
+			sl.ReportError(name, field, "", unknownShareName, "")
+		}
+		if math.IsNaN(share) || share < 0 || share > 1 {
+			sl.ReportError(fmt.Sprint(share), field, "", invalidHierarchyShare, "")
+			continue
+		}
+		total += share
+	}
+	// Decimal fractions that sum to 1 may round slightly above it in float64.
+	if total > 1+1e-9 {
+		sl.ReportError(fmt.Sprint(total), path+".Shares", "", excessHierarchyShare, "")
 	}
 }

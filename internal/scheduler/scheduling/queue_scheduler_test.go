@@ -513,7 +513,7 @@ func TestQueueScheduler(t *testing.T) {
 			)
 			require.NoError(t, err)
 			sctx := context.NewSchedulingContext(
-				"pool",
+				configuration.PoolConfig{Name: "pool"},
 				fairnessCostProvider,
 				rate.NewLimiter(
 					rate.Limit(tc.SchedulingConfig.MaximumSchedulingRate),
@@ -721,7 +721,7 @@ func newQueueSchedulerSctx(t *testing.T, config configuration.SchedulingConfig, 
 	fairnessCostProvider, err := fairness.NewDominantResourceFairness(totalResources, testfixtures.TestPool, config)
 	require.NoError(t, err)
 	sctx := context.NewSchedulingContext(
-		"pool",
+		configuration.PoolConfig{Name: "pool"},
 		fairnessCostProvider,
 		rate.NewLimiter(rate.Limit(config.MaximumSchedulingRate), config.MaximumSchedulingBurst),
 		nil,
@@ -1190,7 +1190,7 @@ func setupTimeoutTest(t *testing.T, queues []*api.Queue, jobsByQueue map[string]
 	require.NoError(t, err)
 
 	sctx := context.NewSchedulingContext(
-		testfixtures.TestPool,
+		*config.GetPoolConfig(testfixtures.TestPool),
 		fairnessCostProvider,
 		rate.NewLimiter(rate.Limit(config.MaximumSchedulingRate), config.MaximumSchedulingBurst),
 		nil,
@@ -1295,7 +1295,7 @@ func TestQueuedGangIterator(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			sctx := context.NewSchedulingContext("pool", nil, nil, nil, testfixtures.TestResourceListFactory.MakeAllZero(), testfixtures.TestPriorityClasses)
+			sctx := context.NewSchedulingContext(configuration.PoolConfig{Name: "pool"}, nil, nil, nil, testfixtures.TestResourceListFactory.MakeAllZero(), testfixtures.TestPriorityClasses)
 			it := NewQueuedGangIterator(sctx, NewInMemoryJobIterator(tc.jctxs), tc.maxLookback, false)
 			if tc.onlyYieldEvicted {
 				it.OnlyYieldEvicted()
@@ -1332,7 +1332,7 @@ func TestQueuedGangIterator_PreservesCachedFailureDiagnostics(t *testing.T) {
 		NumNodes:                 2,
 		NumExcludedNodesByReason: map[string]int{"node selector mismatch": 2},
 	}
-	sctx := context.NewSchedulingContext(testfixtures.TestPool, nil, nil, nil, testfixtures.CpuMem("100", "500Gi"), testfixtures.TestPriorityClasses)
+	sctx := context.NewSchedulingContext(configuration.PoolConfig{Name: testfixtures.TestPool}, nil, nil, nil, testfixtures.CpuMem("100", "500Gi"), testfixtures.TestPriorityClasses)
 	require.NoError(t, sctx.AddQueueSchedulingContext("A", 1, 1, nil, internaltypes.ResourceList{}, map[string]internaltypes.ResourceList{}, internaltypes.ResourceList{}, nil))
 	sctx.UnfeasibleSchedulingKeys[first.Job.SchedulingKey()] = first
 
@@ -1357,7 +1357,7 @@ func TestQueuedGangIterator_OnlyYieldEvicted_TopItemEvicted(t *testing.T) {
 		createJctx(true),
 	}
 
-	sctx := context.NewSchedulingContext("pool", nil, nil, nil, testfixtures.TestResourceListFactory.MakeAllZero(), testfixtures.TestPriorityClasses)
+	sctx := context.NewSchedulingContext(configuration.PoolConfig{Name: "pool"}, nil, nil, nil, testfixtures.TestResourceListFactory.MakeAllZero(), testfixtures.TestPriorityClasses)
 	it := NewQueuedGangIterator(sctx, NewInMemoryJobIterator(jctxs), 1, false)
 
 	gctx, err := it.Peek()
@@ -1381,7 +1381,7 @@ func TestQueuedGangIterator_OnlyYieldEvicted_TopItemNonEvicted(t *testing.T) {
 		createJctx(true),
 	}
 
-	sctx := context.NewSchedulingContext("pool", nil, nil, nil, testfixtures.TestResourceListFactory.MakeAllZero(), testfixtures.TestPriorityClasses)
+	sctx := context.NewSchedulingContext(configuration.PoolConfig{Name: "pool"}, nil, nil, nil, testfixtures.TestResourceListFactory.MakeAllZero(), testfixtures.TestPriorityClasses)
 	it := NewQueuedGangIterator(sctx, NewInMemoryJobIterator(jctxs), 1, false)
 
 	gctx, err := it.Peek()
@@ -1410,7 +1410,7 @@ func TestQueuedGangIterator_ResumeNonEvicted(t *testing.T) {
 
 	combined := NewMultiJobsIterator(evictedIt, newIt)
 
-	sctx := context.NewSchedulingContext("pool", nil, nil, nil, testfixtures.TestResourceListFactory.MakeAllZero(), testfixtures.TestPriorityClasses)
+	sctx := context.NewSchedulingContext(configuration.PoolConfig{Name: "pool"}, nil, nil, nil, testfixtures.TestResourceListFactory.MakeAllZero(), testfixtures.TestPriorityClasses)
 	it := NewQueuedGangIterator(sctx, combined, 0, false)
 
 	// Peek gives evicted job prior to only yield evicted
@@ -1447,7 +1447,7 @@ func TestQueuedGangIterator_ResumeNonEvicted_NoEvicted(t *testing.T) {
 
 	combined := NewMultiJobsIterator(evictedIt, newIt)
 
-	sctx := context.NewSchedulingContext("pool", nil, nil, nil, testfixtures.TestResourceListFactory.MakeAllZero(), testfixtures.TestPriorityClasses)
+	sctx := context.NewSchedulingContext(configuration.PoolConfig{Name: "pool"}, nil, nil, nil, testfixtures.TestResourceListFactory.MakeAllZero(), testfixtures.TestPriorityClasses)
 	it := NewQueuedGangIterator(sctx, combined, 0, false)
 
 	// Peek gives new job prior to only yield evicted
@@ -1485,7 +1485,7 @@ func createGangJctx(gangId string, cardinality int) *context.JobSchedulingContex
 }
 
 func TestGangContainsPreemptedJob(t *testing.T) {
-	sctx := context.NewSchedulingContext("pool", nil, nil, nil, testfixtures.TestResourceListFactory.MakeAllZero(), testfixtures.TestPriorityClasses)
+	sctx := context.NewSchedulingContext(configuration.PoolConfig{Name: "pool"}, nil, nil, nil, testfixtures.TestResourceListFactory.MakeAllZero(), testfixtures.TestPriorityClasses)
 
 	gangJob1 := createGangJctx("gang-1", 2)
 	gangJob2 := createGangJctx("gang-1", 2)

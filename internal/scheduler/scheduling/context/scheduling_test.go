@@ -28,7 +28,7 @@ func TestNewSchedulingContextDefaultsPreemptionLimiterToUnset(t *testing.T) {
 	)
 	fairnessCostProvider, err := fairness.NewDominantResourceFairness(totalResources, "pool", configuration.SchedulingConfig{DominantResourceFairnessResourcesToConsider: []string{"cpu"}})
 	require.NoError(t, err)
-	sctx := NewSchedulingContext("pool", fairnessCostProvider, nil, nil, totalResources, testfixtures.TestPriorityClasses)
+	sctx := NewSchedulingContext(configuration.PoolConfig{Name: "pool"}, fairnessCostProvider, nil, nil, totalResources, testfixtures.TestPriorityClasses)
 
 	// A nil fairshare preemption limiter means no limit; the pool is never at the rate limit.
 	assert.Nil(t, sctx.FairsharePreemptionLimiter)
@@ -42,7 +42,7 @@ func TestSchedulingContextAccounting(t *testing.T) {
 	fairnessCostProvider, err := fairness.NewDominantResourceFairness(totalResources, "pool", configuration.SchedulingConfig{DominantResourceFairnessResourcesToConsider: []string{"cpu"}})
 	require.NoError(t, err)
 	sctx := NewSchedulingContext(
-		"pool",
+		configuration.PoolConfig{Name: "pool"},
 		fairnessCostProvider,
 		nil,
 		nil,
@@ -334,7 +334,7 @@ func TestCalculateFairShares(t *testing.T) {
 				maps.Copy(allPriorityClasses, tc.additionalPriorityClasses)
 			}
 			sctx := NewSchedulingContext(
-				"pool",
+				configuration.PoolConfig{Name: "pool"},
 				fairnessCostProvider,
 				nil,
 				nil,
@@ -359,6 +359,224 @@ func TestCalculateFairShares(t *testing.T) {
 				expectedUncappedAdjustedFairShare, ok := tc.expectedUncappedAdjustedFairShares[qName]
 				require.True(t, ok, "Expected uncapped adjusted fair share for queue %s not found", qName)
 				assert.Equal(t, expectedUncappedAdjustedFairShare, qctx.UncappedAdjustedFairShare, "Uncapped adjusted fair share for queue %s", qName)
+			}
+		})
+	}
+}
+
+func TestCalculateHierarchicalFairShares(t *testing.T) {
+	newHierarchy := func(teamShare float64, teamQueueShares map[string]float64) *configuration.HierarchicalQueuesConfig {
+		return &configuration.HierarchicalQueuesConfig{
+			Enabled:      true,
+			DefaultGroup: "other",
+			Hierarchy: configuration.QueueHierarchyGroup{
+				Shares: map[string]float64{"team": teamShare, "other": 1 - teamShare},
+				Groups: map[string]configuration.QueueHierarchyGroup{
+					"team":  {Queues: []string{"a", "b"}, Shares: teamQueueShares},
+					"other": {Queues: []string{"c"}},
+				},
+			},
+		}
+	}
+	equalGroups := newHierarchy(0.5, nil)
+	zeroShareTeam := newHierarchy(0, nil)
+	fullyAllocatedDefaultGroup := newHierarchy(1, nil)
+	fullyAllocatedDefaultGroup.Hierarchy.Groups["other"] = configuration.QueueHierarchyGroup{
+		Shares: map[string]float64{"team-c": 0.5, "team-d": 0.5},
+		Groups: map[string]configuration.QueueHierarchyGroup{
+			"team-c": {Queues: []string{"c"}},
+			"team-d": {Queues: []string{"d"}},
+		},
+	}
+	availableResources := cpu(100)
+	tests := map[string]struct {
+		hierarchy                              *configuration.HierarchicalQueuesConfig
+		queueCtxs                              map[string]*QueueSchedulingContext
+		expectedFairShares                     map[string]float64
+		expectedDemandCappedAdjustedFairShares map[string]float64
+		expectedUncappedAdjustedFairShares     map[string]float64
+	}{
+		"siblings receive unused share before queues in other groups": {
+			hierarchy: equalGroups,
+			queueCtxs: map[string]*QueueSchedulingContext{
+				"a": {Weight: 1, Demand: cpu(5)},
+				"b": {Weight: 1, Demand: cpu(100)},
+				"c": {Weight: 1, Demand: cpu(100)},
+			},
+			expectedFairShares:                     map[string]float64{"a": 0.25, "b": 0.25, "c": 0.5},
+			expectedDemandCappedAdjustedFairShares: map[string]float64{"a": 0.05, "b": 0.45, "c": 0.5},
+			expectedUncappedAdjustedFairShares:     map[string]float64{"a": 0.25, "b": 0.45, "c": 0.5},
+		},
+		"each group retains its share when all queues are contended": {
+			hierarchy: equalGroups,
+			queueCtxs: map[string]*QueueSchedulingContext{
+				"a": {Weight: 1, Demand: cpu(100)},
+				"b": {Weight: 1, Demand: cpu(100)},
+				"c": {Weight: 1, Demand: cpu(100)},
+			},
+			expectedFairShares:                     map[string]float64{"a": 0.25, "b": 0.25, "c": 0.5},
+			expectedDemandCappedAdjustedFairShares: map[string]float64{"a": 0.25, "b": 0.25, "c": 0.5},
+			expectedUncappedAdjustedFairShares:     map[string]float64{"a": 0.25, "b": 0.25, "c": 0.5},
+		},
+		"unused group share is available to queues in other groups": {
+			hierarchy: equalGroups,
+			queueCtxs: map[string]*QueueSchedulingContext{
+				"a": {Weight: 1, Demand: cpu(5)},
+				"b": {Weight: 1, Demand: cpu(5)},
+				"c": {Weight: 1, Demand: cpu(100)},
+			},
+			expectedFairShares:                     map[string]float64{"a": 0.25, "b": 0.25, "c": 0.5},
+			expectedDemandCappedAdjustedFairShares: map[string]float64{"a": 0.05, "b": 0.05, "c": 0.9},
+			expectedUncappedAdjustedFairShares:     map[string]float64{"a": 0.45, "b": 0.45, "c": 0.9},
+		},
+		"queue weights divide the parent share under contention": {
+			hierarchy: newHierarchy(0.6, nil),
+			queueCtxs: map[string]*QueueSchedulingContext{
+				"a": {Weight: 3, Demand: cpu(100)},
+				"b": {Weight: 1, Demand: cpu(100)},
+				"c": {Weight: 10, Demand: cpu(100)},
+			},
+			expectedFairShares:                     map[string]float64{"a": 0.45, "b": 0.15, "c": 0.4},
+			expectedDemandCappedAdjustedFairShares: map[string]float64{"a": 0.45, "b": 0.15, "c": 0.4},
+			expectedUncappedAdjustedFairShares:     map[string]float64{"a": 0.45, "b": 0.15, "c": 0.4},
+		},
+		"remaining siblings split unused share in proportion to their weights": {
+			hierarchy: equalGroups,
+			queueCtxs: map[string]*QueueSchedulingContext{
+				"a": {Weight: 1, Demand: cpu(100)},
+				"b": {Weight: 1, Demand: cpu(100)},
+				"c": {Weight: 2, Demand: cpu(5)},
+				"x": {Weight: 1, Demand: cpu(100)},
+				"y": {Weight: 2, Demand: cpu(100)},
+			},
+			expectedFairShares:                     map[string]float64{"a": 0.25, "b": 0.25, "c": 0.2, "x": 0.1, "y": 0.2},
+			expectedDemandCappedAdjustedFairShares: map[string]float64{"a": 0.25, "b": 0.25, "c": 0.05, "x": 0.15, "y": 0.3},
+			expectedUncappedAdjustedFairShares:     map[string]float64{"a": 0.25, "b": 0.25, "c": 0.2, "x": 0.15, "y": 0.3},
+		},
+		"queues retain uncapped share when their group has no demand": {
+			hierarchy: equalGroups,
+			queueCtxs: map[string]*QueueSchedulingContext{
+				"a": {Weight: 1, Demand: cpu(0)},
+				"b": {Weight: 1, Demand: cpu(0)},
+				"c": {Weight: 1, Demand: cpu(100)},
+			},
+			expectedFairShares:                     map[string]float64{"a": 0.25, "b": 0.25, "c": 0.5},
+			expectedDemandCappedAdjustedFairShares: map[string]float64{"a": 0, "b": 0, "c": 1},
+			expectedUncappedAdjustedFairShares:     map[string]float64{"a": 0.5, "b": 0.5, "c": 1},
+		},
+		"unlisted queues compete by weight in the default group": {
+			hierarchy: equalGroups,
+			queueCtxs: map[string]*QueueSchedulingContext{
+				"a": {Weight: 1, Demand: cpu(100)},
+				"b": {Weight: 1, Demand: cpu(100)},
+				"c": {Weight: 1, Demand: cpu(100)},
+				"x": {Weight: 1, Demand: cpu(100)},
+				"y": {Weight: 3, Demand: cpu(100)},
+			},
+			expectedFairShares:                     map[string]float64{"a": 0.25, "b": 0.25, "c": 0.1, "x": 0.1, "y": 0.3},
+			expectedDemandCappedAdjustedFairShares: map[string]float64{"a": 0.25, "b": 0.25, "c": 0.1, "x": 0.1, "y": 0.3},
+			expectedUncappedAdjustedFairShares:     map[string]float64{"a": 0.25, "b": 0.25, "c": 0.1, "x": 0.1, "y": 0.3},
+		},
+		"unlisted queue borrows the full pool when the default group has no residual share and all configured queues are idle": {
+			hierarchy: fullyAllocatedDefaultGroup,
+			queueCtxs: map[string]*QueueSchedulingContext{
+				"x": {Weight: 1, Demand: cpu(200)},
+			},
+			expectedFairShares:                     map[string]float64{"x": 0},
+			expectedDemandCappedAdjustedFairShares: map[string]float64{"x": 1},
+			expectedUncappedAdjustedFairShares:     map[string]float64{"x": 1},
+		},
+		"configured queues without a context do not affect other queues' fair shares": {
+			hierarchy: equalGroups,
+			queueCtxs: map[string]*QueueSchedulingContext{
+				"a": {Weight: 1, Demand: cpu(100)},
+				"b": {Weight: 1, Demand: cpu(100)},
+				"x": {Weight: 1, Demand: cpu(100)},
+			},
+			expectedFairShares:                     map[string]float64{"a": 0.25, "b": 0.25, "x": 0.5},
+			expectedDemandCappedAdjustedFairShares: map[string]float64{"a": 0.25, "b": 0.25, "x": 0.5},
+			expectedUncappedAdjustedFairShares:     map[string]float64{"a": 0.25, "b": 0.25, "x": 0.5},
+		},
+		"explicit queue share is a fraction of its parent and overrides weight": {
+			hierarchy: newHierarchy(0.5, map[string]float64{"a": 0.2}),
+			queueCtxs: map[string]*QueueSchedulingContext{
+				"a": {Weight: 4, Demand: cpu(100)},
+				"b": {Weight: 1, Demand: cpu(100)},
+				"c": {Weight: 1, Demand: cpu(100)},
+			},
+			expectedFairShares:                     map[string]float64{"a": 0.1, "b": 0.4, "c": 0.5},
+			expectedDemandCappedAdjustedFairShares: map[string]float64{"a": 0.1, "b": 0.4, "c": 0.5},
+			expectedUncappedAdjustedFairShares:     map[string]float64{"a": 0.1, "b": 0.4, "c": 0.5},
+		},
+		"small group still allocates to its children": {
+			hierarchy: newHierarchy(0.001, nil),
+			queueCtxs: map[string]*QueueSchedulingContext{
+				"a": {Weight: 1, Demand: cpu(100)},
+				"b": {Weight: 1, Demand: cpu(100)},
+				"c": {Weight: 1, Demand: cpu(100)},
+			},
+			expectedFairShares:                     map[string]float64{"a": 0.0005, "b": 0.0005, "c": 0.999},
+			expectedDemandCappedAdjustedFairShares: map[string]float64{"a": 0.0005, "b": 0.0005, "c": 0.999},
+			expectedUncappedAdjustedFairShares:     map[string]float64{"a": 0.0005, "b": 0.0005, "c": 0.999},
+		},
+		"zero-share group splits the pool by queue weight when the full-share group is idle": {
+			hierarchy: zeroShareTeam,
+			queueCtxs: map[string]*QueueSchedulingContext{
+				"a": {Weight: 1, Demand: cpu(100)},
+				"b": {Weight: 3, Demand: cpu(100)},
+				"c": {Weight: 1, Demand: cpu(0)},
+			},
+			expectedFairShares:                     map[string]float64{"a": 0, "b": 0, "c": 1},
+			expectedDemandCappedAdjustedFairShares: map[string]float64{"a": 0.25, "b": 0.75, "c": 0},
+			expectedUncappedAdjustedFairShares:     map[string]float64{"a": 0.25, "b": 0.75, "c": 1},
+		},
+		"zero-share group splits only the capacity left after the full-share group meets demand": {
+			hierarchy: zeroShareTeam,
+			queueCtxs: map[string]*QueueSchedulingContext{
+				"a": {Weight: 1, Demand: cpu(100)},
+				"b": {Weight: 3, Demand: cpu(100)},
+				"c": {Weight: 1, Demand: cpu(60)},
+			},
+			expectedFairShares:                     map[string]float64{"a": 0, "b": 0, "c": 1},
+			expectedDemandCappedAdjustedFairShares: map[string]float64{"a": 0.1, "b": 0.3, "c": 0.6},
+			expectedUncappedAdjustedFairShares:     map[string]float64{"a": 0.1, "b": 0.3, "c": 1},
+		},
+		"zero-share group receives nothing when the full-share group uses the pool": {
+			hierarchy: zeroShareTeam,
+			queueCtxs: map[string]*QueueSchedulingContext{
+				"a": {Weight: 1, Demand: cpu(100)},
+				"b": {Weight: 3, Demand: cpu(100)},
+				"c": {Weight: 1, Demand: cpu(100)},
+			},
+			expectedFairShares:                     map[string]float64{"a": 0, "b": 0, "c": 1},
+			expectedDemandCappedAdjustedFairShares: map[string]float64{"a": 0, "b": 0, "c": 1},
+			expectedUncappedAdjustedFairShares:     map[string]float64{"a": 0, "b": 0, "c": 1},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			pool := configuration.PoolConfig{Name: "pool", ExperimentalHierarchicalQueues: tc.hierarchy}
+			fairnessCostProvider, err := fairness.NewDominantResourceFairness(availableResources, pool.Name, configuration.SchedulingConfig{DominantResourceFairnessResourcesToConsider: []string{"cpu"}})
+			require.NoError(t, err)
+			sctx := NewSchedulingContext(
+				pool, fairnessCostProvider, nil, nil, availableResources,
+				map[string]types.PriorityClass{
+					testfixtures.TestDefaultPriorityClass: testfixtures.TestPriorityClasses[testfixtures.TestDefaultPriorityClass],
+				},
+			)
+			for qName, q := range tc.queueCtxs {
+				err := sctx.AddQueueSchedulingContext(
+					qName, q.Weight, q.Weight, nil, q.Demand, demandAtDefaultPriorityClass(q.Demand), internaltypes.ResourceList{}, nil)
+				require.NoError(t, err)
+			}
+			require.NotPanics(t, sctx.UpdateFairShares)
+			require.Len(t, sctx.QueueSchedulingContexts, len(tc.expectedFairShares))
+			for qName, expectedFairShare := range tc.expectedFairShares {
+				qctx := sctx.QueueSchedulingContexts[qName]
+				require.NotNil(t, qctx, "Missing context for queue %s", qName)
+				assert.InDelta(t, expectedFairShare, qctx.FairShare, 1e-8, "Fair share for queue %s", qName)
+				assert.InDelta(t, tc.expectedDemandCappedAdjustedFairShares[qName], qctx.DemandCappedAdjustedFairShare, 1e-8, "Demand capped adjusted fair share for queue %s", qName)
+				assert.InDelta(t, tc.expectedUncappedAdjustedFairShares[qName], qctx.UncappedAdjustedFairShare, 1e-8, "Uncapped adjusted fair share for queue %s", qName)
 			}
 		})
 	}
@@ -428,7 +646,7 @@ func TestCalculateTheoreticalShare(t *testing.T) {
 			fairnessCostProvider, err := fairness.NewDominantResourceFairness(tc.availableResources, "pool", configuration.SchedulingConfig{DominantResourceFairnessResourcesToConsider: []string{"cpu"}})
 			require.NoError(t, err)
 			sctx := NewSchedulingContext(
-				"pool",
+				configuration.PoolConfig{Name: "pool"},
 				fairnessCostProvider,
 				nil,
 				nil,
@@ -494,7 +712,7 @@ func TestRecordNewJobSchedulingDuration(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fairnessCostProvider, err := fairness.NewDominantResourceFairness(cpu(100), "pool", configuration.SchedulingConfig{DominantResourceFairnessResourcesToConsider: []string{"cpu"}})
 			require.NoError(t, err)
-			sctx := NewSchedulingContext("pool", fairnessCostProvider, nil, nil, cpu(100), testfixtures.TestPriorityClasses)
+			sctx := NewSchedulingContext(configuration.PoolConfig{Name: "pool"}, fairnessCostProvider, nil, nil, cpu(100), testfixtures.TestPriorityClasses)
 			if tc.initialTotalSchedulingDuration > 0 {
 				sctx.TotalNewJobSchedulingTime = tc.initialTotalSchedulingDuration
 			}
@@ -516,7 +734,7 @@ func TestRecordNewJobSchedulingDuration(t *testing.T) {
 }
 
 func TestMarkJobPreempted(t *testing.T) {
-	sctx := NewSchedulingContext("pool", nil, nil, nil, cpu(100), testfixtures.TestPriorityClasses)
+	sctx := NewSchedulingContext(configuration.PoolConfig{Name: "pool"}, nil, nil, nil, cpu(100), testfixtures.TestPriorityClasses)
 
 	// Unknown jobs are not preempted.
 	assert.False(t, sctx.IsJobPreempted("job-1"))
@@ -534,7 +752,7 @@ func TestMarkJobPreempted(t *testing.T) {
 }
 
 func TestMarkJobPreempted_ConsumesPreemptionLimiterTokens(t *testing.T) {
-	sctx := NewSchedulingContext("pool", nil, nil, nil, cpu(100), testfixtures.TestPriorityClasses)
+	sctx := NewSchedulingContext(configuration.PoolConfig{Name: "pool"}, nil, nil, nil, cpu(100), testfixtures.TestPriorityClasses)
 	sctx.FairsharePreemptionLimiter = rate.NewLimiter(rate.Limit(1), 5)
 	before := sctx.FairsharePreemptionLimiter.TokensAt(sctx.Started)
 
@@ -549,7 +767,7 @@ func TestMarkJobPreempted_ConsumesPreemptionLimiterTokens(t *testing.T) {
 }
 
 func TestMarkJobPreempted_PreemptionLimiterMayGoNegative(t *testing.T) {
-	sctx := NewSchedulingContext("pool", nil, nil, nil, cpu(100), testfixtures.TestPriorityClasses)
+	sctx := NewSchedulingContext(configuration.PoolConfig{Name: "pool"}, nil, nil, nil, cpu(100), testfixtures.TestPriorityClasses)
 	// Budget of 1 token, but preempt 3 jobs: the bucket is allowed to go negative (retrospective limit).
 	sctx.FairsharePreemptionLimiter = rate.NewLimiter(rate.Limit(1), 1)
 
@@ -641,7 +859,7 @@ func TestCalculateFairnessError(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fairnessCostProvider, err := fairness.NewDominantResourceFairness(tc.availableResources, "pool", configuration.SchedulingConfig{DominantResourceFairnessResourcesToConsider: []string{"cpu"}})
 			require.NoError(t, err)
-			sctx := NewSchedulingContext("pool", fairnessCostProvider, nil, nil, tc.availableResources, testfixtures.TestPriorityClasses)
+			sctx := NewSchedulingContext(configuration.PoolConfig{Name: "pool"}, fairnessCostProvider, nil, nil, tc.availableResources, testfixtures.TestPriorityClasses)
 			sctx.QueueSchedulingContexts = tc.queueCtxs
 			assert.InDelta(t, tc.expected, sctx.FairnessError(), 0.00001)
 		})
@@ -872,7 +1090,7 @@ func createSchedulingContext(t *testing.T, jctx *JobSchedulingContext, isJobExis
 	fairnessCostProvider, err := fairness.NewDominantResourceFairness(
 		totalResources, "pool", configuration.SchedulingConfig{DominantResourceFairnessResourcesToConsider: []string{"cpu"}})
 	require.NoError(t, err)
-	sctx := NewSchedulingContext("pool", fairnessCostProvider, nil, nil, totalResources, testfixtures.TestPriorityClasses)
+	sctx := NewSchedulingContext(configuration.PoolConfig{Name: "pool"}, fairnessCostProvider, nil, nil, totalResources, testfixtures.TestPriorityClasses)
 
 	var initialAllocation map[string]internaltypes.ResourceList
 	demand := jctx.Job.AllResourceRequirements()
