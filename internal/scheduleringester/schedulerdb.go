@@ -816,7 +816,7 @@ func multiColumnRunsUpdateStmt(id, phaseColumn, timeStampColumn string) string {
 }
 
 // multiColumnRunsTerminatedUpdateStmt is multiColumnRunsUpdateStmt for a terminal phase. It keeps an
-// existing terminated_timestamp, because the first end time of a run is the time that its pod stopped.
+// existing terminated_timestamp, so the first end time of a run wins.
 func multiColumnRunsTerminatedUpdateStmt(id, phaseColumn string) string {
 	return fmt.Sprintf(`update runs set
 	%[2]v = runs_temp.%[2]v,

@@ -612,8 +612,10 @@ func (a MarkJobsFailed) CanBeAppliedBefore(b DbOperation) bool {
 }
 
 // CanBeAppliedBefore keeps a job cancellation after every write of an end time, because the
-// cancellation writes the end time of every run of the job. A check of the jobs would scan every run of the older, merged operation for each
-// cancellation. The run ends move before the cancellations instead, and the same merges happen.
+// cancellation writes the end time of every run of the job. A check of the jobs would scan every run
+// of the older, merged operation for each cancellation. The run ends move before the cancellations of
+// other jobs instead. A run end that waits behind the insert of its run splits the cancellations of
+// the batch into two operations.
 func (a MarkJobsCancelled) CanBeAppliedBefore(b DbOperation) bool {
 	switch b.(type) {
 	case MarkRunsStopped, MarkRunsSucceeded, MarkRunsFailed:

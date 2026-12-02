@@ -434,5 +434,5 @@ func stopRequestFromDatabase(dbRun *database.Run) (*StopRequest, error) {
 	if err := proto.Unmarshal(dbRun.StopRequest, stopRequestProto); err != nil {
 		return nil, errors.Wrapf(err, "error unmarshalling stop request for run %s", dbRun.RunID)
 	}
-	return stopRequestFromProto(stopRequestProto)
+	return stopRequestFromProto(stopRequestProto), nil
 }

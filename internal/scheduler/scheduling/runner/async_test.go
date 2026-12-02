@@ -360,6 +360,7 @@ func TestReconcile_Reconciliation_PreemptedJobs(t *testing.T) {
 	}{
 		"still leased is kept":    {currentState: jobStateLeased, expectStillPreempted: true},
 		"now terminal is dropped": {currentState: jobStateTerminal, expectStillPreempted: false},
+		"now stopping is dropped": {currentState: jobStateStopping, expectStillPreempted: false},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -603,6 +604,8 @@ const (
 	jobStateLeased
 	// terminal: succeeded — any decision is stale.
 	jobStateTerminal
+	// stopping: waits for its pod to stop, so any decision is stale.
+	jobStateStopping
 )
 
 // inState returns a copy of job transitioned into the requested state. It
@@ -616,6 +619,9 @@ func inState(job *jobdb.Job, state jobState) *jobdb.Job {
 		return job.WithQueued(false).WithNewRun("executor", "node", "node", reconcileTestPool, 0)
 	case jobStateTerminal:
 		return job.WithQueued(false).WithSucceeded(true)
+	case jobStateStopping:
+		leased := job.WithQueued(false).WithNewRun("executor", "node", "node", reconcileTestPool, 0)
+		return leased.WithUpdatedRun(leased.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: jobdb.StopCauseCancellation}))
 	default:
 		panic("unknown job state")
 	}

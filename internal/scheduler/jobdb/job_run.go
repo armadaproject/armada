@@ -97,8 +97,8 @@ type StopRequest struct {
 	PreemptingJobId string
 }
 
-// stopRequestFromProto converts a stored stop request. It returns an error for an unknown cause.
-func stopRequestFromProto(stopRequest *armadaevents.JobRunStopRequested) (*StopRequest, error) {
+// stopRequestFromProto converts a stored stop request.
+func stopRequestFromProto(stopRequest *armadaevents.JobRunStopRequested) *StopRequest {
 	var cause StopCause
 	switch stopRequest.Cause {
 	case armadaevents.StopCause_STOP_CAUSE_PREEMPTION:
@@ -106,7 +106,10 @@ func stopRequestFromProto(stopRequest *armadaevents.JobRunStopRequested) (*StopR
 	case armadaevents.StopCause_STOP_CAUSE_CANCELLATION:
 		cause = StopCauseCancellation
 	default:
-		return nil, errors.Errorf("stop request of run %s has the unknown cause %s", stopRequest.RunId, stopRequest.Cause)
+		// The sync runs in every cycle, so an error here would stop all scheduling. A cause that this
+		// scheduler does not know keeps the job stopping, not for a preemption, so the job keeps its
+		// resources and no decision changes it.
+		cause = StopCause(stopRequest.Cause.String())
 	}
 	return &StopRequest{
 		Cause:           cause,
@@ -114,7 +117,7 @@ func stopRequestFromProto(stopRequest *armadaevents.JobRunStopRequested) (*StopR
 		Requestor:       stopRequest.Requestor,
 		PreemptionType:  stopRequest.PreemptionType,
 		PreemptingJobId: stopRequest.PreemptingJobId,
-	}, nil
+	}
 }
 
 func (r *StopRequest) equal(other *StopRequest) bool {
