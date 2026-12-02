@@ -298,7 +298,7 @@ Stop `mage dev:up` and run `mage dev:down` first, because both start the same se
 
 ```bash
 export DOCKER_CONTEXT=default
-mage dev:integration
+mage dev:full
 ```
 
 Without it, the build fails with `docker buildx is not set to default context - please switch with 'docker context use default'`. `mage dev:full` also runs `mage kind`, so do the image download loop from [Step 3](#step-3-create-the-kubernetes-cluster) first if you haven't.
