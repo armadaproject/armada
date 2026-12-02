@@ -1981,6 +1981,7 @@
       }
     },
     "apiJobRunState": {
+      "description": " - RUN_STATE_TERMINATED: The rest are states that Lookout records for a run, and that a run could not be told from UNKNOWN by.",
       "type": "string",
       "default": "RUN_STATE_UNKNOWN",
       "enum": [
@@ -1993,7 +1994,10 @@
         "RUN_STATE_PREEMPTED",
         "RUN_STATE_CANCELLED",
         "RUN_STATE_LEASE_EXPIRED",
-        "RUNS_STATE_LEASE_RETURNED"
+        "RUNS_STATE_LEASE_RETURNED",
+        "RUN_STATE_TERMINATED",
+        "RUN_STATE_UNABLE_TO_SCHEDULE",
+        "RUN_STATE_MAX_RUNS_EXCEEDED"
       ]
     },
     "apiJobRunSummary": {
