@@ -6,7 +6,7 @@ import { SnackbarProvider } from "notistack"
 
 import { queryClient } from "../../../../app/App"
 import { makeTestJob } from "../../../../common/fakeJobsUtils"
-import { Job, JobRunState, JobState } from "../../../../models/lookoutModels"
+import { Job, JobRun, JobRunState, JobState } from "../../../../models/lookoutModels"
 import { ApiClientsProvider } from "../../../../services/apiClients"
 import { MockServer } from "../../../../services/lookout/mocks/mockServer"
 
@@ -101,6 +101,14 @@ describe("Sidebar", () => {
     mockServer.close()
   })
 
+  // Every run's card fetches its error and debug message, even while collapsed, so each run needs its own responses
+  const mockResponsesForRuns = (runs: JobRun[]) => {
+    for (const run of runs) {
+      mockServer.setPostJobRunErrorResponseForRunId(run.runId, "job run error")
+      mockServer.setPostJobRunDebugMessageResponseForRunId(run.runId, { errorString: "job run debug message" })
+    }
+  }
+
   const renderComponent = () =>
     render(
       <SnackbarProvider>
@@ -157,6 +165,7 @@ describe("Sidebar", () => {
         jobRunState: JobRunState.RunLeased,
       },
     ]
+    mockResponsesForRuns(job.runs)
     const { getByRole, queryByRole } = renderComponent()
 
     await userEvent.click(getByRole("tab", { name: /Result/ }))
@@ -196,6 +205,7 @@ describe("Sidebar", () => {
         jobRunState: JobRunState.RunLeased,
       },
     ]
+    mockResponsesForRuns(job.runs)
     const { getByRole, getAllByRole } = renderComponent()
 
     await userEvent.click(getByRole("tab", { name: /Result/ }))
