@@ -59,11 +59,12 @@ For more information about Armada's design, see the following pages:
 
 ## Other developer docs
 
-- [Armada API](./developer/armada-api.md)
+- [Armada API](./developer/armada-api.md), including [finding the Submit API implementation](./developer/armada-api.md#finding-the-submit-api-implementation)
 - [Regenerating code and API clients](./developer/generation.md)
 - [Running Armada in an EC2 instance](https://armadaproject.io/developer/aws-ec2)
 - [Armada UI](https://armadaproject.io/developer/ui)
 - [Usage metrics](./developer/usage_metrics.md)
+- [Creating, wrapping and logging errors](./developer/errors-and-logging.md)
 - [Using OIDC with Armada](./developer/setting-up-oidc.md)
 - [Building the website](./developer/website.md)
 
@@ -167,7 +168,13 @@ mage lintCheck
 go mod tidy -diff
 ```
 
-`mage lintCheck` runs golangci-lint across the repository with [`.golangci.yml`](../.golangci.yml), whose formatters make it fail on formatting drift as well as lint findings. It needs the golangci-lint version pinned in [`tools.yaml`](../tools.yaml) first on your `PATH`, which [Step 2 of the published developer guide](https://armadaproject.io/docs/developer-guide#step-2-set-up-mage-and-the-build-tools) installs; with another version or none, it fails before linting and says how to install it. `mage lintFix` applies the available fixes, including formatting, in place; review its changes before committing.
+`mage lintCheck` runs golangci-lint with [`.golangci.yml`](../.golangci.yml) and fails on formatting drift as well as lint findings. Use the version pinned in [`tools.yaml`](../tools.yaml), which the [Go lint workflow](../.github/workflows/lint.yml) also uses. Mage also accepts newer stable releases, but they can give different results from CI.
+
+To install it, follow [Step 2 of the published developer guide](https://armadaproject.io/docs/developer-guide#step-2-set-up-mage-and-the-build-tools), then run `golangci-lint --version` to check that your shell finds the pinned version. If it's missing or older, `mage lintCheck` fails before linting and tells you to run `mage reinstallGolangciLint`. That target rebuilds the pinned release with Armada's selected Go toolchain, even when `mage BootstrapTools` skips the tool because its record already lists it. Run the same target if golangci-lint reports that the Go version used to build it is lower than the targeted Go version.
+
+With `TESTS_IN_DOCKER=true`, Mage lints inside a Go container and skips the version check. The container runs the golangci-lint from the first `GOPATH` entry's `bin` folder, so that binary must be a Linux build.
+
+`mage lintFix` applies the available fixes, including formatting, in place. Review its changes before committing.
 
 `go mod tidy -diff` prints the changes that `go mod tidy` would make to `go.mod` and `go.sum` and fails if there are any. Builds and tests can pass despite this drift, for example when a module that tests import directly is still marked `// indirect`. Run `go mod tidy` to apply the changes, then review them.
 
