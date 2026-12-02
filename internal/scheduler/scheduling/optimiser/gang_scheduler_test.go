@@ -12,6 +12,7 @@ import (
 
 	"github.com/armadaproject/armada/internal/common/armadacontext"
 	armadaslices "github.com/armadaproject/armada/internal/common/slices"
+	"github.com/armadaproject/armada/internal/scheduler/configuration"
 	"github.com/armadaproject/armada/internal/scheduler/internaltypes"
 	"github.com/armadaproject/armada/internal/scheduler/jobdb"
 	"github.com/armadaproject/armada/internal/scheduler/nodedb"
@@ -729,7 +730,7 @@ func createSctx(t *testing.T, totalResource internaltypes.ResourceList, queues [
 	require.NoError(t, err)
 
 	sctx := context.NewSchedulingContext(
-		testfixtures.TestPool,
+		configuration.PoolConfig{Name: testfixtures.TestPool},
 		fairnessCostProvider,
 		nil,
 		nil,

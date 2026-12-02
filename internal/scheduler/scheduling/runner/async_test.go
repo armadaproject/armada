@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/armadaproject/armada/internal/common/armadacontext"
+	"github.com/armadaproject/armada/internal/scheduler/configuration"
 	"github.com/armadaproject/armada/internal/scheduler/internaltypes"
 	"github.com/armadaproject/armada/internal/scheduler/jobdb"
 	"github.com/armadaproject/armada/internal/scheduler/pricing"
@@ -628,7 +629,7 @@ func createSctx(t *testing.T, scheduledJobs []*jobdb.Job, preemptedJobs []*jobdb
 	totalResources := testfixtures.TestResourceListFactory.MakeAllZero()
 	fairnessCostProvider, err := fairness.NewDominantResourceFairness(totalResources, reconcileTestPool, testfixtures.TestSchedulingConfig())
 	require.NoError(t, err)
-	sctx := schedulercontext.NewSchedulingContext(reconcileTestPool, fairnessCostProvider, nil, nil, totalResources, testfixtures.TestPriorityClasses)
+	sctx := schedulercontext.NewSchedulingContext(configuration.PoolConfig{Name: reconcileTestPool}, fairnessCostProvider, nil, nil, totalResources, testfixtures.TestPriorityClasses)
 
 	demand := internaltypes.ResourceList{}
 	for _, job := range append(scheduledJobs, preemptedJobs...) {

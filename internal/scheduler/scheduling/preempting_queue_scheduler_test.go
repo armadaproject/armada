@@ -56,7 +56,7 @@ func TestEvict_JobsEvictedInFairshareOrder(t *testing.T) {
 	fairnessCostProvider, err := fairness.NewDominantResourceFairness(totalResources, testfixtures.TestPool, config)
 	require.NoError(t, err)
 	sctx := schedulingcontext.NewSchedulingContext(
-		testfixtures.TestPool, fairnessCostProvider, rate.NewLimiter(rate.Inf, 1000), nil, totalResources,
+		*config.GetPoolConfig(testfixtures.TestPool), fairnessCostProvider, rate.NewLimiter(rate.Inf, 1000), nil, totalResources,
 		config.PriorityClasses,
 	)
 
@@ -2384,7 +2384,7 @@ func TestPreemptingQueueScheduler(t *testing.T) {
 				)
 				require.NoError(t, err)
 				sctx := schedulingcontext.NewSchedulingContext(
-					testfixtures.TestPool,
+					*tc.SchedulingConfig.GetPoolConfig(testfixtures.TestPool),
 					fairnessCostProvider,
 					limiter,
 					nil,
@@ -2739,7 +2739,7 @@ func BenchmarkPreemptingQueueScheduler(b *testing.B) {
 			)
 			require.NoError(b, err)
 			sctx := schedulingcontext.NewSchedulingContext(
-				testfixtures.TestPool,
+				*tc.SchedulingConfig.GetPoolConfig(testfixtures.TestPool),
 				fairnessCostProvider,
 				limiter,
 				nil,
@@ -2811,7 +2811,7 @@ func BenchmarkPreemptingQueueScheduler(b *testing.B) {
 			b.ResetTimer()
 			for n := 0; n < b.N; n++ {
 				sctx := schedulingcontext.NewSchedulingContext(
-					"pool",
+					configuration.PoolConfig{Name: "pool"},
 					fairnessCostProvider,
 					limiter,
 					nil,
@@ -2891,7 +2891,7 @@ func TestPreemptingQueueSchedulerTimeouts(t *testing.T) {
 		require.NoError(t, err)
 
 		sctx := schedulingcontext.NewSchedulingContext(
-			testfixtures.TestPool,
+			*config.GetPoolConfig(testfixtures.TestPool),
 			fairnessCostProvider,
 			rate.NewLimiter(rate.Limit(config.MaximumSchedulingRate), config.MaximumSchedulingBurst),
 			nil,
@@ -2964,7 +2964,7 @@ func TestPreemptingQueueSchedulerTimeouts(t *testing.T) {
 		require.NoError(t, jobDbTxn.Upsert(jobs))
 
 		sctx := schedulingcontext.NewSchedulingContext(
-			testfixtures.TestPool,
+			*config.GetPoolConfig(testfixtures.TestPool),
 			fairnessCostProvider,
 			rate.NewLimiter(rate.Limit(config.MaximumSchedulingRate), config.MaximumSchedulingBurst),
 			nil,
@@ -3034,7 +3034,7 @@ func setupGangEvictionTest(t *testing.T, numNodes int) *gangEvictionTestFixture 
 	jobDbTxn := jdb.WriteTxn()
 
 	sctx := schedulingcontext.NewSchedulingContext(
-		testfixtures.TestPool,
+		*config.GetPoolConfig(testfixtures.TestPool),
 		fairnessCostProvider,
 		rate.NewLimiter(rate.Limit(config.MaximumSchedulingRate), config.MaximumSchedulingBurst),
 		nil,
@@ -3416,7 +3416,7 @@ func TestPreemptingQueueScheduler_RespectNodePodLimits(t *testing.T) {
 				allocatedByPriorityClass[j.PriorityClassName()] = allocatedByPriorityClass[j.PriorityClassName()].Add(j.AllResourceRequirements())
 			}
 
-			sctx := schedulingcontext.NewSchedulingContext(testfixtures.TestPool, fairnessCostProvider, rate.NewLimiter(rate.Inf, 1000), nil, totalResources, config.PriorityClasses)
+			sctx := schedulingcontext.NewSchedulingContext(*config.GetPoolConfig(testfixtures.TestPool), fairnessCostProvider, rate.NewLimiter(rate.Inf, 1000), nil, totalResources, config.PriorityClasses)
 			require.NoError(t, sctx.AddQueueSchedulingContext(
 				"A", 1, 1,
 				allocatedByPriorityClass,
@@ -3506,7 +3506,7 @@ func TestPreemptingQueueScheduler_NonPreemptibleOverPack(t *testing.T) {
 		allocatedByPriorityClass[j.PriorityClassName()] = allocatedByPriorityClass[j.PriorityClassName()].Add(j.AllResourceRequirements())
 	}
 
-	sctx := schedulingcontext.NewSchedulingContext(testfixtures.TestPool, fairnessCostProvider, rate.NewLimiter(rate.Inf, 1000), nil, totalResources, config.PriorityClasses)
+	sctx := schedulingcontext.NewSchedulingContext(*config.GetPoolConfig(testfixtures.TestPool), fairnessCostProvider, rate.NewLimiter(rate.Inf, 1000), nil, totalResources, config.PriorityClasses)
 	require.NoError(t, sctx.AddQueueSchedulingContext(
 		"A", 1, 1,
 		allocatedByPriorityClass,
@@ -3614,7 +3614,7 @@ func TestPreemptingQueueScheduler_CrossPoolPreemptedFirst(t *testing.T) {
 				homeJobDemand = homeJobDemand.Add(j.AllResourceRequirements())
 			}
 
-			sctx := schedulingcontext.NewSchedulingContext(homePool, fairnessCostProvider, rate.NewLimiter(rate.Inf, 1000), nil, totalResources, config.PriorityClasses)
+			sctx := schedulingcontext.NewSchedulingContext(*config.GetPoolConfig(homePool), fairnessCostProvider, rate.NewLimiter(rate.Inf, 1000), nil, totalResources, config.PriorityClasses)
 			// Home queue for the challengers.
 			require.NoError(t, sctx.AddQueueSchedulingContext(
 				"A", 1, 1,

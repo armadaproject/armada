@@ -78,7 +78,7 @@ func TestConstructSchedulingContext_SetsFairsharePreemptionLimiter(t *testing.T)
 				clock:                   clock.NewFakeClock(testfixtures.BaseTime),
 			}
 
-			sctx, err := l.constructSchedulingContext("pool", totalResources, nil, nil, nil, nil, map[string]*api.Queue{})
+			sctx, err := l.constructSchedulingContext(config.Pools[0], totalResources, nil, nil, nil, nil, map[string]*api.Queue{})
 			require.NoError(t, err)
 
 			if !tc.expectLimiter {

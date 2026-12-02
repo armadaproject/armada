@@ -550,7 +550,7 @@ func (l *FairSchedulingAlgo) newFairSchedulingAlgoContext(ctx *armadacontext.Con
 	totalResources = totalResources.Add(l.floatingResourceTypes.GetTotalAvailableForPool(currentPool.Name))
 
 	schedulingContext, err := l.constructSchedulingContext(
-		currentPool.Name,
+		currentPool,
 		totalResources,
 		jobSchedulingInfo.demandByQueueAndPriorityClass(),
 		jobSchedulingInfo.allocatedByQueueAndPriorityClass,
@@ -904,7 +904,7 @@ func ConstructNodeDb(
 }
 
 func (l *FairSchedulingAlgo) constructSchedulingContext(
-	pool string,
+	pool configuration.PoolConfig,
 	totalCapacity internaltypes.ResourceList,
 	demandByQueueAndPriorityClass map[string]map[string]internaltypes.ResourceList,
 	allocationByQueueAndPriorityClass map[string]map[string]internaltypes.ResourceList,
@@ -912,7 +912,7 @@ func (l *FairSchedulingAlgo) constructSchedulingContext(
 	shortJobPenaltyByQueue map[string]internaltypes.ResourceList,
 	queues map[string]*api.Queue,
 ) (*schedulercontext.SchedulingContext, error) {
-	fairnessCostProvider, err := fairness.NewDominantResourceFairness(totalCapacity, pool, l.schedulingConfig)
+	fairnessCostProvider, err := fairness.NewDominantResourceFairness(totalCapacity, pool.Name, l.schedulingConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -920,13 +920,13 @@ func (l *FairSchedulingAlgo) constructSchedulingContext(
 		pool,
 		fairnessCostProvider,
 		l.limiter,
-		l.preemptionLimiterByPool[pool],
+		l.preemptionLimiterByPool[pool.Name],
 		totalCapacity,
 		l.schedulingConfig.PriorityClasses,
 		l.clock.Now(),
 	)
 	constraints := schedulerconstraints.NewSchedulingConstraints(
-		pool,
+		pool.Name,
 		totalCapacity,
 		l.schedulingConfig,
 		maps.Values(queues),
@@ -950,7 +950,7 @@ func (l *FairSchedulingAlgo) constructSchedulingContext(
 		}
 
 		weight := rawWeight
-		overridePriority, ok, err := l.queueOverrideProvider.Override(pool, queue.Name)
+		overridePriority, ok, err := l.queueOverrideProvider.Override(pool.Name, queue.Name)
 		if err != nil {
 			return nil, err
 		}
@@ -984,7 +984,7 @@ func (l *FairSchedulingAlgo) constructSchedulingContext(
 			rawWeight = 1 / queue.PriorityFactor
 		}
 		weight := rawWeight
-		overridePriority, ok, err := l.queueOverrideProvider.Override(pool, queue.Name)
+		overridePriority, ok, err := l.queueOverrideProvider.Override(pool.Name, queue.Name)
 		if err != nil {
 			return nil, err
 		}
