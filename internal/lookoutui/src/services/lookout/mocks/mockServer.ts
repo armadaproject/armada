@@ -158,7 +158,7 @@ export class MockServer {
   setPostJobRunErrorResponseForRunId(runId: string, errorString: string) {
     this.server.use(
       http.post<object, { runId: string }, { errorString: string }>(POST_JOB_RUN_ERROR_ENDPOINT, async (req) => {
-        const reqJson = await req.request.json()
+        const reqJson = await req.request.clone().json()
         if (reqJson.runId === runId) {
           return HttpResponse.json({ errorString })
         }
@@ -169,7 +169,7 @@ export class MockServer {
   setPostJobRunDebugMessageResponseForRunId(runId: string, response: JobRunDebugMessage) {
     this.server.use(
       http.post<object, { runId: string }>(POST_JOB_RUN_DEBUG_MESSAGE_ENDPOINT, async (req) => {
-        const reqJson = await req.request.json()
+        const reqJson = await req.request.clone().json()
         if (reqJson.runId === runId) {
           // Send what the API sends: the generated models rename some fields (exists -> _exists), and the hook
           // reads the response with the generated parser, which expects the names on the wire
