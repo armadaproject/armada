@@ -111,7 +111,9 @@ func (q *QueryApi) GetJobDetails(ctx context.Context, req *api.JobDetailsRequest
 		decompressor := q.decompressorFactory()
 		for _, row := range resultRows {
 			var jobSpec *api.Job = nil
-			if req.ExpandJobSpec {
+			// A job that has no job spec stored has none to give, which is not a reason to fail the request for the
+			// jobs that it was made for: nothing can be decompressed from nothing.
+			if req.ExpandJobSpec && len(row.JobSpec) > 0 {
 				jobSpec, err = protoutil.DecompressAndUnmarshall[*api.Job](row.JobSpec, &api.Job{}, decompressor)
 				if err != nil {
 					return err
