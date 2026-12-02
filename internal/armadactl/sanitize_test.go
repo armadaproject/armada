@@ -41,9 +41,73 @@ func TestEscapingWriter(t *testing.T) {
 	assert.Equal(t, `Error: \x1b[31mbad`+"\n", buf.String())
 }
 
+func TestEscapingWriterSplitUTF8(t *testing.T) {
+	t.Run("3-byte rune split across two writes", func(t *testing.T) {
+		buf := new(bytes.Buffer)
+		w := NewEscapingWriter(buf)
+
+		// "日本" = \xe6\x97\xa5 \xe6\x9c\xac; split mid-character after 2 bytes of '日'
+		n, err := w.Write([]byte("hi \xe6\x97"))
+		require.NoError(t, err)
+		assert.Equal(t, len("hi \xe6\x97"), n)
+		assert.Equal(t, "hi ", buf.String())
+
+		n, err = w.Write([]byte("\xa5\xe6\x9c\xac\x1b[2J"))
+		require.NoError(t, err)
+		assert.Equal(t, len("\xa5\xe6\x9c\xac\x1b[2J"), n)
+		assert.Equal(t, `hi 日本\x1b[2J`, buf.String())
+	})
+
+	t.Run("4-byte rune split across three writes", func(t *testing.T) {
+		buf := new(bytes.Buffer)
+		w := NewEscapingWriter(buf)
+
+		// '😀' = \xf0\x9f\x98\x80
+		_, err := w.Write([]byte{0xf0})
+		require.NoError(t, err)
+		assert.Equal(t, "", buf.String())
+
+		_, err = w.Write([]byte{0x9f, 0x98})
+		require.NoError(t, err)
+		assert.Equal(t, "", buf.String())
+
+		_, err = w.Write([]byte{0x80})
+		require.NoError(t, err)
+		assert.Equal(t, "😀", buf.String())
+	})
+
+	t.Run("incomplete prefix followed by invalid continuation", func(t *testing.T) {
+		buf := new(bytes.Buffer)
+		w := NewEscapingWriter(buf)
+
+		_, err := w.Write([]byte("a\xe6\x97"))
+		require.NoError(t, err)
+		assert.Equal(t, "a", buf.String())
+
+		_, err = w.Write([]byte("B"))
+		require.NoError(t, err)
+		assert.Equal(t, `a\xe6\x97B`, buf.String())
+	})
+
+	t.Run("invalid byte at end is escaped immediately", func(t *testing.T) {
+		buf := new(bytes.Buffer)
+		w := NewEscapingWriter(buf)
+
+		_, err := w.Write([]byte("a\x9b"))
+		require.NoError(t, err)
+		assert.Equal(t, `a\x9b`, buf.String())
+	})
+}
+
+func TestAppNewWrapsOutWithEscapingWriter(t *testing.T) {
+	app := New()
+	_, ok := app.Out.(*escapingWriter)
+	assert.True(t, ok, "App.Out should be wrapped with NewEscapingWriter")
+}
+
 func TestPrintSummaryEscapesRequestor(t *testing.T) {
 	buf := new(bytes.Buffer)
-	app := &App{Out: buf}
+	app := &App{Out: NewEscapingWriter(buf)}
 	app.printSummary(domain.NewWatchContext(), &api.JobPreemptingEvent{
 		JobId:     "job-1",
 		Created:   protoutil.ToTimestamp(time.Unix(0, 0)),
@@ -53,18 +117,24 @@ func TestPrintSummaryEscapesRequestor(t *testing.T) {
 	assert.NotContains(t, buf.String(), "\x1b")
 }
 
-func TestPrintJobFailedEscapesReason(t *testing.T) {
-	buf := new(bytes.Buffer)
-	app := &App{Out: buf}
-	app.printJobFailed(&api.JobFailedEvent{Reason: "oops\x1b]0;pwned\a\r"}, nil)
-	assert.Equal(t, `Job failed: oops\x1b]0;pwned\x07\x0d`+"\n", buf.String())
-}
-
 func TestWriteResultsEscapesServerText(t *testing.T) {
 	buf := new(bytes.Buffer)
-	app := &App{Out: buf}
+	app := &App{Out: NewEscapingWriter(buf)}
 	err := app.writeResults(map[string]string{"job-1": "denied\x1b[1A"})
 	assert.Error(t, err)
 	assert.Contains(t, buf.String(), `job-1 failed with error denied\x1b[1A`)
+	assert.NotContains(t, buf.String(), "\x1b")
+}
+
+func TestCordonQueuesWritesToAppOutAndEscapes(t *testing.T) {
+	buf := new(bytes.Buffer)
+	app := New()
+	app.Out = NewEscapingWriter(buf)
+	app.Params.QueueAPI.GetAll = func() ([]*api.Queue, error) {
+		return []*api.Queue{{Name: "q1\x1b[31m"}}, nil
+	}
+	err := app.CordonQueues(&QueueQueryArgs{}, true)
+	require.NoError(t, err)
+	assert.Contains(t, buf.String(), `q1\x1b[31m`)
 	assert.NotContains(t, buf.String(), "\x1b")
 }

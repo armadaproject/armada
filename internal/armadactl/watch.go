@@ -32,7 +32,10 @@ func (a *App) Watch(queue string, jobSetId string, raw bool, exitOnInactive bool
 					// no print
 				case *api.JobFailedEvent:
 					a.printSummary(state, event)
-					a.printJobFailed(event2, state.GetJobInfo(event2.JobId))
+					fmt.Fprintf(a.Out, "Job failed: %s\n", event2.Reason)
+					if hint := kubectlLogsHint(event2, state.GetJobInfo(event2.JobId)); hint != "" {
+						fmt.Fprintf(a.Out, "To see the logs, try '%s --tail=50'\n", hint)
+					}
 				default:
 					a.printSummary(state, event)
 				}
@@ -44,13 +47,6 @@ func (a *App) Watch(queue string, jobSetId string, raw bool, exitOnInactive bool
 		})
 		return nil
 	})
-}
-
-func (a *App) printJobFailed(event *api.JobFailedEvent, jobInfo *domain.JobInfo) {
-	fmt.Fprintf(a.Out, "Job failed: %s\n", escapeControlChars(event.Reason))
-	if hint := kubectlLogsHint(event, jobInfo); hint != "" {
-		fmt.Fprintf(a.Out, "To see the logs, try '%s --tail=50'\n", escapeControlChars(hint))
-	}
 }
 
 func (a *App) printSummary(state *domain.WatchContext, e api.Event) {
@@ -65,7 +61,7 @@ func (a *App) printSummary(state *domain.WatchContext, e api.Event) {
 	if kubernetesEvent, ok := e.(api.KubernetesEvent); ok {
 		summary += fmt.Sprintf(" pod: %d", kubernetesEvent.GetPodNumber())
 	}
-	fmt.Fprintf(a.Out, "%s\n", escapeControlChars(summary))
+	fmt.Fprintf(a.Out, "%s\n", summary)
 }
 
 func requestorFromEvent(e api.Event) string {

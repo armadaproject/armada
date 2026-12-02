@@ -21,16 +21,16 @@ func (a *App) CordonQueues(queryArgs *QueueQueryArgs, dryRun bool) error {
 	}
 
 	if dryRun {
-		fmt.Println("Cordoning the following queues: (DRY RUN)")
-		slices.Apply(selectedQueues, func(q *api.Queue) { fmt.Println(q.Name) })
+		fmt.Fprintln(a.Out, "Cordoning the following queues: (DRY RUN)")
+		slices.Apply(selectedQueues, func(q *api.Queue) { fmt.Fprintln(a.Out, q.Name) })
 	} else {
-		fmt.Println("Cordoning the following queues:")
+		fmt.Fprintln(a.Out, "Cordoning the following queues:")
 		for _, q := range selectedQueues {
 			err = a.cordonQueue(q.Name)
 			if err != nil {
 				return fmt.Errorf("Could not cordon queue %s: %s", q.Name, err)
 			} else {
-				fmt.Printf("%s cordoned\n", q.Name)
+				fmt.Fprintf(a.Out, "%s cordoned\n", q.Name)
 			}
 		}
 	}
@@ -51,16 +51,16 @@ func (a *App) UncordonQueues(queryArgs *QueueQueryArgs, dryRun bool) error {
 	}
 
 	if dryRun {
-		fmt.Println("Uncordoning the following queues: (DRY RUN)")
-		slices.Apply(selectedQueues, func(q *api.Queue) { fmt.Println(q.Name) })
+		fmt.Fprintln(a.Out, "Uncordoning the following queues: (DRY RUN)")
+		slices.Apply(selectedQueues, func(q *api.Queue) { fmt.Fprintln(a.Out, q.Name) })
 	} else {
-		fmt.Println("Uncordoning the following queues:")
+		fmt.Fprintln(a.Out, "Uncordoning the following queues:")
 		for _, q := range selectedQueues {
 			err = a.uncordonQueue(q.Name)
 			if err != nil {
 				return fmt.Errorf("Could not uncordon queue %s: %s", q.Name, err)
 			} else {
-				fmt.Printf("%s uncordoned\n", q.Name)
+				fmt.Fprintf(a.Out, "%s uncordoned\n", q.Name)
 			}
 		}
 	}
@@ -69,21 +69,21 @@ func (a *App) UncordonQueues(queryArgs *QueueQueryArgs, dryRun bool) error {
 }
 
 func (a *App) UncordonExecutor(executor string) error {
-	fmt.Println("Uncordoning the following executors:")
+	fmt.Fprintln(a.Out, "Uncordoning the following executors:")
 	if err := a.Params.ExecutorAPI.Uncordon(executor); err != nil {
 		return fmt.Errorf("error uncordoning executor %s: %s", executor, err)
 	} else {
-		fmt.Printf("%s uncordoned\n", executor)
+		fmt.Fprintf(a.Out, "%s uncordoned\n", executor)
 	}
 	return nil
 }
 
 func (a *App) CordonExecutor(executor string, cordonReason string) error {
-	fmt.Println("Cordoning the following executors:")
+	fmt.Fprintln(a.Out, "Cordoning the following executors:")
 	if err := a.Params.ExecutorAPI.Cordon(executor, cordonReason); err != nil {
 		return fmt.Errorf("error cordoning executor %s: %s", executor, err)
 	} else {
-		fmt.Printf("%s cordoned\n", executor)
+		fmt.Fprintf(a.Out, "%s cordoned\n", executor)
 	}
 	return nil
 }

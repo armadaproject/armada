@@ -101,7 +101,7 @@ func (a *App) PreemptOnQueues(args *QueueQueryArgs, priorityClasses []string, po
 		action = "(DRY RUN) Would preempt"
 	}
 	for _, queue := range queues {
-		fmt.Fprintf(a.Out, "%s jobs matching queue: %s, priorityClasses: %s, pools: %s\n", action, escapeControlChars(queue.Name), priorityClassesMsg, poolsMsg)
+		fmt.Fprintf(a.Out, "%s jobs matching queue: %s, priorityClasses: %s, pools: %s\n", action, queue.Name, priorityClassesMsg, poolsMsg)
 		if !dryRun {
 			if err := a.Params.QueueAPI.Preempt(queue.Name, priorityClasses, pools); err != nil {
 				return fmt.Errorf("error preempting jobs on queue %s: %s", queue.Name, err)

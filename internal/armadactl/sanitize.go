@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 )
@@ -28,19 +29,51 @@ func escapeControlChars(s string) string {
 	return b.String()
 }
 
-type escapingWriter struct {
-	w io.Writer
-}
-
-// NewEscapingWriter returns a writer that escapes control characters in everything written to it. Each write must hold
-// complete UTF-8 sequences. It is meant for the errors that cobra prints, which can contain text from the server.
-func NewEscapingWriter(w io.Writer) io.Writer {
-	return escapingWriter{w: w}
-}
-
-func (e escapingWriter) Write(p []byte) (int, error) {
-	if _, err := io.WriteString(e.w, escapeControlChars(string(p))); err != nil {
-		return 0, err
+// splitIncompleteUTF8 splits off a trailing incomplete UTF-8 sequence (at most
+// utf8.UTFMax-1 bytes) so it can be joined with the next Write.
+func splitIncompleteUTF8(data []byte) (complete, pending []byte) {
+	n := len(data)
+	start := max(0, n-(utf8.UTFMax-1))
+	for i := n - 1; i >= start; i-- {
+		if utf8.RuneStart(data[i]) {
+			if !utf8.FullRune(data[i:]) {
+				return data[:i], data[i:]
+			}
+			return data, nil
+		}
 	}
+	return data, nil
+}
+
+type escapingWriter struct {
+	mu      sync.Mutex
+	w       io.Writer
+	pending []byte
+}
+
+// NewEscapingWriter returns a writer that escapes control characters in everything written to it.
+// Incomplete UTF-8 sequences at the end of a write are buffered until the next write completes them.
+func NewEscapingWriter(w io.Writer) io.Writer {
+	return &escapingWriter{w: w}
+}
+
+func (e *escapingWriter) Write(p []byte) (int, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	data := p
+	if len(e.pending) > 0 {
+		data = make([]byte, len(e.pending)+len(p))
+		copy(data, e.pending)
+		copy(data[len(e.pending):], p)
+	}
+
+	complete, pending := splitIncompleteUTF8(data)
+	if len(complete) > 0 {
+		if _, err := io.WriteString(e.w, escapeControlChars(string(complete))); err != nil {
+			return 0, err
+		}
+	}
+	e.pending = append(e.pending[:0], pending...)
 	return len(p), nil
 }
