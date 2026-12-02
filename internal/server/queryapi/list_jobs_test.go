@@ -234,6 +234,33 @@ func TestListJobs_OrdersByJobIdNewestFirstUnlessAskedOtherwise(t *testing.T) {
 	})
 }
 
+// Jobs that have the same value of what they are ordered by are in no order the database promises, so pages of them
+// that are skipped and taken could repeat some and miss others. The jobs are inserted in no order, with the same time
+// of submission, so that only the job id can put them in the order that is asserted.
+func TestListJobs_PagesDoNotRepeatOrMissJobsThatTieOnTheOrder(t *testing.T) {
+	var jobs []database.Job
+	for _, id := range []int{4, 2, 7, 1, 6, 3, 5} {
+		jobs = append(jobs, listedJob(fmt.Sprintf("job-%d", id), nil)) // all of them submitted at baseTime
+	}
+	withJobs(t, jobs, nil, func(ctx *armadacontext.Context, q *QueryApi) {
+		for direction, expected := range map[api.JobOrderDirection][]string{
+			api.JobOrderDirection_JOB_ORDER_DIRECTION_ASC:  {"job-1", "job-2", "job-3", "job-4", "job-5", "job-6", "job-7"},
+			api.JobOrderDirection_JOB_ORDER_DIRECTION_DESC: {"job-7", "job-6", "job-5", "job-4", "job-3", "job-2", "job-1"},
+		} {
+			var paged []string
+			for skip := int32(0); skip < 9; skip += 3 {
+				req := list(3)
+				req.Skip = skip
+				req.Order = &api.JobOrder{Field: "submitted", Direction: direction}
+				resp, err := q.ListJobs(ctx, req)
+				require.NoError(t, err)
+				paged = append(paged, jobIds(resp)...)
+			}
+			assert.Equal(t, expected, paged, direction.String())
+		}
+	})
+}
+
 func TestListJobs_SkipsAndTakes(t *testing.T) {
 	var jobs []database.Job
 	for i := 1; i <= 5; i++ {
