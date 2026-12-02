@@ -90,6 +90,19 @@ postgres:
     sslmode: disable
 queryapi:
   maxQueryItems: 500
+  # Optionally give the Query API a connection pool of its own. Without this it shares the pool of the
+  # postgres setting above, with queues, retry policies and job deduplication, so slow queries can use up the
+  # connections those need. The Query API only reads, so this may point at a read replica. The size of a pool is
+  # set with pool_max_conns (default: the greater of 4 and the number of CPUs), in each of the two pools.
+  # postgres:
+  #   connection:
+  #     host: postgres-replica
+  #     port: 5432
+  #     user: postgres
+  #     password: psw
+  #     dbname: lookout
+  #     sslmode: disable
+  #     pool_max_conns: 10
   # Optionally replay each Query API database query against a second database
   # for performance evaluation. Fire-and-forget: mirror results are discarded
   # and never affect the primary query path.
