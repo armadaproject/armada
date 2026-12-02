@@ -42,21 +42,27 @@ func NewRemoveRunProcessor(
 }
 
 func (j *RemoveRunProcessor) Run() {
+	// Read the runs before the pods. A run that ends its submission after this read is still
+	// Submitting here. A run that ended its submission before this read has its pod in the pod list.
+	runsToCancel := j.jobRunStateStore.GetAllWithFilter(func(state *job.RunState) bool {
+		return state.CancelRequested
+	})
 	managedPods, err := j.clusterContext.GetBatchPods()
 	if err != nil {
 		log.Errorf("Failed to cancel runs because unable to get a current managed pods due to %s", err)
 		return
 	}
-
-	runsToCancel := j.jobRunStateStore.GetAllWithFilter(func(state *job.RunState) bool {
-		return state.CancelRequested
-	})
 	runPodInfos := createRunPodInfos(runsToCancel, managedPods)
 
 	util.ProcessItemsWithThreadPool(armadacontext.Background(), 20, runPodInfos,
 		func(runInfo *runPodInfo) {
 			pod := runInfo.Pod
 			if pod == nil {
+				// The submitter creates the pod now. The next pass of this processor finds the
+				// new pod in the cache of submitted pods.
+				if runInfo.Run.Phase == job.Submitting {
+					return
+				}
 				j.jobRunStateStore.Delete(runInfo.Run.Meta.RunId)
 				j.forgetReportedRun(runInfo.Run.Meta.RunId)
 				return
