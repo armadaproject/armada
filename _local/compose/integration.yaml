@@ -1,0 +1,5 @@
+services:
+  executor:
+    volumes:
+      - ../executor/image-pull-test.yaml:/config/image-pull-test.yaml:ro
+    command: ./executor --config /config/config.yaml,/config/image-pull-test.yaml

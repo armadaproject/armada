@@ -286,11 +286,11 @@ Success: 17
 Failure: 0
 ```
 
-`mage testsuite` runs the test groups CI runs (`basic`, `categorization`, `retry`, `preemption`, `reprioritization`, `queue` and two `node` tests), but only against the containerised stack from [`mage dev:full`](#run-the-whole-stack-in-containers). Against `mage dev:up`, it waits a minute and fails with `Error: timed out waiting for scheduler to start`.
+`mage testsuite` runs the test groups CI runs (`basic`, `categorization`, `retry`, `preemption`, `reprioritization`, `queue` and two `node` tests), against the [containerised stack](#run-the-whole-stack-in-containers). Against `mage dev:up`, it waits a minute and fails with `Error: timed out waiting for scheduler to start`.
 
 ## Run the whole stack in containers
 
-`mage dev:full` builds container images of every component and runs the whole stack in Docker against the Kind cluster, the same way CI does. Use it to check a change the way CI will, and to run `mage testsuite`. For day-to-day work, `mage dev:up` is faster.
+`mage dev:full` builds container images of every component and runs the whole stack in Docker against the Kind cluster. For integration tests, CI uses `mage dev:integration`, which starts that stack with the missing-image test’s executor configuration. For day-to-day work, `mage dev:up` is faster.
 
 Stop `mage dev:up` and run `mage dev:down` first, because both start the same services.
 
@@ -298,7 +298,7 @@ Stop `mage dev:up` and run `mage dev:down` first, because both start the same se
 
 ```bash
 export DOCKER_CONTEXT=default
-mage dev:full
+mage dev:integration
 ```
 
 Without it, the build fails with `docker buildx is not set to default context - please switch with 'docker context use default'`. `mage dev:full` also runs `mage kind`, so do the image download loop from [Step 3](#step-3-create-the-kubernetes-cluster) first if you haven't.
@@ -371,7 +371,7 @@ See the [detailed local-development reference](https://github.com/armadaproject/
 | `armadactl` or the test suite reaches the wrong Armada                                          | They read `~/.armadactl.yaml` by default                                                                  | Add `--config _local/.armadactl.yaml`.                                                                                                                  |
 | `Request could not be authenticated with any of the supported schemes.`                         | You started the `auth` profile and sent no credentials                                                    | Add `--context auth-password` (or another login context).                                                                                               |
 | `docker buildx is not set to default context - please switch with 'docker context use default'` | Docker Desktop uses its own `desktop-linux` context                                                       | `export DOCKER_CONTEXT=default` in that terminal, then run the command again. On other Docker runtimes, also set `DOCKER_HOST` to the runtime's socket. |
-| `Error: timed out waiting for scheduler to start` from `mage testsuite`                         | `mage testsuite` only works with `mage dev:full`                                                          | Run the test runner directly (see [Run the tests](#run-the-tests)).                                                                                     |
+| `Error: timed out waiting for scheduler to start` from `mage testsuite`                         | `mage testsuite` needs the full containerised stack                                                       | Run the test runner directly (see [Run the tests](#run-the-tests)).                                                                                     |
 | `Pprof server auth not configured, will not set up pprof`                                       | The `profiling` block has no `auth` section                                                               | Add one (see [Profile a component with pprof](#profile-a-component-with-pprof)).                                                                        |
 | `traces export: failed to send to http://localhost:4318/: 404 Not Found` repeating in the log   | The local configs send traces to `/`, not `/v1/traces`, so the collector `mage dev:up` starts answers 404 | Harmless. Armada still works, but traces don't reach Jaeger.                                                                                            |
 | `Unused keys: [...]` warnings at startup                                                        | Config files contain settings this version no longer reads                                                | Harmless. Ignore them.                                                                                                                                  |

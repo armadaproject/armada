@@ -161,9 +161,19 @@ func (Dev) Down() error {
 // .kube/internal/config), then brings the stack up. Migrations run as compose services
 // ordered ahead of the components, so no separate init step is needed.
 func (Dev) Full() error {
+	return startFullStack("-f", fullComposeFile)
+}
+
+// Integration starts the full stack with the integration-test executor configuration.
+func (Dev) Integration() error {
+	return startFullStack("-f", fullComposeFile, "-f", "_local/compose/integration.yaml")
+}
+
+func startFullStack(composeArgs ...string) error {
 	// Compose uses the bundle images directly and doesn't need the snapshot archive.
 	mg.Deps(mg.F(goreleaserMinimalRelease, true, "bundle", "lookout-bundle"), Kind)
-	return sh.RunV("docker", "compose", "-f", fullComposeFile, "up", "-d", "--wait")
+	args := append([]string{"compose"}, composeArgs...)
+	return sh.RunV("docker", append(args, "up", "-d", "--wait")...)
 }
 
 // FullDown stops the containerized full stack and tears down the Kind cluster.
