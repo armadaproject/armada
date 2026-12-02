@@ -5,11 +5,15 @@ import (
 
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	v1 "k8s.io/api/core/v1"
 	k8s_errors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/armadaproject/armada/internal/common/armadaerrors"
 	"github.com/armadaproject/armada/internal/executor/configuration"
+	"github.com/armadaproject/armada/internal/executor/context/fake"
 	"github.com/armadaproject/armada/internal/executor/fake/context"
 )
 
@@ -20,6 +24,46 @@ const (
 )
 
 var testAppConfig = configuration.ApplicationConfiguration{ClusterId: "test", Pool: "pool"}
+
+type rejectingServiceContext struct {
+	*fake.SyncFakeClusterContext
+	serviceErr  error
+	deletedPods []types.NamespacedName
+}
+
+func (c *rejectingServiceContext) SubmitService(*v1.Service) (*v1.Service, error) {
+	if len(c.Pods) == 0 {
+		return nil, errors.New("Service submitted before pod creation")
+	}
+	return nil, c.serviceErr
+}
+
+func (c *rejectingServiceContext) DeletePods(pods []*v1.Pod) {
+	for _, pod := range pods {
+		c.deletedPods = append(c.deletedPods, types.NamespacedName{Namespace: pod.Namespace, Name: pod.Name})
+	}
+}
+
+func TestSubmitJobs_ServiceFailureRequestsPodDeletion(t *testing.T) {
+	serviceErr := newK8sApiError("service rejected", metav1.StatusReasonForbidden)
+	cluster := &rejectingServiceContext{SyncFakeClusterContext: fake.NewSyncFakeClusterContext(), serviceErr: serviceErr}
+	submitter := NewSubmitter(cluster, nil, 1, nil)
+	podKey := types.NamespacedName{Namespace: "workloads", Name: "job-pod"}
+	const runID = "run-1"
+	job := &SubmitJob{
+		Meta:     SubmitJobMeta{RunMeta: &RunMeta{RunId: runID}},
+		Pod:      &v1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: podKey.Namespace, Name: podKey.Name}},
+		Services: []*v1.Service{{ObjectMeta: metav1.ObjectMeta{Namespace: podKey.Namespace, Name: "job-service"}}},
+	}
+
+	failures := submitter.SubmitJobs([]*SubmitJob{job})
+
+	require.Len(t, failures, 1)
+	require.NotNil(t, failures[0].JobRunMeta)
+	assert.Equal(t, runID, failures[0].JobRunMeta.RunId)
+	assert.ErrorIs(t, failures[0].Error, serviceErr)
+	assert.Equal(t, []types.NamespacedName{podKey}, cluster.deletedPods)
+}
 
 func TestIsRecoverable_ArbitraryErrorIsNotRecoverable(t *testing.T) {
 	clusterContext := context.NewFakeClusterContext(testAppConfig, "kubernetes.io/hostname", []*context.NodeSpec{})

@@ -22,6 +22,7 @@ import (
 	protoutil "github.com/armadaproject/armada/internal/common/proto"
 	armadaslices "github.com/armadaproject/armada/internal/common/slices"
 	"github.com/armadaproject/armada/internal/common/types"
+	"github.com/armadaproject/armada/internal/common/util"
 	"github.com/armadaproject/armada/internal/scheduler/configuration"
 	"github.com/armadaproject/armada/internal/scheduler/database"
 	"github.com/armadaproject/armada/internal/scheduler/floatingresources"
@@ -333,7 +334,7 @@ func (l *FairSchedulingAlgo) reconcilePools(ctx *armadacontext.Context, txn *job
 	configByPool := poolConfigSliceToMap(l.schedulingConfig.Pools)
 
 	results := make(map[string]*ReconciliationResult, len(l.schedulingConfig.Pools))
-	outcomes := make(map[string]*PoolSchedulingOutcome)
+	outcomes := make(map[string]*PoolSchedulingOutcome, len(l.schedulingConfig.Pools))
 	var allPreempted, allFailed []*FailedReconciliationResult
 	for pool, invalidJobs := range invalidJobsByPool {
 		config, present := configByPool[pool]
@@ -391,7 +392,7 @@ func (l *FairSchedulingAlgo) reconcilePoolJobs(config configuration.PoolConfig, 
 	}
 
 	jobsUpdated := make(map[string]*jobdb.Job, len(invalidJobs))
-	gangsPreempted := map[gangKey][]*FailedReconciliationResult{}
+	gangsPreempted := make(map[gangKey][]*FailedReconciliationResult, len(invalidJobs))
 	for _, invalidJobInfo := range invalidJobs {
 		job := invalidJobInfo.Job
 		if job.InTerminalState() || job.Queued() || job.LatestRun() == nil {
@@ -477,11 +478,12 @@ func (l *FairSchedulingAlgo) newFairSchedulingAlgoContext(ctx *armadacontext.Con
 	allJobs = append(allJobs, leasedJobs...)
 	allJobs = append(allJobs, queuedJobs...)
 
+	activeExecutorsSet := armadamaps.FromSlice(executors,
+		func(ex *schedulerobjects.Executor) string { return ex.Id },
+		func(_ *schedulerobjects.Executor) bool { return true })
 	jobSchedulingInfo, err := l.newCalculateJobSchedulingInfo(ctx,
 		txn,
-		armadamaps.FromSlice(executors,
-			func(ex *schedulerobjects.Executor) string { return ex.Id },
-			func(_ *schedulerobjects.Executor) bool { return true }),
+		activeExecutorsSet,
 		queueByName,
 		allJobs,
 		currentPool.Name,
@@ -536,9 +538,9 @@ func (l *FairSchedulingAlgo) newFairSchedulingAlgoContext(ctx *armadacontext.Con
 		}
 	}
 
-	nodePools := append(currentPool.AwayPoolNames(), currentPool.Name)
+	awayPoolNames := currentPool.AwayPoolNames()
 	poolNodes := armadaslices.Filter(nodes, func(node *internaltypes.Node) bool {
-		return slices.Contains(nodePools, node.GetPool())
+		return node.GetPool() == currentPool.Name || slices.Contains(awayPoolNames, node.GetPool())
 	})
 
 	nodeDb, err := l.constructNodeDb(inUsePriorityClasses, currentPool, currentPoolJobs, otherPoolsJobs, poolNodes)
@@ -550,7 +552,7 @@ func (l *FairSchedulingAlgo) newFairSchedulingAlgoContext(ctx *armadacontext.Con
 	totalResources = totalResources.Add(l.floatingResourceTypes.GetTotalAvailableForPool(currentPool.Name))
 
 	schedulingContext, err := l.constructSchedulingContext(
-		currentPool.Name,
+		currentPool,
 		totalResources,
 		jobSchedulingInfo.demandByQueueAndPriorityClass(),
 		jobSchedulingInfo.allocatedByQueueAndPriorityClass,
@@ -673,13 +675,15 @@ func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Conte
 	queues map[string]*api.Queue, jobs []*jobdb.Job, currentPool string, awayAllocationPools []string, allPools []string,
 	shortJobPenalty *ShortJobPenaltySnapshot,
 ) (*jobSchedulingInfo, error) {
-	jobsByExecutorId := make(map[string][]*jobdb.Job)
-	jobsByPool := make(map[string][]*jobdb.Job)
-	queuedDemandByQueueAndPriorityClass := make(map[string]map[string]internaltypes.ResourceList)
-	runningDemandByQueueAndPriorityClass := make(map[string]map[string]internaltypes.ResourceList)
-	allocatedByQueueAndPriorityClass := make(map[string]map[string]internaltypes.ResourceList)
-	awayAllocatedByQueueAndPriorityClass := make(map[string]map[string]internaltypes.ResourceList)
-	inUsePriorityClasses := make(map[string]bool)
+	jobsByExecutorId := make(map[string][]*jobdb.Job, len(activeExecutorsSet))
+	jobsByPool := make(map[string][]*jobdb.Job, len(l.schedulingConfig.Pools))
+	queuedDemandByQueueAndPriorityClass := make(map[string]map[string]internaltypes.ResourceList, len(queues))
+	runningDemandByQueueAndPriorityClass := make(map[string]map[string]internaltypes.ResourceList, len(queues))
+	allocatedByQueueAndPriorityClass := make(map[string]map[string]internaltypes.ResourceList, len(queues))
+	awayAllocatedByQueueAndPriorityClass := make(map[string]map[string]internaltypes.ResourceList, len(queues))
+	inUsePriorityClasses := make(map[string]bool, len(l.schedulingConfig.PriorityClasses))
+	allPoolsSet := util.StringListToSet(allPools)
+	awayAllocationPoolsSet := util.StringListToSet(awayAllocationPools)
 
 	for _, job := range jobs {
 		queue, present := queues[job.Queue()]
@@ -707,7 +711,7 @@ func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Conte
 			if job.Queued() {
 				queueResources, ok := queuedDemandByQueueAndPriorityClass[job.Queue()]
 				if !ok {
-					queueResources = map[string]internaltypes.ResourceList{}
+					queueResources = make(map[string]internaltypes.ResourceList, len(l.schedulingConfig.PriorityClasses))
 					queuedDemandByQueueAndPriorityClass[job.Queue()] = queueResources
 				}
 				if !queue.Cordoned {
@@ -717,7 +721,7 @@ func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Conte
 			} else {
 				queueResources, ok := runningDemandByQueueAndPriorityClass[job.Queue()]
 				if !ok {
-					queueResources = map[string]internaltypes.ResourceList{}
+					queueResources = make(map[string]internaltypes.ResourceList, len(l.schedulingConfig.PriorityClasses))
 					runningDemandByQueueAndPriorityClass[job.Queue()] = queueResources
 				}
 				pcName := job.PriorityClassName()
@@ -739,14 +743,11 @@ func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Conte
 		}
 
 		pool := job.LatestRun().Pool()
-		if _, present := jobsByPool[pool]; !present {
-			jobsByPool[pool] = []*jobdb.Job{}
-		}
 		jobsByPool[pool] = append(jobsByPool[pool], job)
 
 		matches := false
 		for _, pool := range pools {
-			if slices.Contains(allPools, pool) {
+			if allPoolsSet[pool] {
 				matches = true
 				break
 			}
@@ -759,14 +760,14 @@ func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Conte
 			if pool == currentPool {
 				allocation := allocatedByQueueAndPriorityClass[queue.Name]
 				if allocation == nil {
-					allocation = make(map[string]internaltypes.ResourceList)
+					allocation = make(map[string]internaltypes.ResourceList, len(l.schedulingConfig.PriorityClasses))
 					allocatedByQueueAndPriorityClass[queue.Name] = allocation
 				}
 				allocation[job.PriorityClassName()] = allocation[job.PriorityClassName()].Add(job.AllResourceRequirements())
-			} else if slices.Contains(awayAllocationPools, pool) {
+			} else if awayAllocationPoolsSet[pool] {
 				awayAllocation := awayAllocatedByQueueAndPriorityClass[queue.Name]
 				if awayAllocation == nil {
-					awayAllocation = make(map[string]internaltypes.ResourceList)
+					awayAllocation = make(map[string]internaltypes.ResourceList, len(l.schedulingConfig.PriorityClasses))
 					awayAllocatedByQueueAndPriorityClass[queue.Name] = awayAllocation
 				}
 				awayAllocation[job.PriorityClassName()] = awayAllocation[job.PriorityClassName()].Add(job.AllResourceRequirements())
@@ -904,7 +905,7 @@ func ConstructNodeDb(
 }
 
 func (l *FairSchedulingAlgo) constructSchedulingContext(
-	pool string,
+	pool configuration.PoolConfig,
 	totalCapacity internaltypes.ResourceList,
 	demandByQueueAndPriorityClass map[string]map[string]internaltypes.ResourceList,
 	allocationByQueueAndPriorityClass map[string]map[string]internaltypes.ResourceList,
@@ -912,7 +913,7 @@ func (l *FairSchedulingAlgo) constructSchedulingContext(
 	shortJobPenaltyByQueue map[string]internaltypes.ResourceList,
 	queues map[string]*api.Queue,
 ) (*schedulercontext.SchedulingContext, error) {
-	fairnessCostProvider, err := fairness.NewDominantResourceFairness(totalCapacity, pool, l.schedulingConfig)
+	fairnessCostProvider, err := fairness.NewDominantResourceFairness(totalCapacity, pool.Name, l.schedulingConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -920,13 +921,13 @@ func (l *FairSchedulingAlgo) constructSchedulingContext(
 		pool,
 		fairnessCostProvider,
 		l.limiter,
-		l.preemptionLimiterByPool[pool],
+		l.preemptionLimiterByPool[pool.Name],
 		totalCapacity,
 		l.schedulingConfig.PriorityClasses,
 		l.clock.Now(),
 	)
 	constraints := schedulerconstraints.NewSchedulingConstraints(
-		pool,
+		pool.Name,
 		totalCapacity,
 		l.schedulingConfig,
 		maps.Values(queues),
@@ -950,7 +951,7 @@ func (l *FairSchedulingAlgo) constructSchedulingContext(
 		}
 
 		weight := rawWeight
-		overridePriority, ok, err := l.queueOverrideProvider.Override(pool, queue.Name)
+		overridePriority, ok, err := l.queueOverrideProvider.Override(pool.Name, queue.Name)
 		if err != nil {
 			return nil, err
 		}
@@ -984,7 +985,7 @@ func (l *FairSchedulingAlgo) constructSchedulingContext(
 			rawWeight = 1 / queue.PriorityFactor
 		}
 		weight := rawWeight
-		overridePriority, ok, err := l.queueOverrideProvider.Override(pool, queue.Name)
+		overridePriority, ok, err := l.queueOverrideProvider.Override(pool.Name, queue.Name)
 		if err != nil {
 			return nil, err
 		}
