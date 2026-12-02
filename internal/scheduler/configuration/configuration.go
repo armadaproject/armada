@@ -435,6 +435,8 @@ type PoolConfig struct {
 	Name                         string `validate:"required"`
 	AwayPools                    []AwayPoolConfig
 	ProtectedFractionOfFairShare *float64
+	// Optional fair-share hierarchy for this pool.
+	ExperimentalHierarchicalQueues *HierarchicalQueuesConfig
 	// List of resource names, (e.g. "cpu" or "memory"), to consider when computing DominantResourceFairness costs.
 	// Dominant resource fairness is the algorithm used to assign a cost to jobs and queues.
 	DominantResourceFairnessResourcesToConsider  []DominantResourceFairnessResource
@@ -515,6 +517,30 @@ func (p PoolConfig) AwayPoolNames() []string {
 type AwayPoolConfig struct {
 	// Name of the away pool.
 	Name string `validate:"required"`
+}
+
+type HierarchicalQueuesConfig struct {
+	Enabled bool
+	// DefaultGroup receives queues not named anywhere in the hierarchy. DefaultGroup must reference a child of the
+	// Hierarchy root.
+	DefaultGroup string
+	// Hierarchy is the root allocation group; its shares are fractions of the pool.
+	Hierarchy QueueHierarchyGroup
+}
+
+// QueueHierarchyGroup defines a group and how it divides its allocation.
+type QueueHierarchyGroup struct {
+	// Shares assigns fractions of this group's allocation to named subgroups or exact queues.
+	// All Groups must have an explicit share. Shares can be set for Queues, but this is optional.
+	Shares map[string]float64
+	// Queues lists every queue directly in this group, including those with an explicit share.
+	// Queues without an explicit share split the remaining allocation in proportion to their weights.
+	Queues []string
+	// Groups define subtrees which are allocated a fraction of this group's allocation, according to the share
+	// specified in Shares.
+	// The ",remain" tag decodes each key other than "shares" and "queues" as a subgroup.
+	// For example, a nested "team-a:" block becomes Groups["team-a"] without a "groups:" wrapper.
+	Groups map[string]QueueHierarchyGroup `mapstructure:",remain"`
 }
 
 type MarketSchedulingConfig struct {

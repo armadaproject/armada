@@ -246,7 +246,7 @@ func setUpSctx(t *testing.T, queues []*api.Queue, existingJobs []*jobdb.Job, tot
 	require.NoError(t, err)
 
 	sctx := context.NewSchedulingContext(
-		testfixtures.TestPool,
+		configuration.PoolConfig{Name: testfixtures.TestPool},
 		fairnessCostProvider,
 		nil,
 		nil,
