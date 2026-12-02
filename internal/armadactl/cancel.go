@@ -30,7 +30,7 @@ func (a *App) CancelJob(queue string, jobSetId string, jobId string) (outerErr e
 			return errors.Wrapf(err, "error cancelling jobs matching queue: %s, job set: %s, and job id: %s", queue, jobSetId, jobId)
 		}
 
-		fmt.Fprintf(a.Out, "Requested cancellation for jobs %s\n", strings.Join(result.CancelledIds, ", "))
+		fmt.Fprintf(a.Out, "Requested cancellation for jobs %s\n", escapeControlChars(strings.Join(result.CancelledIds, ", ")))
 		return nil
 	})
 }
@@ -132,7 +132,7 @@ func (a *App) CancelOnQueues(args *QueueQueryArgs, priorityClasses []string, poo
 		action = "(DRY RUN) Would cancel"
 	}
 	for _, queue := range queues {
-		fmt.Fprintf(a.Out, "%s jobs matching queue: %s, priorityClasses: %s, jobStates: %s, pools: %s\n", action, queue.Name, priorityClassesMsg, jobStatesMsg, poolsMsg)
+		fmt.Fprintf(a.Out, "%s jobs matching queue: %s, priorityClasses: %s, jobStates: %s, pools: %s\n", action, escapeControlChars(queue.Name), priorityClassesMsg, jobStatesMsg, poolsMsg)
 		if !dryRun {
 			if err := a.Params.QueueAPI.Cancel(queue.Name, priorityClasses, apiJobStates, pools); err != nil {
 				return fmt.Errorf("error cancelling jobs on queue %s: %s", queue.Name, err)

@@ -16,7 +16,7 @@ func (a *App) executeGetSchedulingReport(request *schedulerobjects.SchedulingRep
 		if err != nil {
 			return err
 		}
-		fmt.Fprint(a.Out, report.Report)
+		fmt.Fprint(a.Out, escapeControlChars(report.Report))
 		return nil
 	})
 }
@@ -65,7 +65,7 @@ func (a *App) GetQueueSchedulingReport(queueName string, verbosity int32) error 
 		if err != nil {
 			return err
 		}
-		fmt.Fprint(a.Out, report.Report)
+		fmt.Fprint(a.Out, escapeControlChars(report.Report))
 		return nil
 	})
 }
@@ -78,7 +78,7 @@ func (a *App) GetJobSchedulingReport(jobId string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprint(a.Out, report.Report)
+		fmt.Fprint(a.Out, escapeControlChars(report.Report))
 		return nil
 	})
 }
