@@ -197,6 +197,25 @@ jobs:
       - name: Sample root disk through integration and post-job steps
         uses: ./.github/actions/sample-root-disk
 
+      # Diagnostic trial on a disposable PR runner. Keep the allocation through teardown.
+      - name: Reproduce a constrained integration runner
+        run: |
+          set -o pipefail
+          root_device=$(stat -c %d /)
+          temp_device=$(stat -c %d "$RUNNER_TEMP")
+          [[ -n "$root_device" && "$root_device" == "$temp_device" ]] || { echo "Runner temp must share the root filesystem"; exit 1; }
+          target=$((17 * 1024 * 1024 * 1024))
+          available=$(df -B1 --output=avail / | tail -n 1)
+          [[ "$available" =~ ^[[:space:]]*[0-9]+$ ]] || { echo "Missing root disk measurement"; exit 1; }
+          if (( available > target )); then
+            ballast=$(mktemp "$RUNNER_TEMP/armada-disk-trial.XXXXXXXX")
+            fallocate -l "$((available - target))" "$ballast"
+          fi
+          available=$(df -B1 --output=avail / | tail -n 1)
+          [[ "$available" =~ ^[[:space:]]*[0-9]+$ ]] || { echo "Missing root disk measurement"; exit 1; }
+          echo "Constrained root available bytes: $available"
+          (( available <= target + 64 * 1024 * 1024 ))
+
       # A warm integration run used just over 18 GiB at its sampled peak.
       # Allow 24 GiB and remove cheaper toolchains first on smaller runners.
       - name: Check integration disk headroom
