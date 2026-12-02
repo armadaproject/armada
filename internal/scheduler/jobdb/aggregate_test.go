@@ -126,69 +126,72 @@ func storedQueuedCPU(jobDb *JobDb, pool, queue string) int64 {
 	return cpuOf(observedAggregate(jobDb.aggregate)[aggregateTestKey{pool: pool, queue: queue, pc: aggregateTestPriorityClass}])
 }
 
-// TestJobAggregate_IndependentGates proves queued maintenance follows the queued
-// gate alone, across insert, replacement and deletion: it runs when the queued
-// gate is on regardless of the running gate, and is skipped when the queued gate
-// is off even if the running gate is on. The stored aggregate is checked
-// directly because GetQueueDemand is itself gated by the queued flag.
-func TestJobAggregate_IndependentGates(t *testing.T) {
+// TestJobAggregate_QueuedGateOnly proves queued maintenance follows the queued
+// gate alone, across insert, replacement and deletion, even when the running
+// gate is off. The stored aggregate is checked directly because GetQueueDemand
+// is itself gated by the queued flag.
+func TestJobAggregate_QueuedGateOnly(t *testing.T) {
 	const (
 		pool  = "pool-1"
 		queue = "queue-1"
 	)
 
-	t.Run("queued only", func(t *testing.T) {
-		jobDb := NewTestJobDb()
-		jobDb.SetQueuedAggregateEnabled(true)
-		jobDb.SetRunningAggregateEnabled(false)
+	jobDb := NewTestJobDb()
+	jobDb.SetQueuedAggregateEnabled(true)
+	jobDb.SetRunningAggregateEnabled(false)
 
-		// Insert.
-		job := newAggregateTestJob(t, jobDb, "job", queue, true, []string{pool}, 1)
-		txn := jobDb.WriteTxn()
-		require.NoError(t, txn.Upsert([]*Job{job}))
-		txn.Commit()
-		assert.Equal(t, int64(1), storedQueuedCPU(jobDb, pool, queue))
-		assert.Equal(t, int64(1), cpuOf(jobDb.ReadTxn().GetQueueDemand(pool, queue)[aggregateTestPriorityClass]))
+	// Insert.
+	job := newAggregateTestJob(t, jobDb, "job", queue, true, []string{pool}, 1)
+	txn := jobDb.WriteTxn()
+	require.NoError(t, txn.Upsert([]*Job{job}))
+	txn.Commit()
+	assert.Equal(t, int64(1), storedQueuedCPU(jobDb, pool, queue))
+	assert.Equal(t, int64(1), cpuOf(jobDb.ReadTxn().GetQueueDemand(pool, queue)[aggregateTestPriorityClass]))
 
-		// Replacement.
-		updated := newAggregateTestJob(t, jobDb, "job", queue, true, []string{pool}, 3)
-		txn = jobDb.WriteTxn()
-		require.NoError(t, txn.Upsert([]*Job{updated}))
-		txn.Commit()
-		assert.Equal(t, int64(3), storedQueuedCPU(jobDb, pool, queue))
+	// Replacement.
+	updated := newAggregateTestJob(t, jobDb, "job", queue, true, []string{pool}, 3)
+	txn = jobDb.WriteTxn()
+	require.NoError(t, txn.Upsert([]*Job{updated}))
+	txn.Commit()
+	assert.Equal(t, int64(3), storedQueuedCPU(jobDb, pool, queue))
 
-		// Deletion.
-		txn = jobDb.WriteTxn()
-		require.NoError(t, txn.BatchDelete([]string{"job"}))
-		txn.Commit()
-		assert.Empty(t, observedAggregate(jobDb.aggregate))
-	})
+	// Deletion.
+	txn = jobDb.WriteTxn()
+	require.NoError(t, txn.BatchDelete([]string{"job"}))
+	txn.Commit()
+	assert.Empty(t, observedAggregate(jobDb.aggregate))
+}
 
-	t.Run("running only", func(t *testing.T) {
-		jobDb := NewTestJobDb()
-		jobDb.SetQueuedAggregateEnabled(false)
-		jobDb.SetRunningAggregateEnabled(true)
+// TestJobAggregate_RunningGateOnly proves the running gate does not enable
+// queued maintenance: insert, replacement and deletion of a queued job leave
+// the queued aggregate untouched even though maintenance as a whole is enabled.
+func TestJobAggregate_RunningGateOnly(t *testing.T) {
+	const (
+		pool  = "pool-1"
+		queue = "queue-1"
+	)
 
-		// Insert, replacement and deletion of a queued job must leave the queued
-		// aggregate untouched even though maintenance as a whole is enabled.
-		job := newAggregateTestJob(t, jobDb, "job", queue, true, []string{pool}, 1)
-		txn := jobDb.WriteTxn()
-		require.NoError(t, txn.Upsert([]*Job{job}))
-		txn.Commit()
-		assert.Empty(t, observedAggregate(jobDb.aggregate))
-		assert.Empty(t, jobDb.ReadTxn().GetQueueDemand(pool, queue))
+	jobDb := NewTestJobDb()
+	jobDb.SetQueuedAggregateEnabled(false)
+	jobDb.SetRunningAggregateEnabled(true)
 
-		updated := newAggregateTestJob(t, jobDb, "job", queue, true, []string{pool}, 3)
-		txn = jobDb.WriteTxn()
-		require.NoError(t, txn.Upsert([]*Job{updated}))
-		txn.Commit()
-		assert.Empty(t, observedAggregate(jobDb.aggregate))
+	job := newAggregateTestJob(t, jobDb, "job", queue, true, []string{pool}, 1)
+	txn := jobDb.WriteTxn()
+	require.NoError(t, txn.Upsert([]*Job{job}))
+	txn.Commit()
+	assert.Empty(t, observedAggregate(jobDb.aggregate))
+	assert.Empty(t, jobDb.ReadTxn().GetQueueDemand(pool, queue))
 
-		txn = jobDb.WriteTxn()
-		require.NoError(t, txn.BatchDelete([]string{"job"}))
-		txn.Commit()
-		assert.Empty(t, observedAggregate(jobDb.aggregate))
-	})
+	updated := newAggregateTestJob(t, jobDb, "job", queue, true, []string{pool}, 3)
+	txn = jobDb.WriteTxn()
+	require.NoError(t, txn.Upsert([]*Job{updated}))
+	txn.Commit()
+	assert.Empty(t, observedAggregate(jobDb.aggregate))
+
+	txn = jobDb.WriteTxn()
+	require.NoError(t, txn.BatchDelete([]string{"job"}))
+	txn.Commit()
+	assert.Empty(t, observedAggregate(jobDb.aggregate))
 }
 
 // TestJobAggregate_ClonePreservesGates proves the per-type gates survive cloning.
