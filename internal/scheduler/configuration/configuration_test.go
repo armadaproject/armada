@@ -39,6 +39,54 @@ func TestGetProtectedFractionOfFairShare(t *testing.T) {
 	assert.Equal(t, 0.1, sc.GetProtectedFractionOfFairShare("missing-pool"))
 }
 
+func TestHierarchicalQueuesDecoding(t *testing.T) {
+	const yamlConfig = `
+pools:
+  - name: flat-pool
+  - name: hierarchical-pool
+    experimentalHierarchicalQueues:
+      enabled: true
+      defaultGroup: Other
+      hierarchy:
+        shares: {Other: 0.4, Parent: 0.6}
+        Other: {}
+        Parent:
+          shares: {Child: 0.75}
+          queues: [Queue-A, queue-b]
+          Child:
+            shares: {Queue-C: 0.2}
+            queues: [Queue-C, queue-d]
+  - name: disabled-pool
+    experimentalHierarchicalQueues: {enabled: false}
+`
+	v := viper.NewWithOptions(viper.KeyDelimiter("::"))
+	v.SetConfigType("yaml")
+	require.NoError(t, v.ReadConfig(bytes.NewBufferString(yamlConfig)))
+	c := createValidMinimalConfig()
+	sc := &c.Scheduling
+	require.NoError(t, v.UnmarshalExact(sc, commonconfig.CustomHooks...))
+	_, err := c.Mutate()
+	require.NoError(t, err)
+	require.NoError(t, c.Validate())
+
+	require.Len(t, sc.Pools, 3)
+	assert.Nil(t, sc.Pools[0].ExperimentalHierarchicalQueues)
+	policy := sc.Pools[1].ExperimentalHierarchicalQueues
+	require.NotNil(t, policy)
+	assert.True(t, policy.Enabled)
+	assert.Equal(t, "other", policy.DefaultGroup)
+	assert.Equal(t, map[string]float64{"other": 0.4, "parent": 0.6}, policy.Hierarchy.Shares)
+	require.Contains(t, policy.Hierarchy.Groups, "other")
+	parent := policy.Hierarchy.Groups["parent"]
+	assert.Equal(t, []string{"queue-a", "queue-b"}, parent.Queues)
+	assert.Equal(t, map[string]float64{"child": 0.75}, parent.Shares)
+	assert.Equal(t, QueueHierarchyGroup{
+		Shares: map[string]float64{"queue-c": 0.2},
+		Queues: []string{"queue-c", "queue-d"},
+	}, parent.Groups["child"])
+	assert.Equal(t, &HierarchicalQueuesConfig{Enabled: false}, sc.Pools[2].ExperimentalHierarchicalQueues)
+}
+
 func TestGetPreemptCrossPoolJobsFirst(t *testing.T) {
 	sc := SchedulingConfig{
 		Pools: []PoolConfig{

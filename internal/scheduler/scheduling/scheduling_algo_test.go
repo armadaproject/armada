@@ -78,7 +78,7 @@ func TestConstructSchedulingContext_SetsFairsharePreemptionLimiter(t *testing.T)
 				clock:                   clock.NewFakeClock(testfixtures.BaseTime),
 			}
 
-			sctx, err := l.constructSchedulingContext("pool", totalResources, nil, nil, nil, nil, map[string]*api.Queue{})
+			sctx, err := l.constructSchedulingContext(config.Pools[0], totalResources, nil, nil, nil, nil, map[string]*api.Queue{})
 			require.NoError(t, err)
 
 			if !tc.expectLimiter {
@@ -225,6 +225,16 @@ func TestSchedule_PoolFailureIsolation(t *testing.T) {
 			enableReconciler:                        true,
 			expectedSuccessfulPools:                 []string{"pool2"},
 			expectedUnsuccessfulPools:               []string{"pool1"},
+			expectedReconcileFailedJobsByPool:       map[string]int{"pool1": 1},
+			expectFailedReconcileJobsMarkedAsFailed: true,
+		},
+		"reconciliation result preserved when pool scheduling completes": {
+			pools: []poolSchedulingInfo{
+				{name: "pool1", runningJobFailingReconciliation: true},
+				{name: "pool2"},
+			},
+			enableReconciler:                        true,
+			expectedSuccessfulPools:                 []string{"pool1", "pool2"},
 			expectedReconcileFailedJobsByPool:       map[string]int{"pool1": 1},
 			expectFailedReconcileJobsMarkedAsFailed: true,
 		},
