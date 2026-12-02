@@ -194,6 +194,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Sample root disk through integration and post-job steps
+        uses: ./.github/actions/sample-root-disk
+
       # Some ubuntu-22.04 runners only have ~17GB free on the root disk, which is
       # less than this job's ~19.5GB peak usage. Remove unused preinstalled
       # toolchains to make room.

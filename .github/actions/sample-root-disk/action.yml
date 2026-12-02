@@ -1,0 +1,6 @@
+name: Sample integration runner disk
+description: Record available root space through integration and post-job cleanup
+runs:
+  using: node24
+  main: start.cjs
+  post: report.cjs
