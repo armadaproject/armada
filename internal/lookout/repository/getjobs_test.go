@@ -178,7 +178,7 @@ func TestGetJobsIncludesPreemptUser(t *testing.T) {
 			Build().
 			Job()
 
-		_, err := repo.db.Exec(armadacontext.TODO(), "UPDATE job SET preempt_user = $1 WHERE job_id = $2", preemptUser, jobId)
+		_, err := repo.db.(*pgxpool.Pool).Exec(armadacontext.TODO(), "UPDATE job SET preempt_user = $1 WHERE job_id = $2", preemptUser, jobId)
 		require.NoError(t, err)
 
 		result, err := repo.GetJobs(
@@ -302,7 +302,7 @@ func TestGetJobsPodNameOfRunFromBeforeLookoutStoredPodNames(t *testing.T) {
 					Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{JobId: jobId}).
 					Lease(runId, cluster, node, pool, baseTime)).
 					Build()
-				_, err := repo.db.Exec(armadacontext.TODO(), "UPDATE job_run SET pod_name = NULL")
+				_, err := repo.db.(*pgxpool.Pool).Exec(armadacontext.TODO(), "UPDATE job_run SET pod_name = NULL")
 				require.NoError(t, err)
 
 				result, err := repo.GetJobs(armadacontext.TODO(), []*model.Filter{}, false, &model.Order{}, 0, 1)
