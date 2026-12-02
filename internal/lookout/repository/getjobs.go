@@ -147,6 +147,13 @@ func (r *SqlGetJobsRepository) getJobs(ctx *armadacontext.Context, filters []*mo
 		}
 		jobs = append(jobs, job)
 	}
+	// A query can fail while its rows are read, not when it is made: a value that its column cannot hold, a query
+	// that is stopped for taking too long, or a connection that is lost. Without this such a query ends in no rows, or
+	// in fewer than there are, which cannot be told from a query that found them.
+	if err := rows.Err(); err != nil {
+		logQueryError(user, query, "GetJobs", time.Since(queryStart), err)
+		return nil, err
+	}
 	return &GetJobsResult{Jobs: jobs}, nil
 }
 
