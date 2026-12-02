@@ -1992,6 +1992,7 @@ func SwaggerJsonTemplate() string {
 		"      }\n" +
 		"    },\n" +
 		"    \"apiJobRunState\": {\n" +
+		"      \"description\": \" - RUN_STATE_TERMINATED: The rest are states that Lookout records for a run, and that a run could not be told from UNKNOWN by.\",\n" +
 		"      \"type\": \"string\",\n" +
 		"      \"default\": \"RUN_STATE_UNKNOWN\",\n" +
 		"      \"enum\": [\n" +
@@ -2004,7 +2005,10 @@ func SwaggerJsonTemplate() string {
 		"        \"RUN_STATE_PREEMPTED\",\n" +
 		"        \"RUN_STATE_CANCELLED\",\n" +
 		"        \"RUN_STATE_LEASE_EXPIRED\",\n" +
-		"        \"RUNS_STATE_LEASE_RETURNED\"\n" +
+		"        \"RUNS_STATE_LEASE_RETURNED\",\n" +
+		"        \"RUN_STATE_TERMINATED\",\n" +
+		"        \"RUN_STATE_UNABLE_TO_SCHEDULE\",\n" +
+		"        \"RUN_STATE_MAX_RUNS_EXCEEDED\"\n" +
 		"      ]\n" +
 		"    },\n" +
 		"    \"apiJobRunSummary\": {\n" +
