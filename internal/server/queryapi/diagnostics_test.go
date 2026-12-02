@@ -14,6 +14,7 @@ import (
 	"github.com/armadaproject/armada/internal/common/compress"
 	dbcommon "github.com/armadaproject/armada/internal/common/database"
 	"github.com/armadaproject/armada/internal/common/database/lookout"
+	protoutil "github.com/armadaproject/armada/internal/common/proto"
 	"github.com/armadaproject/armada/internal/server/queryapi/database"
 	"github.com/armadaproject/armada/pkg/api"
 )
@@ -178,5 +179,25 @@ func TestGetJobDetails_DoesNotLookForARejectionReasonOfAJobThatWasNotRejected(t 
 
 		require.NoError(t, err)
 		assert.Empty(t, resp.JobDetails["queued"].RejectionReason)
+	})
+}
+
+// A job that has no job spec stored, such as one whose spec was never kept, is still a job that can be had, without the
+// spec. Asking for the specs of several jobs does not fail for the one that has none.
+func TestGetJobDetails_AJobWithNoJobSpecIsReturnedWithoutIt(t *testing.T) {
+	compressor, err := compress.NewZlibCompressor(0)
+	require.NoError(t, err)
+	spec := &api.Job{Id: "has-spec", JobSetId: "set-1", Queue: "q1"}
+	withSpec := newJob("has-spec", lookout.JobQueuedOrdinal, "")
+	withSpec.JobSpec = protoutil.MustMarshallAndCompress(spec, compressor)
+	withoutSpec := newJob("no-spec", lookout.JobRejectedOrdinal, "") // JobSpec is empty
+
+	withDiagnostics(t, []database.Job{withSpec, withoutSpec}, nil, nil, func(ctx *armadacontext.Context, q *QueryApi) {
+		resp, err := q.GetJobDetails(ctx, &api.JobDetailsRequest{JobIds: []string{"has-spec", "no-spec"}, ExpandJobSpec: true})
+
+		require.NoError(t, err)
+		assert.Equal(t, "set-1", resp.JobDetails["has-spec"].JobSpec.JobSetId)
+		require.Contains(t, resp.JobDetails, "no-spec")
+		assert.Nil(t, resp.JobDetails["no-spec"].JobSpec)
 	})
 }
