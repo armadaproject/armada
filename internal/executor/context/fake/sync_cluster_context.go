@@ -79,6 +79,17 @@ func (c *SyncFakeClusterContext) GetNode(nodeName string) (*v1.Node, error) {
 	return node.DeepCopy(), nil
 }
 
+func (c *SyncFakeClusterContext) GetPod(namespace string, name string) (*v1.Pod, error) {
+	c.rwLock.RLock()
+	defer c.rwLock.RUnlock()
+	for _, p := range c.Pods {
+		if p.Namespace == namespace && p.Name == name {
+			return p.DeepCopy(), nil
+		}
+	}
+	return nil, k8s_errors.NewNotFound(schema.GroupResource{Resource: "pods"}, name)
+}
+
 func (c *SyncFakeClusterContext) GetPodEvents(pod *v1.Pod) ([]*v1.Event, error) {
 	if c.GetPodEventsErr != nil {
 		return nil, c.GetPodEventsErr

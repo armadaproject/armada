@@ -8,6 +8,7 @@ import (
 	"time"
 
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/utils/clock"
 
@@ -76,6 +77,32 @@ type runIssue struct {
 type IssueHandler interface {
 	HasIssue(runId string) bool
 	DetectAndRegisterIssuesForFailedPod(pod *v1.Pod) (bool, error)
+	BeginFailedPodReport(pod *v1.Pod) FailedPodReportAction
+	EndFailedPodReport(pod *v1.Pod, sent bool)
+}
+
+// FailedPodReportAction tells an observation of a failed pod what it must do about the pod's failure.
+type FailedPodReportAction int
+
+const (
+	// An issue or another observation handles the failure, or the pod is gone or already marked as
+	// reported. The observation must do nothing.
+	FailedPodReportHandledElsewhere FailedPodReportAction = iota
+	// The observation handles the failure: it detects issues for the pod and, if there are none,
+	// reports the failure itself. It must then call EndFailedPodReport.
+	FailedPodReportOwned
+	// The failure has been reported, but the pod might not be marked as reported. The observation
+	// must only mark it.
+	FailedPodReportSent
+)
+
+// failedPodReport records that an observation of a failed pod handles the failure, or has reported it.
+type failedPodReport struct {
+	podUID types.UID
+	// An observation is detecting issues for the pod, or reporting its failure.
+	inProgress bool
+	// The failure has been reported. Kept until the pod is deleted.
+	sent bool
 }
 
 type PodIssueHandler struct {
@@ -92,7 +119,9 @@ type PodIssueHandler struct {
 
 	// JobRunId -> PodIssue
 	knownPodIssues map[string]*runIssue
-	podIssueMutex  sync.Mutex
+	// JobRunId -> the job state reporter's handling of the run's failed pod. Guarded by podIssueMutex.
+	failedPodReports map[string]*failedPodReport
+	podIssueMutex    sync.Mutex
 	// Run ids a terminated-run debug event has already been reported for. The event is diagnostic,
 	// so losing this across an executor restart is acceptable.
 	reportedTerminationDebugRunIds map[string]struct{}
@@ -125,6 +154,7 @@ func NewPodIssuerHandler(
 		stuckTerminatingPodExpiry: stuckTerminatingPodExpiry,
 		podKillTimeout:            podKillTimeout,
 		knownPodIssues:            map[string]*runIssue{},
+		failedPodReports:          map[string]*failedPodReport{},
 		podIssueMutex:             sync.Mutex{},
 		clock:                     clock.RealClock{},
 
@@ -140,6 +170,7 @@ func NewPodIssuerHandler(
 			if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
 				if pod, ok := tombstone.Obj.(*v1.Pod); ok {
 					issueHandler.recordTerminationOverdue(pod)
+					issueHandler.forgetFailedPodReport(pod)
 				}
 				return
 			}
@@ -201,6 +232,75 @@ func (p *PodIssueHandler) DetectAndRegisterFailedPodIssue(pod *v1.Pod) (bool, er
 		PodIssue: issue,
 		Reported: false,
 	})
+}
+
+// BeginFailedPodReport decides which observation of a failed pod handles its failure. The job state
+// reporter can observe the same pod more than once at a time: informer callbacks each run in their own
+// goroutine, and the missing event reconciliation also reports pods. The first observation to begin
+// owns the failure until it ends. Later observations do nothing, unless the failure was reported but
+// the pod not marked as reported.
+//
+// An observation can hold an old copy of the pod. So the pod must still be in the informer cache,
+// failed and not marked as reported. Otherwise, for example, the pod's issue might have been handled
+// and the pod deleted after the observation started.
+func (p *PodIssueHandler) BeginFailedPodReport(pod *v1.Pod) FailedPodReportAction {
+	runId := util.ExtractJobRunId(pod)
+	if runId == "" {
+		// Not a pod Armada can register an issue for, so nothing to coordinate with.
+		return FailedPodReportOwned
+	}
+	p.podIssueMutex.Lock()
+	defer p.podIssueMutex.Unlock()
+
+	if _, exists := p.knownPodIssues[runId]; exists {
+		return FailedPodReportHandledElsewhere
+	}
+	if report, exists := p.failedPodReports[runId]; exists {
+		if report.podUID == pod.UID && report.sent && !report.inProgress {
+			return FailedPodReportSent
+		}
+		return FailedPodReportHandledElsewhere
+	}
+	// Read under the lock, so that if the pod is still in the cache, its deletion is handled after
+	// this report is recorded, and forgets it.
+	current, err := p.clusterContext.GetPod(pod.Namespace, pod.Name)
+	if err != nil || current.UID != pod.UID || current.Status.Phase != v1.PodFailed || util.HasCurrentStateBeenReported(current) {
+		return FailedPodReportHandledElsewhere
+	}
+	p.failedPodReports[runId] = &failedPodReport{podUID: pod.UID, inProgress: true}
+	return FailedPodReportOwned
+}
+
+// EndFailedPodReport ends the handling begun by BeginFailedPodReport. sent says whether the failure
+// was reported. If it was not, because an issue now handles it or the report failed, a later
+// observation decides again.
+func (p *PodIssueHandler) EndFailedPodReport(pod *v1.Pod, sent bool) {
+	runId := util.ExtractJobRunId(pod)
+	p.podIssueMutex.Lock()
+	defer p.podIssueMutex.Unlock()
+	report, exists := p.failedPodReports[runId]
+	if !exists || report.podUID != pod.UID {
+		return
+	}
+	report.inProgress = false
+	report.sent = report.sent || sent
+	if !report.sent {
+		delete(p.failedPodReports, runId)
+	}
+}
+
+// forgetFailedPodReport forgets the handling of a deleted pod's failure, and returns whether an
+// observation handles it or has reported it.
+func (p *PodIssueHandler) forgetFailedPodReport(pod *v1.Pod) bool {
+	runId := util.ExtractJobRunId(pod)
+	p.podIssueMutex.Lock()
+	defer p.podIssueMutex.Unlock()
+	report, exists := p.failedPodReports[runId]
+	if !exists || report.podUID != pod.UID {
+		return false
+	}
+	delete(p.failedPodReports, runId)
+	return true
 }
 
 // DetectAndRegisterIssuesForFailedPod runs the failed pod detections in
@@ -819,11 +919,16 @@ func (p *PodIssueHandler) recordTerminationOverdue(pod *v1.Pod) {
 
 func (p *PodIssueHandler) handleDeletedPod(pod *v1.Pod) {
 	p.forgetTerminationDebug(util.ExtractJobRunId(pod))
+	// The pod can be deleted after the job state reporter reported its failure, but before the pod
+	// was marked as reported. The deletion then only looks unexpected.
+	failureHandledByReporter := p.forgetFailedPodReport(pod)
 
 	jobId := util.ExtractJobId(pod)
 	if jobId != "" {
 		isUnexpectedDeletion := !util.IsMarkedForDeletion(pod) && !util.IsPodFinishedAndReported(pod)
-		if isUnexpectedDeletion {
+		if isUnexpectedDeletion && failureHandledByReporter {
+			log.Infof("Pod of job %s run %s was deleted after its failure was reported, so it was not deleted unexpectedly", jobId, util.ExtractJobRunId(pod))
+		} else if isUnexpectedDeletion {
 			issue := p.newPodIssue(podIssue{
 				OriginalPodState: pod.DeepCopy(),
 				Message:          "Pod was unexpectedly deleted",

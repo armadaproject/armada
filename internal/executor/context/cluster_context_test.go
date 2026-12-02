@@ -366,6 +366,18 @@ func TestKubernetesClusterContext_GetIngresses_NonExistent(t *testing.T) {
 	assert.Equal(t, len(result), 0)
 }
 
+func TestKubernetesClusterContext_GetPod(t *testing.T) {
+	clusterContext, _ := setupTest()
+	pod := createSubmittedBatchPod(t, clusterContext)
+
+	result, err := clusterContext.GetPod(pod.Namespace, pod.Name)
+	require.NoError(t, err)
+	assert.Equal(t, pod.UID, result.UID)
+
+	_, err = clusterContext.GetPod(pod.Namespace, "missing")
+	assert.True(t, errors2.IsNotFound(err))
+}
+
 func TestKubernetesClusterContext_DeletePodWithCondition(t *testing.T) {
 	clusterContext, client := setupTest()
 	pod := createSubmittedBatchPod(t, clusterContext)

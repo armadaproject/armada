@@ -548,6 +548,15 @@ func (s *stubIssueHandler) DetectAndRegisterIssuesForFailedPod(pod *v1.Pod) (boo
 	return s.detectResult, s.detectError
 }
 
+func (s *stubIssueHandler) BeginFailedPodReport(pod *v1.Pod) FailedPodReportAction {
+	if s.HasIssue(util.ExtractJobRunId(pod)) {
+		return FailedPodReportHandledElsewhere
+	}
+	return FailedPodReportOwned
+}
+
+func (s *stubIssueHandler) EndFailedPodReport(pod *v1.Pod, sent bool) {}
+
 func copyWithUpdatedPhase(pod *v1.Pod, newPhase v1.PodPhase) *v1.Pod {
 	result := pod.DeepCopy()
 	result.Status.Phase = newPhase

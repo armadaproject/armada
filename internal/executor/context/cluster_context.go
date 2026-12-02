@@ -54,6 +54,8 @@ type ClusterContext interface {
 	GetNodes() ([]*v1.Node, error)
 	GetNode(nodeName string) (*v1.Node, error)
 	GetNodeStatsSummary(*armadacontext.Context, *v1.Node) (*v1alpha1.Summary, error)
+	// GetPod returns the informer's current copy of the pod, which callers must not modify.
+	GetPod(namespace string, name string) (*v1.Pod, error)
 	GetPodEvents(pod *v1.Pod) ([]*v1.Event, error)
 	GetNodeEvents(nodeName string) ([]*v1.Event, error)
 	GetServices(pod *v1.Pod) ([]*v1.Service, error)
@@ -307,6 +309,10 @@ func (c *KubernetesClusterContext) AddAnnotation(pod *v1.Pod, annotations map[st
 		return err
 	}
 	return nil
+}
+
+func (c *KubernetesClusterContext) GetPod(namespace string, name string) (*v1.Pod, error) {
+	return c.podInformer.Lister().Pods(namespace).Get(name)
 }
 
 func (c *KubernetesClusterContext) DeletePodWithCondition(pod *v1.Pod, condition func(pod *v1.Pod) bool, pessimistic bool) error {
