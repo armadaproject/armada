@@ -50,7 +50,6 @@ func mageCheck() error {
 // BootstrapTools installs all tools needed tobuild and release Armada.
 // For the list of tools this will install, see tools.yaml in the root directory
 func BootstrapTools() error {
-	mg.Deps(goCheck)
 	requiredTools := &ToolsList{}
 	if err := readYaml("tools.yaml", requiredTools); err != nil {
 		return err
@@ -72,19 +71,23 @@ func BootstrapTools() error {
 	}
 
 	if len(requiredTools.Tools) > 0 {
-		var envPaths map[string]string
+		// Resolve Go before replacing GOMODCACHE so cleanup leaves the selected toolchain intact.
+		goTool, installEnv, err := armadaGoToolchain()
+		if err != nil {
+			return err
+		}
+
 		if isGitHubActions() {
-			envPaths = make(map[string]string)
 			for _, cache := range []string{"GOMODCACHE", "GOCACHE"} {
 				path, err := os.MkdirTemp("", cache)
 				if err != nil {
 					return fmt.Errorf("error creating temporary %s directory: %w", cache, err)
 				}
-				envPaths[cache] = path
+				installEnv[cache] = path
 			}
 
 			defer func() {
-				if err := goRunWith(envPaths, "clean", "-cache", "-modcache"); err != nil {
+				if err := sh.RunWith(installEnv, goTool, "clean", "-cache", "-modcache"); err != nil {
 					fmt.Printf("Error occurred while running 'go clean': %v\n", err)
 				}
 			}()
@@ -92,7 +95,7 @@ func BootstrapTools() error {
 
 		for _, requiredTool := range requiredTools.Tools {
 			if !installedToolsMap[requiredTool] {
-				if err := goRunWith(envPaths, "install", requiredTool); err != nil {
+				if err := sh.RunWith(installEnv, goTool, "install", requiredTool); err != nil {
 					return err
 				}
 				installedTools.Tools = append(installedTools.Tools, requiredTool)
@@ -120,7 +123,12 @@ func getArmadaToolsFilePath() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		goBinDir = filepath.Join(goPathDir, "bin")
+		// go install writes to the first GOPATH entry's bin folder.
+		goPaths := filepath.SplitList(goPathDir)
+		if len(goPaths) == 0 {
+			return "", errors.New("GOPATH is not set")
+		}
+		goBinDir = filepath.Join(goPaths[0], "bin")
 	}
 	return filepath.Join(goBinDir, ".armada-tools.yaml"), nil
 }
