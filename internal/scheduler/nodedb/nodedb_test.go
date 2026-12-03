@@ -23,6 +23,7 @@ import (
 	"github.com/armadaproject/armada/internal/scheduler/schedulerobjects"
 	"github.com/armadaproject/armada/internal/scheduler/scheduling/context"
 	"github.com/armadaproject/armada/internal/scheduler/testfixtures"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
 func TestNodeDbSchema(t *testing.T) {
@@ -2231,7 +2232,11 @@ func TestPriorityCutoffFor(t *testing.T) {
 	}{
 		{name: "a preemptible job holds its resources up to its priority", job: preemptible, expected: 5},
 		{name: "a non-preemptible job holds its resources at every priority", job: testfixtures.Test1Cpu4GiJob("A", testfixtures.PriorityClass2NonPreemptible), expected: nonPreemptibleCutoff},
-		{name: "a preemptible job that waits for its pod to stop holds its resources at every priority", job: preemptible.WithUpdatedRun(preemptible.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: jobdb.StopCauseCancellation})), expected: nonPreemptibleCutoff},
+		{
+			name:     "a preemptible job that waits for its pod to stop holds its resources at every priority",
+			job:      preemptible.WithUpdatedRun(preemptible.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION})),
+			expected: nonPreemptibleCutoff,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

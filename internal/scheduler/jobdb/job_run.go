@@ -79,18 +79,10 @@ type JobRun struct {
 	stopRequest *StopRequest
 }
 
-// StopCause is the cause of a stop request.
-type StopCause string
-
-const (
-	StopCausePreemption   StopCause = "preemption"
-	StopCauseCancellation StopCause = "cancellation"
-)
-
 // StopRequest is the request of the scheduler to stop a run of a job that it preempts or cancels.
 // It holds all the data that ends the job after the pod of the run stops.
 type StopRequest struct {
-	Cause           StopCause
+	Cause           armadaevents.StopCause
 	Reason          string
 	Requestor       string
 	PreemptionType  string
@@ -99,20 +91,8 @@ type StopRequest struct {
 
 // stopRequestFromProto converts a stored stop request.
 func stopRequestFromProto(stopRequest *armadaevents.JobRunStopRequested) *StopRequest {
-	var cause StopCause
-	switch stopRequest.Cause {
-	case armadaevents.StopCause_STOP_CAUSE_PREEMPTION:
-		cause = StopCausePreemption
-	case armadaevents.StopCause_STOP_CAUSE_CANCELLATION:
-		cause = StopCauseCancellation
-	default:
-		// The sync runs in every cycle, so an error here would stop all scheduling. A cause that this
-		// scheduler does not know keeps the job stopping, not for a preemption, so the job keeps its
-		// resources and no decision changes it.
-		cause = StopCause(stopRequest.Cause.String())
-	}
 	return &StopRequest{
-		Cause:           cause,
+		Cause:           stopRequest.Cause,
 		Reason:          stopRequest.Reason,
 		Requestor:       stopRequest.Requestor,
 		PreemptionType:  stopRequest.PreemptionType,

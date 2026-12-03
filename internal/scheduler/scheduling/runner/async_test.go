@@ -17,6 +17,7 @@ import (
 	schedulercontext "github.com/armadaproject/armada/internal/scheduler/scheduling/context"
 	"github.com/armadaproject/armada/internal/scheduler/scheduling/fairness"
 	"github.com/armadaproject/armada/internal/scheduler/testfixtures"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
 const reconcileTestPool = "testPool"
@@ -622,7 +623,7 @@ func inState(job *jobdb.Job, state jobState) *jobdb.Job {
 		return job.WithQueued(false).WithSucceeded(true)
 	case jobStateStopping:
 		leased := job.WithQueued(false).WithNewRun("executor", "node", "node", reconcileTestPool, 0)
-		return leased.WithUpdatedRun(leased.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: jobdb.StopCauseCancellation}))
+		return leased.WithUpdatedRun(leased.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION}))
 	default:
 		panic("unknown job state")
 	}

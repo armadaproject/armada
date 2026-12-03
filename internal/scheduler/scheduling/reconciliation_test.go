@@ -14,6 +14,7 @@ import (
 	"github.com/armadaproject/armada/internal/scheduler/jobdb"
 	"github.com/armadaproject/armada/internal/scheduler/schedulerobjects"
 	"github.com/armadaproject/armada/internal/scheduler/testfixtures"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
 var (
@@ -173,7 +174,7 @@ func createLeasedGangJob(nodeId string, pool string) *jobdb.Job {
 }
 
 func withStopRequest(job *jobdb.Job) *jobdb.Job {
-	return job.WithUpdatedRun(job.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: jobdb.StopCauseCancellation}))
+	return job.WithUpdatedRun(job.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION}))
 }
 
 func withReservations(job *jobdb.Job, reservations []string) *jobdb.Job {

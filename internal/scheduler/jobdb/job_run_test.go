@@ -185,41 +185,26 @@ func TestDeepCopy(t *testing.T) {
 }
 
 func TestStopRequestFromProto(t *testing.T) {
-	stopRequest := func(cause armadaevents.StopCause) *armadaevents.JobRunStopRequested {
-		return &armadaevents.JobRunStopRequested{
-			JobId:           "job-1",
-			RunId:           "run-1",
-			Cause:           cause,
-			Reason:          "reason",
-			Requestor:       "requestor",
-			PreemptionType:  "fairshare",
-			PreemptingJobId: "preempting-job",
-		}
+	stopRequest := &armadaevents.JobRunStopRequested{
+		JobId:           "job-1",
+		RunId:           "run-1",
+		Cause:           armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+		Reason:          "reason",
+		Requestor:       "requestor",
+		PreemptionType:  "fairshare",
+		PreemptingJobId: "preempting-job",
 	}
-	tests := []struct {
-		name          string
-		proto         *armadaevents.JobRunStopRequested
-		expectedCause StopCause
-	}{
-		{name: "a preemption keeps its cause", proto: stopRequest(armadaevents.StopCause_STOP_CAUSE_PREEMPTION), expectedCause: StopCausePreemption},
-		{name: "a cancellation keeps its cause", proto: stopRequest(armadaevents.StopCause_STOP_CAUSE_CANCELLATION), expectedCause: StopCauseCancellation},
-		{name: "an unknown cause is kept by its name", proto: stopRequest(armadaevents.StopCause_STOP_CAUSE_UNSPECIFIED), expectedCause: StopCause("STOP_CAUSE_UNSPECIFIED")},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, &StopRequest{
-				Cause:           tc.expectedCause,
-				Reason:          "reason",
-				Requestor:       "requestor",
-				PreemptionType:  "fairshare",
-				PreemptingJobId: "preempting-job",
-			}, stopRequestFromProto(tc.proto))
-		})
-	}
+	assert.Equal(t, &StopRequest{
+		Cause:           armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+		Reason:          "reason",
+		Requestor:       "requestor",
+		PreemptionType:  "fairshare",
+		PreemptingJobId: "preempting-job",
+	}, stopRequestFromProto(stopRequest))
 }
 
 func TestJobRun_Equal_StopRequest(t *testing.T) {
-	preemption := &StopRequest{Cause: StopCausePreemption}
+	preemption := &StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION}
 	tests := []struct {
 		name     string
 		a, b     *StopRequest
@@ -227,8 +212,8 @@ func TestJobRun_Equal_StopRequest(t *testing.T) {
 	}{
 		{name: "two runs without a stop request are equal", expected: true},
 		{name: "a stop request makes a run different", a: preemption, expected: false},
-		{name: "equal stop requests are equal", a: preemption, b: &StopRequest{Cause: StopCausePreemption}, expected: true},
-		{name: "a different cause makes a run different", a: preemption, b: &StopRequest{Cause: StopCauseCancellation}, expected: false},
+		{name: "equal stop requests are equal", a: preemption, b: &StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION}, expected: true},
+		{name: "a different cause makes a run different", a: preemption, b: &StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION}, expected: false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

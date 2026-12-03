@@ -262,8 +262,8 @@ func (jobDb *JobDb) reconcileRunDifferences(jobRun *JobRun, jobRepoRun *database
 			}
 			jobRun = jobRun.WithStopRequest(stopRequest)
 		}
-		// The stop time of a run arrives before the run is terminal.
-		if jobRepoRun.TerminatedTimestamp != nil && jobRun.TerminatedTime() == nil {
+		// The stored end time is the first one, and the stop time arrives before the run is terminal.
+		if jobRepoRun.TerminatedTimestamp != nil {
 			jobRun = jobRun.WithTerminatedTime(jobRepoRun.TerminatedTimestamp)
 		}
 		if jobRepoRun.LeasedTimestamp != nil && !jobRun.Leased() {
@@ -287,15 +287,15 @@ func (jobDb *JobDb) reconcileRunDifferences(jobRun *JobRun, jobRepoRun *database
 			rst.Preempted = true
 		}
 		if jobRepoRun.Cancelled && !jobRun.Cancelled() {
-			jobRun = jobRun.WithCancelled(true).WithRunning(false).WithTerminatedTime(jobRepoRun.TerminatedTimestamp)
+			jobRun = jobRun.WithCancelled(true).WithRunning(false)
 			rst.Cancelled = true
 		}
 		if jobRepoRun.Failed && !jobRun.Failed() {
-			jobRun = jobRun.WithFailed(true).WithRunning(false).WithTerminatedTime(jobRepoRun.TerminatedTimestamp)
+			jobRun = jobRun.WithFailed(true).WithRunning(false)
 			rst.Failed = true
 		}
 		if jobRepoRun.Succeeded && !jobRun.Succeeded() {
-			jobRun = jobRun.WithSucceeded(true).WithRunning(false).WithTerminatedTime(jobRepoRun.TerminatedTimestamp)
+			jobRun = jobRun.WithSucceeded(true).WithRunning(false)
 			rst.Succeeded = true
 		}
 		if jobRepoRun.Returned && !jobRun.Returned() {

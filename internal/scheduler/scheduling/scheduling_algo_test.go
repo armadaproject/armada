@@ -38,6 +38,7 @@ import (
 	"github.com/armadaproject/armada/internal/scheduler/testfixtures"
 	"github.com/armadaproject/armada/pkg/api"
 	apischeduleobjects "github.com/armadaproject/armada/pkg/api/schedulerobjects"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
 func TestConstructSchedulingContext_SetsFairsharePreemptionLimiter(t *testing.T) {
@@ -1470,14 +1471,14 @@ func TestPopulateNodeDb(t *testing.T) {
 		"jobs that stop for a preemption release the node": {
 			Jobs:               testfixtures.N1Cpu4GiJobs("A", testfixtures.PriorityClass0, 33),
 			Node:               testfixtures.Test32CpuNode(testfixtures.TestPriorities),
-			StopRequest:        &jobdb.StopRequest{Cause: jobdb.StopCausePreemption},
+			StopRequest:        &jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION},
 			ExpectNodeAdded:    true,
 			ExpectNoJobsOnNode: true,
 		},
 		"jobs that stop for a cancellation keep the node": {
 			Jobs:                    testfixtures.N1Cpu4GiJobs("A", testfixtures.PriorityClass0, 33),
 			Node:                    testfixtures.Test32CpuNode(testfixtures.TestPriorities),
-			StopRequest:             &jobdb.StopRequest{Cause: jobdb.StopCauseCancellation},
+			StopRequest:             &jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION},
 			ExpectNodeAdded:         true,
 			ExpectNodeUnschedulable: true,
 			ExpectNodeOverAllocated: true,
@@ -1898,8 +1899,8 @@ func TestCalculateJobSchedulingInfo_JobsInStopping(t *testing.T) {
 		expectedCpuCount int64
 	}{
 		{name: "a running job holds its resources", expectedCpuCount: 1},
-		{name: "a job that stops for a preemption releases its resources", stopRequest: &jobdb.StopRequest{Cause: jobdb.StopCausePreemption}, expectedCpuCount: 0},
-		{name: "a job that stops for a cancellation holds its resources", stopRequest: &jobdb.StopRequest{Cause: jobdb.StopCauseCancellation}, expectedCpuCount: 1},
+		{name: "a job that stops for a preemption releases its resources", stopRequest: &jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION}, expectedCpuCount: 0},
+		{name: "a job that stops for a cancellation holds its resources", stopRequest: &jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION}, expectedCpuCount: 1},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1935,7 +1936,7 @@ func TestFilterLaggingExecutors_IgnoresRunsWithAStopRequest(t *testing.T) {
 		expectedActive []*schedulerobjects.Executor
 	}{
 		{name: "a leased run that the executor does not list makes the executor lag", job: job, expectedActive: []*schedulerobjects.Executor{}},
-		{name: "a run with a stop request does not make the executor lag", job: job.WithUpdatedRun(job.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: jobdb.StopCauseCancellation})), expectedActive: []*schedulerobjects.Executor{executor}},
+		{name: "a run with a stop request does not make the executor lag", job: job.WithUpdatedRun(job.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION})), expectedActive: []*schedulerobjects.Executor{executor}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
