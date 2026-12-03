@@ -752,6 +752,7 @@ func BenchmarkNodeTypeIterator(b *testing.B) {
 
 func labelsToNodeType(labels map[string]string) *internaltypes.NodeType {
 	nodeType := internaltypes.NewNodeType(
+		testfixtures.TestPool,
 		[]v1.Taint{},
 		labels,
 		util.StringListToSet(testfixtures.TestIndexedTaints),

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/go-playground/validator/v10"
+	v1 "k8s.io/api/core/v1"
 
 	"github.com/armadaproject/armada/internal/common/config"
 	log "github.com/armadaproject/armada/internal/common/logging"
@@ -39,6 +40,13 @@ func (c *Configuration) Mutate() (config.Config, error) {
 	}
 
 	for _, pool := range c.Scheduling.Pools {
+		if len(pool.AwayPools) > 0 {
+			log.Warnf(
+				"pool %s uses deprecated awayPools %v - please replace it with crossPoolScheduling: {pools: %v, eligibility: [{priorityClass: <name>}, ...]}, "+
+					"listing a rule for each priority class whose jobs may use these pools' nodes (awayPools allows every job), "+
+					"and listing these pools before %s in scheduling.pools",
+				pool.Name, pool.GetCrossPoolSchedulingPools(), pool.GetCrossPoolSchedulingPools(), pool.Name)
+		}
 		if hierarchy := pool.ExperimentalHierarchicalQueues; hierarchy != nil {
 			hierarchy.DefaultGroup = strings.ToLower(hierarchy.DefaultGroup)
 			hierarchy.Hierarchy = lowercaseHierarchyNames(hierarchy.Hierarchy)
@@ -70,6 +78,9 @@ func SchedulingConfigValidation(sl validator.StructLevel) {
 	c := sl.Current().Interface().(SchedulingConfig)
 
 	for i, pool := range c.Pools {
+		if pool.CrossPoolScheduling != nil {
+			validateCrossPoolScheduling(sl, c, i)
+		}
 		if hierarchy := pool.ExperimentalHierarchicalQueues; hierarchy != nil {
 			validateQueueHierarchy(sl, hierarchy, fmt.Sprintf("Pools[%d].ExperimentalHierarchicalQueues", i))
 		}
@@ -116,6 +127,47 @@ func SchedulingConfigValidation(sl validator.StructLevel) {
 					}
 				}
 			}
+		}
+	}
+}
+
+func validateCrossPoolScheduling(sl validator.StructLevel, c SchedulingConfig, poolIndex int) {
+	pool := c.Pools[poolIndex]
+	crossPool := pool.CrossPoolScheduling
+	path := fmt.Sprintf("Pools[%d].CrossPoolScheduling", poolIndex)
+
+	if len(pool.AwayPools) > 0 {
+		sl.ReportError(pool.AwayPools, fmt.Sprintf("Pools[%d].AwayPools", poolIndex), "", AwayPoolsWithCrossPoolSchedulingErrorMessage, "")
+	}
+
+	if len(crossPool.Pools) == 0 {
+		sl.ReportError(crossPool.Pools, path+".Pools", "", CrossPoolSchedulingWithoutPoolsErrorMessage, "")
+	}
+	poolsScheduledEarlier := make(map[string]bool, poolIndex)
+	for _, earlierPool := range c.Pools[:poolIndex] {
+		poolsScheduledEarlier[earlierPool.Name] = true
+	}
+	listedPools := make(map[string]bool, len(crossPool.Pools))
+	for i, name := range crossPool.Pools {
+		if !poolsScheduledEarlier[name] || listedPools[name] {
+			sl.ReportError(name, fmt.Sprintf("%s.Pools[%d]", path, i), "", CrossPoolSchedulingInvalidPoolErrorMessage, "")
+		}
+		listedPools[name] = true
+	}
+
+	for i, toleration := range crossPool.Tolerations {
+		validOperator := toleration.Operator == v1.TolerationOpEqual || (toleration.Operator == v1.TolerationOpExists && toleration.Value == "")
+		if toleration.Key == "" || !validOperator || toleration.Effect != v1.TaintEffectNoSchedule || toleration.TolerationSeconds != nil {
+			sl.ReportError(toleration, fmt.Sprintf("%s.Tolerations[%d]", path, i), "", CrossPoolSchedulingInvalidTolerationErrorMessage, "")
+		}
+	}
+
+	if len(crossPool.Eligibility) == 0 {
+		sl.ReportError(crossPool.Eligibility, path+".Eligibility", "", CrossPoolSchedulingWithoutEligibilityErrorMessage, "")
+	}
+	for i, rule := range crossPool.Eligibility {
+		if _, ok := c.PriorityClasses[rule.PriorityClass]; !ok {
+			sl.ReportError(rule.PriorityClass, fmt.Sprintf("%s.Eligibility[%d].PriorityClass", path, i), "", CrossPoolSchedulingUnknownPriorityClassErrorMessage, "")
 		}
 	}
 }

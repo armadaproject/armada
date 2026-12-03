@@ -384,10 +384,10 @@ func (c *MetricsCollector) updateClusterMetrics(ctx *armadacontext.Context) ([]p
 	totalNodeCountByCluster := map[clusterMetricKey]int{}
 	nodeJobsMetricCounts := map[nodeJobPhaseMetricKey]int{}
 
-	poolToAwayPools := map[string][]string{}
+	poolsSchedulingOntoNodePool := map[string][]string{}
 	for _, poolConfig := range c.pools {
-		for _, ap := range poolConfig.AwayPools {
-			poolToAwayPools[ap.Name] = append(poolToAwayPools[ap.Name], poolConfig.Name)
+		for _, nodePool := range poolConfig.GetCrossPoolSchedulingPools() {
+			poolsSchedulingOntoNodePool[nodePool] = append(poolsSchedulingOntoNodePool[nodePool], poolConfig.Name)
 		}
 	}
 
@@ -422,7 +422,7 @@ func (c *MetricsCollector) updateClusterMetrics(ctx *armadacontext.Context) ([]p
 		for _, node := range executor.Nodes {
 			nodePool := node.GetPool()
 			reservation := node.GetReservation()
-			awayPools := poolToAwayPools[nodePool]
+			awayPools := poolsSchedulingOntoNodePool[nodePool]
 			scalableUnit := ""
 			if c.scalableUnitLabel != "" {
 				scalableUnit = node.GetLabels()[c.scalableUnitLabel]

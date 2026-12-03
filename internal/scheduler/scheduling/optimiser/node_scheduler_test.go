@@ -80,7 +80,9 @@ func TestSchedule_NodeChecks(t *testing.T) {
 				require.True(t, sctx.FairsharePreemptionLimiter.AllowN(sctx.Started, 1))
 			}
 			schedContext := &SchedulingContext{Sctx: sctx, Queues: map[string]*QueueContext{}}
-			nodeScheduler := NewPreemptingNodeScheduler(jobDb.ReadTxn(), nil, nil, false)
+			nodeDb, err := NewNodeDb(testfixtures.TestSchedulingConfig())
+			require.NoError(t, err)
+			nodeScheduler := NewPreemptingNodeScheduler(jobDb.ReadTxn(), nodeDb, nil, false)
 
 			result, err := nodeScheduler.Schedule(schedContext, jctx, tc.node)
 			assert.NoError(t, err)
@@ -174,7 +176,7 @@ func TestSchedule_JobChecks(t *testing.T) {
 			jctx := context.JobSchedulingContextFromJob(jobToSchedule)
 			nodeDb, err := NewNodeDb(testfixtures.TestSchedulingConfig())
 			require.NoError(t, err)
-			nodeDb.SetPool(testfixtures.TestPool)
+			nodeDb.ConfigureScheduling(nodedb.SchedulingOptions{CrossPoolScheduling: nodedb.CrossPoolScheduling{Pool: testfixtures.TestPool, PreemptCrossPoolJobsFirst: true}})
 			nodeDbTxn := nodeDb.Txn(true)
 			err = nodeDb.CreateAndInsertWithJobDbJobsWithTxn(nodeDbTxn, []*jobdb.Job{tc.existingJob}, node.DeepCopyNilKeys())
 			require.NoError(t, err)
@@ -494,7 +496,7 @@ func TestSchedule_PreemptsExpectedJobs(t *testing.T) {
 
 			nodeDb, err := NewNodeDb(testfixtures.TestSchedulingConfig())
 			require.NoError(t, err)
-			nodeDb.SetPool(testfixtures.TestPool)
+			nodeDb.ConfigureScheduling(nodedb.SchedulingOptions{CrossPoolScheduling: nodedb.CrossPoolScheduling{Pool: testfixtures.TestPool, PreemptCrossPoolJobsFirst: true}})
 			nodeDbTxn := nodeDb.Txn(true)
 			err = nodeDb.CreateAndInsertWithJobDbJobsWithTxn(nodeDbTxn, allJobsOnNode, node.DeepCopyNilKeys())
 			require.NoError(t, err)

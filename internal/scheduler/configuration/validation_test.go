@@ -275,6 +275,131 @@ func TestValidate_PreemptionRateLimitWithMarketScheduling(t *testing.T) {
 	}
 }
 
+func TestValidate_CrossPoolScheduling(t *testing.T) {
+	priorityClasses := map[string]types.PriorityClass{
+		"preemptible":     {Priority: 1, Preemptible: true},
+		"non-preemptible": {Priority: 1, Preemptible: false},
+	}
+	validCrossPool := func() *CrossPoolSchedulingConfig {
+		return &CrossPoolSchedulingConfig{
+			Pools:       []string{"l4"},
+			Tolerations: []v1.Toleration{{Key: "example.com/l4", Operator: v1.TolerationOpExists, Effect: v1.TaintEffectNoSchedule}},
+			Eligibility: []CrossPoolSchedulingEligibilityRule{{PriorityClass: "preemptible"}},
+		}
+	}
+	cpuWith := func(modify func(*CrossPoolSchedulingConfig)) []PoolConfig {
+		crossPool := validCrossPool()
+		modify(crossPool)
+		return []PoolConfig{{Name: "l4"}, {Name: "gpu"}, {Name: "cpu", CrossPoolScheduling: crossPool}}
+	}
+
+	tests := map[string]struct {
+		pools            []PoolConfig
+		expectedErrorMsg string
+	}{
+		"valid": {
+			pools: cpuWith(func(*CrossPoolSchedulingConfig) {}),
+		},
+		"non-preemptible priority class may be eligible": {
+			pools: cpuWith(func(c *CrossPoolSchedulingConfig) {
+				c.Eligibility = []CrossPoolSchedulingEligibilityRule{{PriorityClass: "non-preemptible"}}
+			}),
+		},
+		"deprecated awayPools alone is allowed, in any pool order": {
+			pools: []PoolConfig{{Name: "cpu", AwayPools: []AwayPoolConfig{{Name: "l4"}}}, {Name: "l4"}},
+		},
+		"awayPools together with crossPoolScheduling": {
+			pools: []PoolConfig{
+				{Name: "l4"},
+				{Name: "cpu", CrossPoolScheduling: validCrossPool(), AwayPools: []AwayPoolConfig{{Name: "l4"}}},
+			},
+			expectedErrorMsg: AwayPoolsWithCrossPoolSchedulingErrorMessage,
+		},
+		"no pools": {
+			pools:            cpuWith(func(c *CrossPoolSchedulingConfig) { c.Pools = nil }),
+			expectedErrorMsg: CrossPoolSchedulingWithoutPoolsErrorMessage,
+		},
+		"unknown pool": {
+			pools:            cpuWith(func(c *CrossPoolSchedulingConfig) { c.Pools = []string{"l4s"} }),
+			expectedErrorMsg: CrossPoolSchedulingInvalidPoolErrorMessage,
+		},
+		"own pool": {
+			pools:            cpuWith(func(c *CrossPoolSchedulingConfig) { c.Pools = []string{"cpu"} }),
+			expectedErrorMsg: CrossPoolSchedulingInvalidPoolErrorMessage,
+		},
+		"pool listed after the borrowing pool": {
+			pools:            []PoolConfig{{Name: "cpu", CrossPoolScheduling: validCrossPool()}, {Name: "l4"}},
+			expectedErrorMsg: CrossPoolSchedulingInvalidPoolErrorMessage,
+		},
+		"duplicate pool": {
+			pools:            cpuWith(func(c *CrossPoolSchedulingConfig) { c.Pools = []string{"l4", "gpu", "l4"} }),
+			expectedErrorMsg: CrossPoolSchedulingInvalidPoolErrorMessage,
+		},
+		"no eligibility rules": {
+			pools:            cpuWith(func(c *CrossPoolSchedulingConfig) { c.Eligibility = nil }),
+			expectedErrorMsg: CrossPoolSchedulingWithoutEligibilityErrorMessage,
+		},
+		"eligibility rule with unknown priority class": {
+			pools: cpuWith(func(c *CrossPoolSchedulingConfig) {
+				c.Eligibility = []CrossPoolSchedulingEligibilityRule{{PriorityClass: "unknown"}}
+			}),
+			expectedErrorMsg: CrossPoolSchedulingUnknownPriorityClassErrorMessage,
+		},
+		"toleration with equal operator": {
+			pools: cpuWith(func(c *CrossPoolSchedulingConfig) {
+				c.Tolerations = []v1.Toleration{{Key: "example.com/l4", Operator: v1.TolerationOpEqual, Value: "true", Effect: v1.TaintEffectNoSchedule}}
+			}),
+		},
+		"toleration with unknown operator": {
+			pools: cpuWith(func(c *CrossPoolSchedulingConfig) {
+				c.Tolerations = []v1.Toleration{{Key: "example.com/l4", Operator: "Exist", Effect: v1.TaintEffectNoSchedule}}
+			}),
+			expectedErrorMsg: CrossPoolSchedulingInvalidTolerationErrorMessage,
+		},
+		"toleration without operator": {
+			pools: cpuWith(func(c *CrossPoolSchedulingConfig) {
+				c.Tolerations = []v1.Toleration{{Key: "example.com/l4", Effect: v1.TaintEffectNoSchedule}}
+			}),
+			expectedErrorMsg: CrossPoolSchedulingInvalidTolerationErrorMessage,
+		},
+		"toleration with exists operator and a value": {
+			pools: cpuWith(func(c *CrossPoolSchedulingConfig) {
+				c.Tolerations = []v1.Toleration{{Key: "example.com/l4", Operator: v1.TolerationOpExists, Value: "true", Effect: v1.TaintEffectNoSchedule}}
+			}),
+			expectedErrorMsg: CrossPoolSchedulingInvalidTolerationErrorMessage,
+		},
+		"toleration without key": {
+			pools: cpuWith(func(c *CrossPoolSchedulingConfig) {
+				c.Tolerations = []v1.Toleration{{Operator: v1.TolerationOpExists, Effect: v1.TaintEffectNoSchedule}}
+			}),
+			expectedErrorMsg: CrossPoolSchedulingInvalidTolerationErrorMessage,
+		},
+		"toleration with an effect other than NoSchedule": {
+			pools: cpuWith(func(c *CrossPoolSchedulingConfig) {
+				c.Tolerations = []v1.Toleration{{Key: "example.com/l4", Operator: v1.TolerationOpExists, Effect: v1.TaintEffectPreferNoSchedule}}
+			}),
+			expectedErrorMsg: CrossPoolSchedulingInvalidTolerationErrorMessage,
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := createValidMinimalConfig()
+			c.Scheduling.PriorityClasses = priorityClasses
+			c.Scheduling.Pools = tc.pools
+
+			err := c.Validate()
+
+			if tc.expectedErrorMsg == "" {
+				assert.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.expectedErrorMsg)
+		})
+	}
+}
+
 func TestValidate_RetryPolicyWithoutIndexedNodeIdLabel(t *testing.T) {
 	c := createValidMinimalConfig()
 	c.Scheduling.RetryPolicy.Enabled = true

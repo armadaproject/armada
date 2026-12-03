@@ -45,6 +45,14 @@ func NewPreemptingNodeScheduler(jobDb jobdb.JobRepository, nodeDb *nodedb.NodeDb
 //
 // - Attempt to schedule the new job on the node, preempting one gang at a time until the job fits
 func (n *PreemptingNodeScheduler) Schedule(schedContext *SchedulingContext, jctx *context.JobSchedulingContext, node *internaltypes.Node) (*nodeSchedulingResult, error) {
+	if !n.nodeDb.CrossPoolPlacementAllowed(node.GetPool(), jctx.Job) {
+		return &nodeSchedulingResult{
+			jctx:      jctx,
+			node:      node,
+			resultId:  node.GetId(),
+			scheduled: false,
+		}, nil
+	}
 	met, _, err := nodedb.StaticJobRequirementsMet(node, jctx)
 	if err != nil {
 		return nil, err

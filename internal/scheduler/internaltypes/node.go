@@ -297,7 +297,7 @@ func CreateNode(
 	slices.Sort(knownPriorities)
 	return &Node{
 		id:                              id,
-		nodeType:                        NewNodeType(taints, labels, indexedTaints, indexedNodeLabels),
+		nodeType:                        NewNodeType(pool, taints, labels, indexedTaints, indexedNodeLabels),
 		index:                           index,
 		executor:                        executor,
 		name:                            name,
@@ -478,7 +478,7 @@ func (node *Node) WithTaints(taints []v1.Taint) *Node {
 	result := node.DeepCopyNilKeys()
 	result.taints = koTaint.DeepCopyTaints(taints)
 	result.reservation = util.GetReservationName(result.taints)
-	result.nodeType = NewNodeType(result.taints, result.labels, node.indexedTaints, node.indexedNodeLabels)
+	result.nodeType = NewNodeType(result.pool, result.taints, result.labels, node.indexedTaints, node.indexedNodeLabels)
 	return result
 }
 
@@ -491,7 +491,7 @@ func (node *Node) WithNodeTaints(nodeTaints []NodeTaint) *Node {
 func (node *Node) WithLabels(labels map[string]string) *Node {
 	result := node.DeepCopyNilKeys()
 	result.labels = deepCopyLabels(labels)
-	result.nodeType = NewNodeType(result.taints, result.labels, node.indexedTaints, node.indexedNodeLabels)
+	result.nodeType = NewNodeType(result.pool, result.taints, result.labels, node.indexedTaints, node.indexedNodeLabels)
 	return result
 }
 

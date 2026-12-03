@@ -521,6 +521,7 @@ func TestNodeTypeSchedulingRequirementsMet(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			nodeType := internaltypes.NewNodeType(
+				testfixtures.TestPool,
 				tc.Taints,
 				tc.Labels,
 				tc.IndexedTaints,

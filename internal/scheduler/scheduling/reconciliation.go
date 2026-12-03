@@ -102,11 +102,10 @@ func (r *RunNodeReconciler) checkJobNodeMatch(job *jobdb.Job, node *schedulerobj
 		return nil
 	}
 
-	runPools := make([]string, 0, len(config.AwayPools)+1)
+	crossPools := config.GetCrossPoolSchedulingPools()
+	runPools := make([]string, 0, len(crossPools)+1)
 	runPools = append(runPools, run.Pool())
-	if len(config.AwayPools) > 0 {
-		runPools = append(runPools, config.AwayPoolNames()...)
-	}
+	runPools = append(runPools, crossPools...)
 
 	if !slices.Contains(runPools, node.GetPool()) {
 		return &FailedReconciliationResult{
