@@ -205,7 +205,7 @@ For the layout of the `_local` directory itself, see [_local/README.md](https://
 
 **Note:** API generation includes Go, gateway and Swagger outputs. Follow [Regenerating code and API clients](./developer/generation.md) for editable sources, commands and outputs, including SQL and downstream clients.
 
-CI runs `mage dev:integration` before `mage testsuite` to use a shorter image-pull grace period for the missing-image fixture.
+We use `mage dev:full` to test the CI pipeline. You should therefore use it to test changes to the core components of Armada.
 
 ### Authentication (auth profile)
 

@@ -253,7 +253,7 @@ jobs:
           restore-keys: ${{ github.event_name == 'pull_request' && steps.build-cache-key.outputs.previous || '' }}
 
       - name: Setup Integration Tests
-        run: go run github.com/magefile/mage@v1.17.2 -v dev:integration
+        run: go run github.com/magefile/mage@v1.17.2 -v dev:full
 
       - name: Save integration Go build cache
         if: >-
