@@ -450,6 +450,19 @@ func TestSchedule(t *testing.T) {
 			AwayPools: []configuration.AwayPoolConfig{{Name: testfixtures.TestPool2}},
 		},
 	}
+	crossPoolSchedulingConfig := testfixtures.TestSchedulingConfig()
+	crossPoolSchedulingConfig.Pools = []configuration.PoolConfig{
+		{Name: testfixtures.TestPool},
+		{Name: testfixtures.TestPool2},
+		{
+			Name: testfixtures.AwayPool,
+			CrossPoolScheduling: &configuration.CrossPoolSchedulingConfig{
+				Pools:       []string{testfixtures.TestPool2},
+				Tolerations: []v1.Toleration{{Key: "largeJobsOnly", Operator: v1.TolerationOpExists, Effect: v1.TaintEffectNoSchedule}},
+				Eligibility: []configuration.CrossPoolSchedulingEligibilityRule{{PriorityClass: testfixtures.PriorityClass6Preemptible}},
+			},
+		},
+	}
 	tests := map[string]struct {
 		schedulingConfig configuration.SchedulingConfig
 
@@ -554,6 +567,42 @@ func TestSchedule(t *testing.T) {
 			queuedJobs:               testfixtures.WithPools(testfixtures.N16Cpu128GiJobs(testfixtures.TestQueue, testfixtures.PriorityClass4PreemptibleAway, 10), []string{testfixtures.TestPool, testfixtures.AwayPool}),
 			expectedScheduledIndices: []int{0, 1},
 			expectedScheduledByPool:  map[string]int{testfixtures.AwayPool: 2},
+		},
+		"scheduling - cross pool scheduling - eligible jobs fill home and cross-pool nodes in the same round": {
+			schedulingConfig: crossPoolSchedulingConfig,
+			executors: []*schedulerobjects.Executor{
+				makeTestExecutorWithNodes("executor-1",
+					testNodeWithPool(testfixtures.AwayPool),
+					withLargeNodeTaint(testNodeWithPool(testfixtures.TestPool2))),
+			},
+			queues:                   []*api.Queue{testfixtures.MakeTestQueue()},
+			queuedJobs:               testfixtures.WithPools(testfixtures.N16Cpu128GiJobs(testfixtures.TestQueue, testfixtures.PriorityClass6Preemptible, 10), []string{testfixtures.AwayPool}),
+			expectedScheduledIndices: []int{0, 1, 2, 3},
+			expectedScheduledByPool:  map[string]int{testfixtures.AwayPool: 4},
+		},
+		"scheduling - cross pool scheduling - non-eligible jobs only fill home nodes, even if cross-pool nodes are untainted": {
+			schedulingConfig: crossPoolSchedulingConfig,
+			executors: []*schedulerobjects.Executor{
+				makeTestExecutorWithNodes("executor-1",
+					testNodeWithPool(testfixtures.AwayPool),
+					testNodeWithPool(testfixtures.TestPool2)),
+			},
+			queues:                   []*api.Queue{testfixtures.MakeTestQueue()},
+			queuedJobs:               testfixtures.WithPools(testfixtures.N16Cpu128GiJobs(testfixtures.TestQueue, testfixtures.PriorityClass3, 10), []string{testfixtures.AwayPool}),
+			expectedScheduledIndices: []int{0, 1},
+			expectedScheduledByPool:  map[string]int{testfixtures.AwayPool: 2},
+		},
+		"scheduling - deprecated away pools - any job may use away pool nodes": {
+			schedulingConfig: multiPoolSchedulingConfig,
+			executors: []*schedulerobjects.Executor{
+				makeTestExecutorWithNodes("executor-1",
+					testNodeWithPool(testfixtures.AwayPool),
+					testNodeWithPool(testfixtures.TestPool2)),
+			},
+			queues:                   []*api.Queue{testfixtures.MakeTestQueue()},
+			queuedJobs:               testfixtures.WithPools(testfixtures.N16Cpu128GiJobs(testfixtures.TestQueue, testfixtures.PriorityClass3, 10), []string{testfixtures.AwayPool}),
+			expectedScheduledIndices: []int{0, 1, 2, 3},
+			expectedScheduledByPool:  map[string]int{testfixtures.AwayPool: 4},
 		},
 		"scheduling - mixed pool clusters": {
 			schedulingConfig: testfixtures.TestSchedulingConfigWithPools([]configuration.PoolConfig{{Name: "pool-1"}, {Name: "pool-2"}}),
