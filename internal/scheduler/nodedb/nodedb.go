@@ -615,14 +615,7 @@ func (nodeDb *NodeDb) SelectNodeForJobWithTxn(txn *memdb.Txn, jctx *context.JobS
 		NumExcludedNodesByReason: make(map[string]int),
 	}
 	originalNumberOfTolerations := len(jctx.AdditionalTolerations)
-	crossPoolTolerations := nodeDb.crossPoolScheduling.TolerationsFor(jctx.Job)
-	if needed := len(nodeDb.defaultTolerations) + len(crossPoolTolerations); cap(jctx.AdditionalTolerations)-len(jctx.AdditionalTolerations) < needed {
-		grown := make([]v1.Toleration, len(jctx.AdditionalTolerations), len(jctx.AdditionalTolerations)+needed)
-		copy(grown, jctx.AdditionalTolerations)
-		jctx.AdditionalTolerations = grown
-	}
-	jctx.AdditionalTolerations = append(jctx.AdditionalTolerations, nodeDb.defaultTolerations...)
-	jctx.AdditionalTolerations = append(jctx.AdditionalTolerations, crossPoolTolerations...)
+	jctx.AdditionalTolerations = append(jctx.AdditionalTolerations, nodeDb.TolerationsForJob(jctx.Job)...)
 	jctx.PodSchedulingContext = pctx
 
 	// For pods that failed to schedule, add an exclusion reason for implicitly excluded nodes.
@@ -694,6 +687,12 @@ func (nodeDb *NodeDb) SelectNodeForJobWithTxn(txn *memdb.Txn, jctx *context.JobS
 // CrossPoolPlacementAllowed reports whether job may be placed on a node of nodePool.
 func (nodeDb *NodeDb) CrossPoolPlacementAllowed(nodePool string, job *jobdb.Job) bool {
 	return nodeDb.crossPoolScheduling.PlacementAllowed(nodePool, job)
+}
+
+// TolerationsForJob returns, as a new slice, the tolerations NodeDb adds to job wherever it is placed:
+// the default tolerations, then any cross-pool tolerations.
+func (nodeDb *NodeDb) TolerationsForJob(job *jobdb.Job) []v1.Toleration {
+	return slices.Concatenate(nodeDb.defaultTolerations, nodeDb.crossPoolScheduling.TolerationsFor(job))
 }
 
 func matchesCondition(conditions []types.AwayNodeTypeCondition, jobResources internaltypes.ResourceList) bool {
