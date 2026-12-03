@@ -581,8 +581,88 @@ func TestReconcile_PoolWithNilSchedulingResult(t *testing.T) {
 	assert.Equal(t, expectedReconciledResult, result.PoolResults[0])
 }
 
+func TestReconcile_PlacementOnTheNodeOfAVictim(t *testing.T) {
+	tests := map[string]struct {
+		gang              bool
+		placementNodes    []string
+		victimNode        string
+		victimCause       armadaevents.StopCause
+		victimInOtherPool bool
+		expectKept        bool
+	}{
+		"a placement on the node of a victim that stops for a cancellation waits": {
+			placementNodes: []string{"node-1"}, victimNode: "node-1", victimCause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION, expectKept: false,
+		},
+		"a placement on the node of a victim that stops for a preemption stays": {
+			placementNodes: []string{"node-1"}, victimNode: "node-1", victimCause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION, expectKept: true,
+		},
+		"a placement on another node stays": {
+			placementNodes: []string{"node-2"}, victimNode: "node-1", victimCause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION, expectKept: true,
+		},
+		"a placement on a node that a victim of another pool holds waits": {
+			placementNodes: []string{"node-1"}, victimNode: "node-1", victimCause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION, victimInOtherPool: true, expectKept: false,
+		},
+		"a gang with one member on the held node waits as a whole": {
+			gang: true, placementNodes: []string{"node-1", "node-2"}, victimNode: "node-1", victimCause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION, expectKept: false,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			jobs := queuedJobs(len(tc.placementNodes), tc.gang)
+			resultJobs := make([]*jobdb.Job, len(jobs))
+			for i, job := range jobs {
+				resultJobs[i] = job.WithQueuedVersion(job.QueuedVersion()+1).WithQueued(false).
+					WithNewRun("executor", tc.placementNodes[i], tc.placementNodes[i], reconcileTestPool, 0)
+			}
+			victim := testfixtures.Test1Cpu4GiJob(testfixtures.TestQueue, testfixtures.TestDefaultPriorityClass).
+				WithQueued(false).WithNewRun("executor", tc.victimNode, tc.victimNode, reconcileTestPool, 0)
+			victimJctx := schedulercontext.JobSchedulingContextFromJob(victim)
+			victimResult := func(placements []*jobdb.Job, placedJobs []*jobdb.Job) *scheduling.PoolSchedulingResult {
+				return &scheduling.PoolSchedulingResult{
+					SchedulingResult: &scheduling.SchedulingResult{
+						ScheduledJobs:     jctxsFor(placements...),
+						PreemptedJobs:     []*schedulercontext.JobSchedulingContext{victimJctx},
+						SchedulingContext: createSctx(t, placedJobs, []*jobdb.Job{victim}),
+						AdditionalSchedulingInfo: &scheduling.SchedulingInformation{
+							EvictorResult: &scheduling.EvictorResult{
+								EvictedJctxsByJobId: map[string]*schedulercontext.JobSchedulingContext{victim.Id(): victimJctx},
+							},
+						},
+					},
+				}
+			}
+			poolResults := []*scheduling.PoolSchedulingResult{victimResult(resultJobs, jobs)}
+			if tc.victimInOtherPool {
+				poolResults = []*scheduling.PoolSchedulingResult{
+					victimResult(nil, nil),
+					{SchedulingResult: &scheduling.SchedulingResult{
+						ScheduledJobs:     jctxsFor(resultJobs...),
+						SchedulingContext: createSctx(t, jobs, nil),
+					}},
+				}
+			}
+			stoppingVictim := victim.WithUpdatedRun(victim.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: tc.victimCause}))
+			txn := txnWithJobs(append(jobs, stoppingVictim)...)
+
+			result := getSchedulerResultForPoolsFromAsyncRunner(t, poolResults, txn)
+
+			assert.Empty(t, result.PoolResults[0].SchedulingResult.PreemptedJobs)
+			schedulingResult := result.PoolResults[len(result.PoolResults)-1].SchedulingResult
+			expectedJobs := 0
+			if tc.expectKept {
+				expectedJobs = len(jobs)
+			}
+			assert.Len(t, schedulingResult.ScheduledJobs, expectedJobs)
+		})
+	}
+}
+
 func getSchedulerResultFromAsyncRunner(t *testing.T, poolResult *scheduling.PoolSchedulingResult, updatedTxn *jobdb.Txn) *scheduling.SchedulerResult {
-	algo := &fakeSchedulingAlgo{result: &scheduling.SchedulerResult{PoolResults: []*scheduling.PoolSchedulingResult{poolResult}}}
+	return getSchedulerResultForPoolsFromAsyncRunner(t, []*scheduling.PoolSchedulingResult{poolResult}, updatedTxn)
+}
+
+func getSchedulerResultForPoolsFromAsyncRunner(t *testing.T, poolResults []*scheduling.PoolSchedulingResult, updatedTxn *jobdb.Txn) *scheduling.SchedulerResult {
+	algo := &fakeSchedulingAlgo{result: &scheduling.SchedulerResult{PoolResults: poolResults}}
 	runner, _ := newTestRunner(t, algo)
 
 	runner.Trigger()
