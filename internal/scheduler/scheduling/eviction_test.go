@@ -10,6 +10,7 @@ import (
 	"github.com/armadaproject/armada/internal/common/stringinterner"
 	"github.com/armadaproject/armada/internal/scheduler/jobdb"
 	"github.com/armadaproject/armada/internal/scheduler/testfixtures"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
 func TestEvictor_Evict_SkipsJobsInStopping(t *testing.T) {
@@ -20,7 +21,7 @@ func TestEvictor_Evict_SkipsJobsInStopping(t *testing.T) {
 		jobs[i] = job.WithQueued(false).WithNewRun(node.GetExecutor(), node.GetId(), node.GetName(), node.GetPool(), job.PriorityClass().Priority)
 	}
 	running, stopping := jobs[0], jobs[1]
-	stopping = stopping.WithUpdatedRun(stopping.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: jobdb.StopCauseCancellation}))
+	stopping = stopping.WithUpdatedRun(stopping.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION}))
 	jobs[1] = stopping
 
 	nodeDb, err := NewNodeDb(config, stringinterner.New(1024))

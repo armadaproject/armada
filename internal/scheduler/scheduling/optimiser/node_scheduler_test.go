@@ -21,6 +21,7 @@ import (
 	"github.com/armadaproject/armada/internal/scheduler/scheduling/fairness"
 	"github.com/armadaproject/armada/internal/scheduler/testfixtures"
 	"github.com/armadaproject/armada/pkg/api"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
 var (
@@ -625,7 +626,7 @@ func TestPreemptingNodeScheduler_IsJobPreemptionCandidate(t *testing.T) {
 		expected bool
 	}{
 		{name: "a running preemptible job is a candidate", job: running, expected: true},
-		{name: "a job in Stopping is not a candidate", job: running.WithUpdatedRun(running.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: jobdb.StopCausePreemption})), expected: false},
+		{name: "a job in Stopping is not a candidate", job: running.WithUpdatedRun(running.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION})), expected: false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -708,7 +709,7 @@ func TestSchedule_GangPreemption(t *testing.T) {
 			}
 			sibling := tc.sibling.WithNewRun(nodes[1].GetExecutor(), nodes[1].GetId(), nodes[1].GetName(), testfixtures.TestPool, siblingPriority)
 			if tc.siblingStopping {
-				sibling = sibling.WithQueued(false).WithUpdatedRun(sibling.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: jobdb.StopCauseCancellation}))
+				sibling = sibling.WithQueued(false).WithUpdatedRun(sibling.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION}))
 			}
 			jobs := []*jobdb.Job{local, sibling}
 			jobDb := testfixtures.NewJobDbWithJobs(jobs)

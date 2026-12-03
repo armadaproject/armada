@@ -34,6 +34,7 @@ import (
 	"github.com/armadaproject/armada/internal/scheduler/scheduling/fairness"
 	"github.com/armadaproject/armada/internal/scheduler/testfixtures"
 	"github.com/armadaproject/armada/pkg/api"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
 type testQueueContextChecker struct {
@@ -3664,7 +3665,7 @@ func TestPreemptingQueueScheduler_GetActiveGangJobs_ExcludesJobsInStopping(t *te
 			WithGangInfo(gangInfo).WithQueued(false).WithNewRun("executor", "node", "node", testfixtures.TestPool, 0)
 	}
 	running, stopping := newMember(), newMember()
-	stopping = stopping.WithUpdatedRun(stopping.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: jobdb.StopCauseCancellation}))
+	stopping = stopping.WithUpdatedRun(stopping.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION}))
 	sch := &PreemptingQueueScheduler{jobRepo: testfixtures.NewJobDbWithJobs([]*jobdb.Job{running, stopping}).ReadTxn()}
 
 	activeGangJobs, err := sch.getActiveGangJobs("A", "gang-1")
@@ -3692,7 +3693,7 @@ func TestPreemptingQueueScheduler_Schedule_EvictsAGangWithASiblingThatStops(t *t
 		runningJobs[i] = onNode(job)
 	}
 	stoppingSibling := onNode(testfixtures.Test1Cpu4GiJob("A", testfixtures.PriorityClass0).WithGangInfo(gangInfo))
-	stoppingSibling = stoppingSibling.WithUpdatedRun(stoppingSibling.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: jobdb.StopCausePreemption}))
+	stoppingSibling = stoppingSibling.WithUpdatedRun(stoppingSibling.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION}))
 	queuedJobs := armadaslices.Map(testfixtures.N1Cpu4GiJobs("B", testfixtures.PriorityClass0, 2), func(job *jobdb.Job) *jobdb.Job { return job.WithQueued(true) })
 
 	nodeDb, err := nodedb.NewNodeDb(config.PriorityClasses, config.IndexedResources, config.IndexedTaints, config.IndexedNodeLabels, config.WellKnownNodeTypes, testfixtures.TestResourceListFactory)

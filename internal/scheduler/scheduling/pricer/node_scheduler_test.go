@@ -21,6 +21,7 @@ import (
 	"github.com/armadaproject/armada/internal/scheduler/scheduling/context"
 	"github.com/armadaproject/armada/internal/scheduler/testfixtures"
 	"github.com/armadaproject/armada/pkg/api"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
 var (
@@ -314,7 +315,7 @@ func TestSchedule_PreemptsExpectedJobs(t *testing.T) {
 			jctx := context.JobSchedulingContextFromJob(tc.jobToSchedule)
 			jobsOnNode := markedScheduledOnNode(tc.jobsOnNode, node)
 			for _, i := range tc.stoppingJobIndexes {
-				jobsOnNode[i] = jobsOnNode[i].WithQueued(false).WithUpdatedRun(jobsOnNode[i].LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: jobdb.StopCauseCancellation}))
+				jobsOnNode[i] = jobsOnNode[i].WithQueued(false).WithUpdatedRun(jobsOnNode[i].LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION}))
 			}
 			nodeDb, err := NewNodeDb(testfixtures.TestSchedulingConfig())
 			require.NoError(t, err)

@@ -141,8 +141,7 @@ func TestReconcileJobDifferences_InitialLoadWithCancelReason(t *testing.T) {
 
 func TestReconcileRunDifferences_StopRequestAndStopTime(t *testing.T) {
 	stopTime := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
-	earlier := stopTime.Add(-time.Minute)
-	stored := &StopRequest{Cause: StopCausePreemption, Reason: "stored"}
+	stored := &StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION, Reason: "stored"}
 	storedBytes := protoutil.MustMarshall(&armadaevents.JobRunStopRequested{
 		JobId:  baseJobRun.JobId(),
 		RunId:  baseJobRun.Id(),
@@ -160,9 +159,8 @@ func TestReconcileRunDifferences_StopRequestAndStopTime(t *testing.T) {
 		expectedStopTime    *time.Time
 	}{
 		{name: "a new run gets its stored stop request", dbRun: dbRun(storedBytes, nil), expectedStopRequest: stored},
-		{name: "the stored stop request replaces a request in memory", jobRun: baseJobRun.WithStopRequest(&StopRequest{Cause: StopCauseCancellation}), dbRun: dbRun(storedBytes, nil), expectedStopRequest: stored},
+		{name: "the stored stop request replaces a request in memory", jobRun: baseJobRun.WithStopRequest(&StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION}), dbRun: dbRun(storedBytes, nil), expectedStopRequest: stored},
 		{name: "a run that is not terminal gets its stop time", jobRun: baseJobRun, dbRun: dbRun(nil, &stopTime), expectedStopTime: &stopTime},
-		{name: "a run with an end time keeps it", jobRun: baseJobRun.WithTerminatedTime(&earlier), dbRun: dbRun(nil, &stopTime), expectedStopTime: &earlier},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

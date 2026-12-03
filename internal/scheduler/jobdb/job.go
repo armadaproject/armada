@@ -17,6 +17,7 @@ import (
 	"github.com/armadaproject/armada/internal/scheduler/adapters"
 	"github.com/armadaproject/armada/internal/scheduler/internaltypes"
 	"github.com/armadaproject/armada/internal/scheduler/pricing"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 	"github.com/armadaproject/armada/pkg/bidstore"
 )
 
@@ -786,7 +787,7 @@ func (job *Job) Stopping() bool {
 
 // StoppingForPreemption reports whether the job is Stopping because the scheduler preempted it.
 func (job *Job) StoppingForPreemption() bool {
-	return job.Stopping() && job.LatestRun().StopRequest().Cause == StopCausePreemption
+	return job.Stopping() && job.LatestRun().StopRequest().Cause == armadaevents.StopCause_STOP_CAUSE_PREEMPTION
 }
 
 // InTerminalState returns true if the job  is in a terminal state
