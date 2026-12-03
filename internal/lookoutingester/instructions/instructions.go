@@ -102,7 +102,7 @@ func (c *InstructionConverter) convertSequence(
 		case *armadaevents.EventSequence_Event_CancelledJob:
 			err = c.handleCancelledJob(ts, owner, event.GetCancelledJob(), update)
 		case *armadaevents.EventSequence_Event_JobPreemptionRequested:
-			err = c.handleJobPreemptionRequested(owner, event.GetJobPreemptionRequested(), update)
+			err = c.handleJobPreemptionRequested(queue, jobset, owner, event.GetJobPreemptionRequested(), update)
 		case *armadaevents.EventSequence_Event_JobSucceeded:
 			err = c.handleJobSucceeded(ts, event.GetJobSucceeded(), update)
 		case *armadaevents.EventSequence_Event_JobErrors:
@@ -327,7 +327,7 @@ func (c *InstructionConverter) handleCancelledJob(ts time.Time, requestor string
 	return nil
 }
 
-func (c *InstructionConverter) handleJobPreemptionRequested(requestor string, event *armadaevents.JobPreemptionRequested, update *model.InstructionSet) error {
+func (c *InstructionConverter) handleJobPreemptionRequested(queue, jobset, requestor string, event *armadaevents.JobPreemptionRequested, update *model.InstructionSet) error {
 	var preemptUser *string
 	if requestor := strings.TrimSpace(requestor); requestor != "" {
 		preemptUser = &requestor
@@ -336,6 +336,8 @@ func (c *InstructionConverter) handleJobPreemptionRequested(requestor string, ev
 	jobUpdate := model.UpdateJobInstruction{
 		JobId:       event.JobId,
 		PreemptUser: preemptUser,
+		// The request applies only to jobs in the queue and job set of the event sequence.
+		PreemptScope: &model.JobScope{Queue: queue, JobSet: jobset},
 	}
 	update.JobsToUpdate = append(update.JobsToUpdate, &jobUpdate)
 	return nil
