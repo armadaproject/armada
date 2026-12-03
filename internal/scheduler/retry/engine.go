@@ -3,6 +3,7 @@ package retry
 import (
 	"fmt"
 
+	"github.com/armadaproject/armada/pkg/api"
 	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
@@ -73,12 +74,12 @@ func (e *Engine) Evaluate(policy *Policy, runError *armadaevents.Error, counts C
 	if matched != nil {
 		action = matched.Action
 		reason = reasonMatchRetry
-		if action == ActionFail {
+		if action == api.RetryAction_RETRY_ACTION_FAIL {
 			reason = reasonMatchFail
 		}
 	}
 
-	if action == ActionFail {
+	if action == api.RetryAction_RETRY_ACTION_FAIL {
 		decision := DecisionFailDefault
 		if matched != nil {
 			decision = DecisionFailRule
