@@ -182,7 +182,7 @@ jobs:
     needs:
       - go-mod-up-to-date
       - sqlc-up-to-date
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
 
     env:
       ARMADA_EXECUTOR_INGRESS_URL: "http://localhost"
