@@ -191,7 +191,7 @@ func TestEvictOversubscribed_CrossPoolJobsEvicted(t *testing.T) {
 
 	nodeDb, err := NewNodeDb(config, stringInterner)
 	require.NoError(t, err)
-	nodeDb.SetPool("home")
+	nodeDb.ConfigureScheduling(nodedb.SchedulingOptions{CrossPoolScheduling: nodedb.CrossPoolScheduling{Pool: "home", PreemptCrossPoolJobsFirst: true}})
 
 	nodeDbTxn := nodeDb.Txn(true)
 	err = nodeDb.CreateAndInsertWithJobDbJobsWithTxn(nodeDbTxn, allJobs, node)
@@ -3589,10 +3589,7 @@ func TestPreemptingQueueScheduler_CrossPoolPreemptedFirst(t *testing.T) {
 				testfixtures.TestResourceListFactory,
 			)
 			require.NoError(t, err)
-			// Setting pool on nodedb causes it to preempt cross-pool jobs > home jobs
-			if tc.crossPoolPreemptedFirstEnabled {
-				nodeDb.SetPool(homePool)
-			}
+			nodeDb.ConfigureScheduling(nodedb.SchedulingOptions{CrossPoolScheduling: nodedb.CrossPoolScheduling{Pool: homePool, PreemptCrossPoolJobsFirst: tc.crossPoolPreemptedFirstEnabled}})
 			nodeDbTxn := nodeDb.Txn(true)
 			require.NoError(t, nodeDb.CreateAndInsertWithJobDbJobsWithTxn(nodeDbTxn, crossPoolJobs, node))
 			nodeDbTxn.Commit()
