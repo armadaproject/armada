@@ -1,6 +1,7 @@
 package armadactl
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"strings"
@@ -76,4 +77,28 @@ func (e *escapingWriter) Write(p []byte) (int, error) {
 	}
 	e.pending = append(e.pending[:0], pending...)
 	return len(p), nil
+}
+
+// escapeJSONControlChars escapes DEL (U+007F) and C1 control characters (U+0080..U+009F)
+// as \u00XX in serialized JSON. Go's encoding/json leaves them unescaped, which would
+// otherwise be rewritten as \xXX (invalid JSON) by escapingWriter.
+func escapeJSONControlChars(data []byte) []byte {
+	var b bytes.Buffer
+	for i := 0; i < len(data); {
+		r, size := utf8.DecodeRune(data[i:])
+		if r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			if b.Len() == 0 {
+				b.Grow(len(data))
+				b.Write(data[:i])
+			}
+			fmt.Fprintf(&b, `\u%04x`, r)
+		} else if b.Len() > 0 {
+			b.Write(data[i : i+size])
+		}
+		i += size
+	}
+	if b.Len() == 0 {
+		return data
+	}
+	return b.Bytes()
 }

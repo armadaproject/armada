@@ -2,14 +2,17 @@ package armadactl
 
 import (
 	"bytes"
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/yaml"
 
 	protoutil "github.com/armadaproject/armada/internal/common/proto"
 	"github.com/armadaproject/armada/pkg/api"
+	"github.com/armadaproject/armada/pkg/client"
 	"github.com/armadaproject/armada/pkg/client/domain"
 )
 
@@ -137,4 +140,54 @@ func TestCordonQueuesWritesToAppOutAndEscapes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, buf.String(), `q1\x1b[31m`)
 	assert.NotContains(t, buf.String(), "\x1b")
+}
+
+func TestEmitDocumentControlCharsRoundTrip(t *testing.T) {
+	dirty := "q\x1b[2J"
+	for _, format := range []OutputFormat{OutputJson, OutputYaml} {
+		t.Run(string(format), func(t *testing.T) {
+			buf := new(bytes.Buffer)
+			app := New()
+			app.Out = NewEscapingWriter(buf)
+			app.Params.Output = format
+
+			err := app.emitDocument(client.ResourceKindQueue, &api.Queue{Name: dirty})
+			require.NoError(t, err)
+
+			out := buf.String()
+			assert.NotContains(t, out, "\x1b")
+
+			var parsed api.Queue
+			if format == OutputJson {
+				require.NoError(t, json.Unmarshal(buf.Bytes(), &parsed), "output must be valid JSON: %s", out)
+			} else {
+				require.NoError(t, yaml.Unmarshal(buf.Bytes(), &parsed), "output must be valid YAML: %s", out)
+			}
+			assert.Equal(t, dirty, parsed.Name)
+		})
+	}
+}
+
+func TestEscapeJSONControlChars_WatchRawEvent(t *testing.T) {
+	ev := &api.JobFailedEvent{
+		JobId:  "job-1",
+		Reason: "oom\x1b[2J\x7f\u009b2J",
+	}
+	raw, err := json.Marshal(ev)
+	require.NoError(t, err)
+
+	buf := new(bytes.Buffer)
+	_, err = NewEscapingWriter(buf).Write(escapeJSONControlChars(raw))
+	require.NoError(t, err)
+
+	out := buf.String()
+	assert.NotContains(t, out, "\x1b")
+	assert.NotContains(t, out, "\x7f")
+	assert.NotContains(t, out, "\u009b")
+	assert.Contains(t, out, `\u007f`)
+	assert.Contains(t, out, `\u009b`)
+
+	var decoded api.JobFailedEvent
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &decoded), "output must be valid JSON: %s", out)
+	assert.Equal(t, ev.Reason, decoded.Reason)
 }
