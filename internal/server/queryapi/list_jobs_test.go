@@ -298,16 +298,24 @@ func TestListJobs_RejectsARequestThatCannotBeAnswered(t *testing.T) {
 		"any of with none":     {list(10, anyOf("queue")), "anyOf needs a list"},
 		"a list for exact":     {list(10, &api.JobFilter{Field: "queue", Match: api.JobMatch_JOB_MATCH_EXACT, Value: &api.JobFilter_StringListValue{StringListValue: &api.StringList{Values: []string{"a"}}}}), "needs one value, not a list"},
 		"a field there is not": {list(10, exact("colour", "red")), "colour"},
-		"a match the field has not": {list(10, &api.JobFilter{Field: "jobId", Match: api.JobMatch_JOB_MATCH_CONTAINS, Value: text("1")}),
-			"not supported"},
-		"text for a number": {list(10, &api.JobFilter{Field: "cpu", Match: api.JobMatch_JOB_MATCH_GREATER_THAN, Value: text("lots")}),
-			"does not suit the field"},
-		"a number for a time": {list(10, &api.JobFilter{Field: "submitted", Match: api.JobMatch_JOB_MATCH_GREATER_THAN, Value: number(5)}),
-			"does not suit the field"},
+		"a match the field has not": {
+			list(10, &api.JobFilter{Field: "jobId", Match: api.JobMatch_JOB_MATCH_CONTAINS, Value: text("1")}),
+			"not supported",
+		},
+		"text for a number": {
+			list(10, &api.JobFilter{Field: "cpu", Match: api.JobMatch_JOB_MATCH_GREATER_THAN, Value: text("lots")}),
+			"does not suit the field",
+		},
+		"a number for a time": {
+			list(10, &api.JobFilter{Field: "submitted", Match: api.JobMatch_JOB_MATCH_GREATER_THAN, Value: number(5)}),
+			"does not suit the field",
+		},
 		"order of no field":     {withOrder("", api.JobOrderDirection_JOB_ORDER_DIRECTION_ASC), "order has no field"},
 		"order of no direction": {withOrder("queue", api.JobOrderDirection_JOB_ORDER_DIRECTION_UNSPECIFIED), "needs a direction"},
-		"order by a field that cannot be": {withOrder("cpu", api.JobOrderDirection_JOB_ORDER_DIRECTION_ASC),
-			"cannot order by field cpu"},
+		"order by a field that cannot be": {
+			withOrder("cpu", api.JobOrderDirection_JOB_ORDER_DIRECTION_ASC),
+			"cannot order by field cpu",
+		},
 	}
 	withJobs(t, []database.Job{listedJob("job-1", nil)}, nil, func(ctx *armadacontext.Context, q *QueryApi) {
 		for name, tc := range tests {
