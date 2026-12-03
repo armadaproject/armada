@@ -84,7 +84,7 @@ func (a *App) writeResults(results map[string]string) error {
 	if len(reprioritizedIds) > 0 {
 		fmt.Fprintf(a.Out, "Reprioritized jobs with ID:\n")
 		for _, jobId := range reprioritizedIds {
-			fmt.Fprintf(a.Out, "%s\n", jobId)
+			fmt.Fprintf(a.Out, "%s\n", printable(jobId))
 		}
 	}
 
@@ -92,7 +92,7 @@ func (a *App) writeResults(results map[string]string) error {
 		fmt.Fprintf(a.Out, "\n")
 		fmt.Fprintf(a.Out, "Failed to reprioritize:\n")
 		for jobId, errorString := range erroredIds {
-			fmt.Fprintf(a.Out, "%s failed with error %s", jobId, errorString)
+			fmt.Fprintf(a.Out, "%s failed with error %s", printable(jobId), printable(errorString))
 		}
 	}
 

@@ -40,7 +40,7 @@ func (a *App) Submit(path string, dryRun bool) error {
 				if response != nil {
 					fmt.Fprintln(a.Out, "[JobSubmitResponse]")
 					for _, jobResponseItem := range response.JobResponseItems {
-						fmt.Fprintf(a.Out, "Error submitting job with id %s, details: %s\n", jobResponseItem.JobId, jobResponseItem.Error)
+						fmt.Fprintf(a.Out, "Error submitting job with id %s, details: %s\n", printable(jobResponseItem.JobId), printable(jobResponseItem.Error))
 					}
 				}
 				fmt.Fprintln(a.Out, "[Error]")
@@ -49,9 +49,9 @@ func (a *App) Submit(path string, dryRun bool) error {
 
 			for _, jobResponseItem := range response.JobResponseItems {
 				if jobResponseItem.Error != "" {
-					fmt.Fprintf(a.Out, "Error submitting job: %s\n", jobResponseItem.Error)
+					fmt.Fprintf(a.Out, "Error submitting job: %s\n", printable(jobResponseItem.Error))
 				} else {
-					fmt.Fprintf(a.Out, "Submitted job with id %s to job set %s\n", jobResponseItem.JobId, request.JobSetId)
+					fmt.Fprintf(a.Out, "Submitted job with id %s to job set %s\n", printable(jobResponseItem.JobId), request.JobSetId)
 				}
 			}
 		}

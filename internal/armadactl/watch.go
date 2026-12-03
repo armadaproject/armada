@@ -32,9 +32,9 @@ func (a *App) Watch(queue string, jobSetId string, raw bool, exitOnInactive bool
 					// no print
 				case *api.JobFailedEvent:
 					a.printSummary(state, event)
-					fmt.Fprintf(a.Out, "Job failed: %s\n", event2.Reason)
+					fmt.Fprintf(a.Out, "Job failed: %s\n", printable(event2.Reason))
 					if hint := kubectlLogsHint(event2, state.GetJobInfo(event2.JobId)); hint != "" {
-						fmt.Fprintf(a.Out, "To see the logs, try '%s --tail=50'\n", hint)
+						fmt.Fprintf(a.Out, "To see the logs, try '%s --tail=50'\n", printable(hint))
 					}
 				default:
 					a.printSummary(state, event)
@@ -53,9 +53,9 @@ func (a *App) printSummary(state *domain.WatchContext, e api.Event) {
 	ts := protoutil.ToStdTime(e.GetCreated())
 	summary := fmt.Sprintf("%s | ", ts.Format(time.Stamp))
 	summary += state.GetCurrentStateSummary()
-	summary += fmt.Sprintf(" | %s, job id: %s", reflect.TypeOf(e).String()[5:], e.GetJobId())
+	summary += fmt.Sprintf(" | %s, job id: %s", reflect.TypeOf(e).String()[5:], printable(e.GetJobId()))
 	if requestor := requestorFromEvent(e); requestor != "" {
-		summary += fmt.Sprintf(", user: %s", requestor)
+		summary += fmt.Sprintf(", user: %s", printable(requestor))
 	}
 
 	if kubernetesEvent, ok := e.(api.KubernetesEvent); ok {
