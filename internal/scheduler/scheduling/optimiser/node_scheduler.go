@@ -232,6 +232,10 @@ func (n *PreemptingNodeScheduler) getPreemptibleGang(
 		scheduledAtPriority:   internaltypes.MinPriority,
 	}
 	for _, member := range jobs {
+		// A member that waits for its pod to stop ends soon, and nothing preempts it again.
+		if member.Stopping() {
+			continue
+		}
 		// This round's placement takes precedence over a previous run's node.
 		nodeId := ""
 		var scheduledAtPriority int32
@@ -332,7 +336,7 @@ func (n *PreemptingNodeScheduler) isJobPreemptionCandidate(job *jobdb.Job, alloc
 	if allocatedNode != nil && allocatedNode.IsJobEvicted(job.Id()) {
 		return false
 	}
-	if job.InTerminalState() {
+	if job.InTerminalState() || job.Stopping() {
 		return false
 	}
 	if !job.PriorityClass().Preemptible {

@@ -1471,6 +1471,7 @@ func (nodeDb *NodeDb) nodeDbKey(out []byte, nodeTypeId uint64, allocatable inter
 // cutoffJob is the subset of a job needed to determine its priority cutoff.
 type cutoffJob interface {
 	PriorityClass() types.PriorityClass
+	Stopping() bool
 }
 
 // nonPreemptibleCutoff is a sentinel value (not a real priority) passed to the
@@ -1484,7 +1485,9 @@ const nonPreemptibleCutoff = math.MaxInt32
 // already saturated by non-preemptible incumbents, since both the rebalance and
 // oversubscribed evictors refuse to evict non-preemptible jobs.
 func priorityCutoffFor(job cutoffJob, scheduledPriority int32) int32 {
-	if job.PriorityClass().Preemptible {
+	// The scheduler does not preempt a job again while it waits for its pod to stop. The job holds
+	// its resources at every priority until the pod stops.
+	if job.PriorityClass().Preemptible && !job.Stopping() {
 		return scheduledPriority
 	}
 	return nonPreemptibleCutoff

@@ -1433,9 +1433,11 @@ func TestPopulateNodeDb(t *testing.T) {
 	tests := map[string]struct {
 		Jobs                    []*jobdb.Job
 		Node                    *internaltypes.Node
+		StopRequest             *jobdb.StopRequest
 		ExpectNodeAdded         bool
 		ExpectNodeUnschedulable bool
 		ExpectNodeOverAllocated bool
+		ExpectNoJobsOnNode      bool
 	}{
 		"empty node": {
 			Jobs:            []*jobdb.Job{},
@@ -1465,6 +1467,21 @@ func TestPopulateNodeDb(t *testing.T) {
 			ExpectNodeUnschedulable: true,
 			ExpectNodeOverAllocated: true,
 		},
+		"jobs that stop for a preemption release the node": {
+			Jobs:               testfixtures.N1Cpu4GiJobs("A", testfixtures.PriorityClass0, 33),
+			Node:               testfixtures.Test32CpuNode(testfixtures.TestPriorities),
+			StopRequest:        &jobdb.StopRequest{Cause: jobdb.StopCausePreemption},
+			ExpectNodeAdded:    true,
+			ExpectNoJobsOnNode: true,
+		},
+		"jobs that stop for a cancellation keep the node": {
+			Jobs:                    testfixtures.N1Cpu4GiJobs("A", testfixtures.PriorityClass0, 33),
+			Node:                    testfixtures.Test32CpuNode(testfixtures.TestPriorities),
+			StopRequest:             &jobdb.StopRequest{Cause: jobdb.StopCauseCancellation},
+			ExpectNodeAdded:         true,
+			ExpectNodeUnschedulable: true,
+			ExpectNodeOverAllocated: true,
+		},
 	}
 
 	for name, tc := range tests {
@@ -1482,6 +1499,9 @@ func TestPopulateNodeDb(t *testing.T) {
 
 			for i, job := range tc.Jobs {
 				tc.Jobs[i] = tc.Jobs[i].WithNewRun("executor-01", tc.Node.GetId(), tc.Node.GetName(), tc.Node.GetPool(), job.PriorityClass().Priority)
+				if tc.StopRequest != nil {
+					tc.Jobs[i] = tc.Jobs[i].WithQueued(false).WithUpdatedRun(tc.Jobs[i].LatestRun().WithStopRequest(tc.StopRequest))
+				}
 			}
 
 			err = populateNodeDb(*schedulingConfig.GetPoolConfig(testfixtures.TestPool), nodeDb, tc.Jobs, []*jobdb.Job{}, []*internaltypes.Node{tc.Node})
@@ -1498,6 +1518,9 @@ func TestPopulateNodeDb(t *testing.T) {
 				expectedJobIds := armadaslices.Map(tc.Jobs, func(job *jobdb.Job) string {
 					return job.Id()
 				})
+				if tc.ExpectNoJobsOnNode {
+					expectedJobIds = []string{}
+				}
 				slices.Sort(expectedJobIds)
 				actualJobIds := node.GetRunningJobIds()
 				slices.Sort(actualJobIds)
@@ -1865,4 +1888,74 @@ func TestCalculateJobSchedulingInfo_UsesAggregateForQueuedDemand(t *testing.T) {
 	// The queued priority class is recorded even though no queued job was scanned.
 	require.True(t, info.inUsePriorityClasses[queuedPc])
 	require.True(t, info.inUsePriorityClasses[runningPc])
+}
+
+func TestCalculateJobSchedulingInfo_JobsInStopping(t *testing.T) {
+	pool := testfixtures.TestPool
+	tests := []struct {
+		name             string
+		stopRequest      *jobdb.StopRequest
+		expectedCpuCount int64
+	}{
+		{name: "a running job holds its resources", expectedCpuCount: 1},
+		{name: "a job that stops for a preemption releases its resources", stopRequest: &jobdb.StopRequest{Cause: jobdb.StopCausePreemption}, expectedCpuCount: 0},
+		{name: "a job that stops for a cancellation holds its resources", stopRequest: &jobdb.StopRequest{Cause: jobdb.StopCauseCancellation}, expectedCpuCount: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			job := testfixtures.Test1Cpu4GiJob("q1", testfixtures.PriorityClass0).
+				WithQueued(false).WithPools([]string{pool}).WithNewRun("executor", "node", "node", pool, 0)
+			if tc.stopRequest != nil {
+				job = job.WithUpdatedRun(job.LatestRun().WithStopRequest(tc.stopRequest))
+			}
+
+			info, err := (&FairSchedulingAlgo{}).calculateJobSchedulingInfo(
+				armadacontext.Background(), map[string]bool{"executor": true}, map[string]*api.Queue{"q1": {Name: "q1"}},
+				[]*jobdb.Job{job}, pool, nil, []string{pool}, nil,
+			)
+			require.NoError(t, err)
+
+			allocated := info.allocatedByQueueAndPriorityClass["q1"][testfixtures.PriorityClass0].GetByNameZeroIfMissing("cpu")
+			demand := info.runningDemandByQueueAndPriorityClass["q1"][testfixtures.PriorityClass0].GetByNameZeroIfMissing("cpu")
+			assert.Equal(t, tc.expectedCpuCount, allocated.Value())
+			assert.Equal(t, tc.expectedCpuCount, demand.Value())
+			assert.Equal(t, []*jobdb.Job{job}, info.jobsByExecutorId["executor"])
+			assert.Equal(t, []*jobdb.Job{job}, info.jobsByPool[pool])
+		})
+	}
+}
+
+func TestFilterLaggingExecutors_IgnoresRunsWithAStopRequest(t *testing.T) {
+	executor := &schedulerobjects.Executor{Id: "executor"}
+	job := testfixtures.Test1Cpu4GiJob("q1", testfixtures.PriorityClass0).
+		WithQueued(false).WithNewRun("executor", "node", "node", testfixtures.TestPool, 0)
+	tests := []struct {
+		name           string
+		job            *jobdb.Job
+		expectedActive []*schedulerobjects.Executor
+	}{
+		{name: "a leased run that the executor does not list makes the executor lag", job: job, expectedActive: []*schedulerobjects.Executor{}},
+		{name: "a run with a stop request does not make the executor lag", job: job.WithUpdatedRun(job.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: jobdb.StopCauseCancellation})), expectedActive: []*schedulerobjects.Executor{executor}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			algo := &FairSchedulingAlgo{schedulingConfig: configuration.SchedulingConfig{MaxUnacknowledgedJobsPerExecutor: 0}}
+			active := algo.filterLaggingExecutors(armadacontext.Background(), []*schedulerobjects.Executor{executor}, map[string][]*jobdb.Job{"executor": {tc.job}})
+			assert.Equal(t, tc.expectedActive, active)
+		})
+	}
+}
+
+func TestReconcilePoolJobs_SkipsGangMembersInStopping(t *testing.T) {
+	failed := createLeasedGangJob("node-1", defaultPool)
+	stopping := withStopRequest(createLeasedGangJob("node-1", defaultPool))
+	jobDb := testfixtures.NewJobDbWithJobs([]*jobdb.Job{failed, stopping})
+
+	result, err := (&FairSchedulingAlgo{clock: clock.NewFakeClock(time.Now())}).reconcilePoolJobs(
+		reconciliationEnabledConfig, jobDb.WriteTxn(), []*FailedReconciliationResult{{Job: failed, Reason: "node deleted"}},
+	)
+	require.NoError(t, err)
+
+	preemptedJobIds := armadaslices.Map(result.PreemptedJobs, func(r *FailedReconciliationResult) string { return r.Job.Id() })
+	assert.Equal(t, []string{failed.Id()}, preemptedJobIds)
 }

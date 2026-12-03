@@ -2221,6 +2221,25 @@ func TestFairsharePreemption_PreemptGangSiblings(t *testing.T) {
 	}
 }
 
+func TestPriorityCutoffFor(t *testing.T) {
+	preemptible := testfixtures.Test1Cpu4GiJob("A", testfixtures.PriorityClass6Preemptible).
+		WithQueued(false).WithNewRun("executor", "node", "node", testfixtures.TestPool, 0)
+	tests := []struct {
+		name     string
+		job      *jobdb.Job
+		expected int32
+	}{
+		{name: "a preemptible job holds its resources up to its priority", job: preemptible, expected: 5},
+		{name: "a non-preemptible job holds its resources at every priority", job: testfixtures.Test1Cpu4GiJob("A", testfixtures.PriorityClass2NonPreemptible), expected: nonPreemptibleCutoff},
+		{name: "a preemptible job that waits for its pod to stop holds its resources at every priority", job: preemptible.WithUpdatedRun(preemptible.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: jobdb.StopCauseCancellation})), expected: nonPreemptibleCutoff},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, priorityCutoffFor(tc.job, 5))
+		})
+	}
+}
+
 func TestCrossPoolScheduling(t *testing.T) {
 	const homePool = "home"
 	const crossPool = "cross"
