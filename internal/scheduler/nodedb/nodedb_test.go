@@ -23,6 +23,7 @@ import (
 	"github.com/armadaproject/armada/internal/scheduler/schedulerobjects"
 	"github.com/armadaproject/armada/internal/scheduler/scheduling/context"
 	"github.com/armadaproject/armada/internal/scheduler/testfixtures"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
 func TestNodeDbSchema(t *testing.T) {
@@ -43,16 +44,6 @@ func TestNodeDbIncludesCrossPoolPriority(t *testing.T) {
 	require.True(t, ok)
 	_, ok = nodeDb.keyIndexByPriority[internaltypes.CrossPoolPriority]
 	require.True(t, ok)
-}
-
-func TestNodeDbPoolSetter(t *testing.T) {
-	nodeDb, err := newNodeDbWithNodes(nil)
-	require.NoError(t, err)
-	// Default (unset) disables cross-pool detection.
-	require.Equal(t, "", nodeDb.GetPool())
-
-	nodeDb.SetPool("gpu")
-	require.Equal(t, "gpu", nodeDb.GetPool())
 }
 
 func TestUrgencyIndexMembership(t *testing.T) {
@@ -323,29 +314,32 @@ func TestNodeBindingEvictionUnbinding(t *testing.T) {
 	assert.Empty(t, unboundNode.EvictedJobRunIds())
 }
 
-// When the NodeDb's pool is set, a job whose run pool differs from it (a cross-pool
-// "away" job) is tracked at CrossPoolPriority so any home job can urgency-preempt it
-// first, regardless of the priority it was bound at. A home job (run pool == NodeDb
-// pool) keeps its real priority, and an unset pool disables cross-pool detection
-// entirely (all jobs treated as home).
+// With PreemptCrossPoolJobsFirst, a job whose run pool differs from the NodeDb's pool (a cross-pool
+// job) is tracked at CrossPoolPriority so any home job can urgency-preempt it first, regardless of
+// the priority it was bound at. A home job (run pool == NodeDb pool) keeps its real priority, and
+// without PreemptCrossPoolJobsFirst every job keeps its real priority.
 func TestBindCrossPoolJobBucketing(t *testing.T) {
 	// The job's run always lives in pool "cpu"; the NodeDb pool determines home/away.
 	const jobRunPool = "cpu"
 	tests := map[string]struct {
-		nodeDbPool       string
-		expectedPriority int32
+		nodeDbPool                string
+		preemptCrossPoolJobsFirst bool
+		expectedPriority          int32
 	}{
-		"away when nodeDb pool differs": {
-			nodeDbPool:       "gpu",
-			expectedPriority: internaltypes.CrossPoolPriority,
+		"cross-pool when nodeDb pool differs": {
+			nodeDbPool:                "gpu",
+			preemptCrossPoolJobsFirst: true,
+			expectedPriority:          internaltypes.CrossPoolPriority,
 		},
 		"home when nodeDb pool matches run pool": {
-			nodeDbPool:       jobRunPool,
-			expectedPriority: testfixtures.TestPriorityClasses[testfixtures.PriorityClass0].Priority,
+			nodeDbPool:                jobRunPool,
+			preemptCrossPoolJobsFirst: true,
+			expectedPriority:          testfixtures.TestPriorityClasses[testfixtures.PriorityClass0].Priority,
 		},
-		"home when nodeDb pool unset (cross-pool detection off)": {
-			nodeDbPool:       "",
-			expectedPriority: testfixtures.TestPriorityClasses[testfixtures.PriorityClass0].Priority,
+		"real priority when preempting cross-pool jobs first is disabled": {
+			nodeDbPool:                "gpu",
+			preemptCrossPoolJobsFirst: false,
+			expectedPriority:          testfixtures.TestPriorityClasses[testfixtures.PriorityClass0].Priority,
 		},
 	}
 	for name, tc := range tests {
@@ -353,9 +347,7 @@ func TestBindCrossPoolJobBucketing(t *testing.T) {
 			node := testfixtures.Test32CpuNode(testfixtures.TestPriorities)
 			nodeDb, err := newNodeDbWithNodes([]*internaltypes.Node{node})
 			require.NoError(t, err)
-			if tc.nodeDbPool != "" {
-				nodeDb.SetPool(tc.nodeDbPool)
-			}
+			nodeDb.ConfigureScheduling(SchedulingOptions{CrossPoolScheduling: CrossPoolScheduling{Pool: tc.nodeDbPool, PreemptCrossPoolJobsFirst: tc.preemptCrossPoolJobsFirst}})
 
 			entry, err := nodeDb.GetNode(node.GetId())
 			require.NoError(t, err)
@@ -2227,5 +2219,237 @@ func TestFairsharePreemption_PreemptGangSiblings(t *testing.T) {
 				assert.Nil(t, evicted, "preempted job %s should no longer be in the evicted index", jobId)
 			}
 		})
+	}
+}
+
+func TestPriorityCutoffFor(t *testing.T) {
+	preemptible := testfixtures.Test1Cpu4GiJob("A", testfixtures.PriorityClass6Preemptible).
+		WithQueued(false).WithNewRun("executor", "node", "node", testfixtures.TestPool, 0)
+	tests := []struct {
+		name     string
+		job      *jobdb.Job
+		expected int32
+	}{
+		{name: "a preemptible job holds its resources up to its priority", job: preemptible, expected: 5},
+		{name: "a non-preemptible job holds its resources at every priority", job: testfixtures.Test1Cpu4GiJob("A", testfixtures.PriorityClass2NonPreemptible), expected: nonPreemptibleCutoff},
+		{
+			name:     "a preemptible job that waits for its pod to stop holds its resources at every priority",
+			job:      preemptible.WithUpdatedRun(preemptible.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION})),
+			expected: nonPreemptibleCutoff,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, priorityCutoffFor(tc.job, 5))
+		})
+	}
+}
+
+func TestCrossPoolScheduling(t *testing.T) {
+	const homePool = "home"
+	const crossPool = "cross"
+	crossPoolTaint := v1.Taint{Key: "largeJobsOnly", Value: "true", Effect: v1.TaintEffectNoSchedule}
+	crossPoolToleration := v1.Toleration{Key: "largeJobsOnly", Operator: v1.TolerationOpExists, Effect: v1.TaintEffectNoSchedule}
+	restrictedEligibility := &CrossPoolEligibility{
+		Rules:       []schedulerconfig.CrossPoolSchedulingEligibilityRule{{PriorityClass: testfixtures.PriorityClass6Preemptible}},
+		Tolerations: []v1.Toleration{crossPoolToleration},
+	}
+
+	tests := map[string]struct {
+		nodePool             string
+		taintNode            bool
+		eligibility          *CrossPoolEligibility
+		jobPriorityClassName string
+		expectScheduled      bool
+		expectedExclusions   map[string]int
+	}{
+		"non-eligible job is not placed on a cross-pool node": {
+			nodePool:             crossPool,
+			eligibility:          restrictedEligibility,
+			jobPriorityClassName: testfixtures.PriorityClass2NonPreemptible,
+			expectScheduled:      false,
+			expectedExclusions:   map[string]int{notEligibleForCrossPoolScheduling: 1},
+		},
+		"eligible job is placed on a cross-pool node": {
+			nodePool:             crossPool,
+			eligibility:          restrictedEligibility,
+			jobPriorityClassName: testfixtures.PriorityClass6Preemptible,
+			expectScheduled:      true,
+		},
+		"eligible job tolerates a tainted cross-pool node": {
+			nodePool:             crossPool,
+			taintNode:            true,
+			eligibility:          restrictedEligibility,
+			jobPriorityClassName: testfixtures.PriorityClass6Preemptible,
+			expectScheduled:      true,
+		},
+		"non-eligible job is placed on a home node": {
+			nodePool:             homePool,
+			eligibility:          restrictedEligibility,
+			jobPriorityClassName: testfixtures.PriorityClass2NonPreemptible,
+			expectScheduled:      true,
+		},
+		"non-eligible job does not get the cross-pool tolerations": {
+			nodePool:             homePool,
+			taintNode:            true,
+			eligibility:          restrictedEligibility,
+			jobPriorityClassName: testfixtures.PriorityClass2NonPreemptible,
+			expectScheduled:      false,
+		},
+		"any job is placed on a cross-pool node without eligibility (deprecated awayPools)": {
+			nodePool:             crossPool,
+			eligibility:          nil,
+			jobPriorityClassName: testfixtures.PriorityClass2NonPreemptible,
+			expectScheduled:      true,
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			node := testfixtures.Test32CpuNodeInPool(tc.nodePool)
+			if tc.taintNode {
+				node = testfixtures.TestNodeFactory.AddTaints([]*internaltypes.Node{node}, []v1.Taint{crossPoolTaint})[0]
+			}
+			nodeDb, err := newNodeDbWithNodes(nil)
+			require.NoError(t, err)
+			nodeDb.ConfigureScheduling(SchedulingOptions{CrossPoolScheduling: CrossPoolScheduling{Pool: homePool, Eligibility: tc.eligibility}})
+			txn := nodeDb.Txn(true)
+			defer txn.Abort()
+			require.NoError(t, nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, nil, node))
+
+			jctx := context.JobSchedulingContextFromJob(testfixtures.Test1Cpu4GiJob(testfixtures.TestQueue, tc.jobPriorityClassName))
+			gctx := context.NewGangSchedulingContext([]*context.JobSchedulingContext{jctx})
+
+			ok, _, err := nodeDb.ScheduleManyWithTxn(txn, gctx)
+			require.NoError(t, err)
+
+			require.Equal(t, tc.expectScheduled, ok)
+			if !tc.expectScheduled {
+				assert.Empty(t, jctx.AdditionalTolerations)
+				for reason, count := range tc.expectedExclusions {
+					assert.Equal(t, count, jctx.PodSchedulingContext.NumExcludedNodesByReason[reason], reason)
+				}
+				return
+			}
+			assert.Equal(t, node.GetId(), jctx.PodSchedulingContext.NodeId)
+			if tc.nodePool == crossPool && tc.eligibility != nil {
+				assert.Contains(t, jctx.AdditionalTolerations, crossPoolToleration)
+			}
+		})
+	}
+}
+
+func TestCrossPoolScheduling_FairSharePreemptionOntoCrossPoolNode(t *testing.T) {
+	const homePool = "home"
+	tests := map[string]struct {
+		newJobPriorityClass string
+		expectScheduled     bool
+	}{
+		"eligible job can fair-share preempt onto a cross-pool node": {
+			newJobPriorityClass: testfixtures.PriorityClass2,
+			expectScheduled:     true,
+		},
+		"non-eligible job cannot fair-share preempt onto a cross-pool node": {
+			newJobPriorityClass: testfixtures.PriorityClass2NonPreemptible,
+			expectScheduled:     false,
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			nodeDb, err := newNodeDbWithNodes(nil)
+			require.NoError(t, err)
+			// Disable urgency-based preemption so that fair-share preemption is the only preemption method available
+			nodeDb.ConfigureScheduling(SchedulingOptions{
+				DisableUrgencyScheduling: true,
+				CrossPoolScheduling: CrossPoolScheduling{
+					Pool: homePool,
+					Eligibility: &CrossPoolEligibility{
+						Rules: []schedulerconfig.CrossPoolSchedulingEligibilityRule{{PriorityClass: testfixtures.PriorityClass2}},
+					},
+				},
+			})
+
+			// The home node is fully allocated to lower-priority jobs that are not evicted, so the incoming job
+			// passes the job-priority check on it, but can only be placed by fair-share preempting the evicted
+			// jobs on the cross-pool node.
+			txn := nodeDb.Txn(true)
+			homeNode := testfixtures.Test32CpuNodeInPool(homePool)
+			require.NoError(t, nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, testfixtures.N1Cpu4GiJobs("A", testfixtures.PriorityClass1, 32), homeNode))
+			crossPoolNode := testfixtures.Test32CpuNodeInPool("cross")
+			evictedJobs := testfixtures.N1Cpu4GiJobs("A", testfixtures.PriorityClass1, 32)
+			require.NoError(t, nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, evictedJobs, crossPoolNode))
+			txn.Commit()
+
+			crossPoolNode, err = nodeDb.GetNode(crossPoolNode.GetId())
+			require.NoError(t, err)
+			evictedNode, err := nodeDb.EvictJobsFromNode(evictedJobs, crossPoolNode)
+			require.NoError(t, err)
+
+			txn = nodeDb.Txn(true)
+			require.NoError(t, nodeDb.UpsertWithTxn(txn, evictedNode))
+			for i, job := range evictedJobs {
+				evictedJctx := context.JobSchedulingContextFromJob(job)
+				evictedJctx.SetAssignedNode(evictedNode)
+				require.NoError(t, nodeDb.AddEvictedJobSchedulingContextWithTxn(txn, i, evictedJctx))
+			}
+			txn.Commit()
+
+			jctx := context.JobSchedulingContextFromJob(testfixtures.Test1Cpu4GiJob("B", tc.newJobPriorityClass))
+			gctx := context.NewGangSchedulingContext([]*context.JobSchedulingContext{jctx})
+
+			txn = nodeDb.Txn(true)
+			defer txn.Abort()
+			ok, _, err := nodeDb.ScheduleManyWithTxn(txn, gctx)
+			require.NoError(t, err)
+
+			require.Equal(t, tc.expectScheduled, ok)
+			if tc.expectScheduled {
+				assert.Equal(t, crossPoolNode.GetId(), jctx.PodSchedulingContext.NodeId)
+				assert.Equal(t, context.ScheduledWithFairSharePreemption, jctx.PodSchedulingContext.SchedulingMethod)
+			}
+		})
+	}
+}
+
+// BenchmarkSelectNodeForNonEligibleJobWithManyCrossPoolNodes measures a job that is not eligible for cross-pool
+// scheduling when the NodeDb holds many untainted nodes of another pool, none of which it may use.
+func BenchmarkSelectNodeForNonEligibleJobWithManyCrossPoolNodes(b *testing.B) {
+	nodes := make([]*internaltypes.Node, 10000)
+	for i := range nodes {
+		nodes[i] = testfixtures.Test32CpuNodeInPool("cross")
+	}
+	nodeDb, err := NewNodeDb(
+		testfixtures.TestPriorityClasses,
+		testfixtures.TestResources,
+		testfixtures.TestIndexedTaints,
+		testfixtures.TestIndexedNodeLabels,
+		testfixtures.TestWellKnownNodeTypes,
+		testfixtures.TestResourceListFactory,
+	)
+	require.NoError(b, err)
+	nodeDb.ConfigureScheduling(SchedulingOptions{
+		CrossPoolScheduling: CrossPoolScheduling{
+			Pool: "home",
+			Eligibility: &CrossPoolEligibility{
+				Rules: []schedulerconfig.CrossPoolSchedulingEligibilityRule{{PriorityClass: testfixtures.PriorityClass6Preemptible}},
+			},
+		},
+	})
+	txn := nodeDb.Txn(true)
+	for _, node := range nodes {
+		require.NoError(b, nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, nil, node))
+	}
+	txn.Commit()
+	job := testfixtures.Test1Cpu4GiJob(testfixtures.TestQueue, testfixtures.PriorityClass2NonPreemptible)
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		jctx := context.JobSchedulingContextFromJob(job)
+		txn := nodeDb.Txn(false)
+		node, _, err := nodeDb.SelectNodeForJobWithTxn(txn, jctx)
+		require.NoError(b, err)
+		require.Nil(b, node)
+		txn.Abort()
 	}
 }

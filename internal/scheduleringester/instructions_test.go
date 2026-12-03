@@ -103,7 +103,7 @@ func TestConvertEventSequence(t *testing.T) {
 		},
 		"job run succeeded": {
 			events:   []*armadaevents.EventSequence_Event{f.JobRunSucceeded},
-			expected: []DbOperation{MarkRunsSucceeded{f.RunId: f.BaseTime}},
+			expected: []DbOperation{MarkRunsSucceeded{f.RunId: {JobId: f.JobId, Time: f.BaseTime}}},
 		},
 		"job run pending": {
 			events:   []*armadaevents.EventSequence_Event{f.Assigned},
@@ -145,7 +145,7 @@ func TestConvertEventSequence(t *testing.T) {
 					JobID: f.JobId,
 					Error: protoutil.MustMarshallAndCompress(f.LeaseReturned.GetJobRunErrors().Errors[0], compressor),
 				}},
-				MarkRunsFailed{f.RunId: &JobRunFailed{LeaseReturned: true, RunAttempted: true, FailureTime: f.BaseTime}},
+				MarkRunsFailed{f.RunId: &JobRunFailed{JobId: f.JobId, LeaseReturned: true, RunAttempted: true, FailureTime: f.BaseTime}},
 			},
 		},
 		"job failed": {
@@ -156,7 +156,7 @@ func TestConvertEventSequence(t *testing.T) {
 					JobID: f.JobId,
 					Error: protoutil.MustMarshallAndCompress(f.JobRunFailed.GetJobRunErrors().Errors[0], compressor),
 				}},
-				MarkRunsFailed{f.RunId: &JobRunFailed{LeaseReturned: false, RunAttempted: true, FailureTime: f.BaseTime}},
+				MarkRunsFailed{f.RunId: &JobRunFailed{JobId: f.JobId, LeaseReturned: false, RunAttempted: true, FailureTime: f.BaseTime}},
 			},
 		},
 		"job errors terminal": {
@@ -278,6 +278,18 @@ func TestConvertEventSequence(t *testing.T) {
 				MarkJobsValidated{f.JobId: []string{"cpu"}},
 			},
 		},
+		"job run stop requested": {
+			events: []*armadaevents.EventSequence_Event{f.JobRunStopRequested},
+			expected: []DbOperation{
+				MarkRunsStopRequested{f.RunId: protoutil.MustMarshall(f.JobRunStopRequested.GetJobRunStopRequested())},
+			},
+		},
+		"job run stopped": {
+			events: []*armadaevents.EventSequence_Event{f.JobRunStopped},
+			expected: []DbOperation{
+				MarkRunsStopped{f.RunId: {JobId: f.JobId, Time: f.BaseTime}},
+			},
+		},
 		"PositionMarker": {
 			events: []*armadaevents.EventSequence_Event{f.PartitionMarker},
 			expected: []DbOperation{
@@ -306,10 +318,10 @@ func TestConvertEventSequence(t *testing.T) {
 			events: multipleEventsMultipleTimeStamps(),
 			expected: []DbOperation{
 				MarkJobsCancelled{f.JobId: f.BaseTime},
-				MarkRunsSucceeded{f.RunId: f.BaseTime},
+				MarkRunsSucceeded{f.RunId: {JobId: f.JobId, Time: f.BaseTime}},
 				MarkRunsRunning{f.RunId: f.BaseTime},
 				MarkJobsCancelled{f.JobId: f.BaseTime.Add(time.Hour)},
-				MarkRunsSucceeded{f.RunId: f.BaseTime.Add(time.Hour)},
+				MarkRunsSucceeded{f.RunId: {JobId: f.JobId, Time: f.BaseTime.Add(time.Hour)}},
 			},
 		},
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/armadaproject/armada/internal/scheduler/scheduling/fairness"
 	"github.com/armadaproject/armada/internal/scheduler/testfixtures"
 	"github.com/armadaproject/armada/pkg/api"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
 var (
@@ -80,7 +81,9 @@ func TestSchedule_NodeChecks(t *testing.T) {
 				require.True(t, sctx.FairsharePreemptionLimiter.AllowN(sctx.Started, 1))
 			}
 			schedContext := &SchedulingContext{Sctx: sctx, Queues: map[string]*QueueContext{}}
-			nodeScheduler := NewPreemptingNodeScheduler(jobDb.ReadTxn(), nil, nil, false)
+			nodeDb, err := NewNodeDb(testfixtures.TestSchedulingConfig())
+			require.NoError(t, err)
+			nodeScheduler := NewPreemptingNodeScheduler(jobDb.ReadTxn(), nodeDb, nil, false)
 
 			result, err := nodeScheduler.Schedule(schedContext, jctx, tc.node)
 			assert.NoError(t, err)
@@ -174,7 +177,7 @@ func TestSchedule_JobChecks(t *testing.T) {
 			jctx := context.JobSchedulingContextFromJob(jobToSchedule)
 			nodeDb, err := NewNodeDb(testfixtures.TestSchedulingConfig())
 			require.NoError(t, err)
-			nodeDb.SetPool(testfixtures.TestPool)
+			nodeDb.ConfigureScheduling(nodedb.SchedulingOptions{CrossPoolScheduling: nodedb.CrossPoolScheduling{Pool: testfixtures.TestPool, PreemptCrossPoolJobsFirst: true}})
 			nodeDbTxn := nodeDb.Txn(true)
 			err = nodeDb.CreateAndInsertWithJobDbJobsWithTxn(nodeDbTxn, []*jobdb.Job{tc.existingJob}, node.DeepCopyNilKeys())
 			require.NoError(t, err)
@@ -494,7 +497,7 @@ func TestSchedule_PreemptsExpectedJobs(t *testing.T) {
 
 			nodeDb, err := NewNodeDb(testfixtures.TestSchedulingConfig())
 			require.NoError(t, err)
-			nodeDb.SetPool(testfixtures.TestPool)
+			nodeDb.ConfigureScheduling(nodedb.SchedulingOptions{CrossPoolScheduling: nodedb.CrossPoolScheduling{Pool: testfixtures.TestPool, PreemptCrossPoolJobsFirst: true}})
 			nodeDbTxn := nodeDb.Txn(true)
 			err = nodeDb.CreateAndInsertWithJobDbJobsWithTxn(nodeDbTxn, allJobsOnNode, node.DeepCopyNilKeys())
 			require.NoError(t, err)
@@ -615,6 +618,23 @@ func TestSchedule_Errors_WhenInformationMissingFromState(t *testing.T) {
 	assert.True(t, result.scheduled)
 }
 
+func TestPreemptingNodeScheduler_IsJobPreemptionCandidate(t *testing.T) {
+	running := createTestCpuJob("A", 1).WithQueued(false).WithNewRun("executor", "node", "node", testfixtures.TestPool, 0)
+	tests := []struct {
+		name     string
+		job      *jobdb.Job
+		expected bool
+	}{
+		{name: "a running preemptible job is a candidate", job: running, expected: true},
+		{name: "a job in Stopping is not a candidate", job: running.WithUpdatedRun(running.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION})), expected: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, (&PreemptingNodeScheduler{}).isJobPreemptionCandidate(tc.job, nil))
+		})
+	}
+}
+
 func TestIsTooLargeToEvict(t *testing.T) {
 	job := testfixtures.Test1Cpu4GiJob("test", testfixtures.PriorityClass1)
 
@@ -651,6 +671,7 @@ func TestSchedule_GangPreemption(t *testing.T) {
 		sibling               *jobdb.Job
 		disableGangPreemption bool
 		siblingEvicted        bool
+		siblingStopping       bool
 		higherPriority        bool
 		expectPreemptions     int
 	}{
@@ -672,6 +693,9 @@ func TestSchedule_GangPreemption(t *testing.T) {
 		"evicted sibling prevents preemption": {
 			sibling: gang[1], siblingEvicted: true,
 		},
+		"a stopping sibling leaves the other member preemptible": {
+			sibling: gang[1], siblingStopping: true, expectPreemptions: 1,
+		},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -684,6 +708,9 @@ func TestSchedule_GangPreemption(t *testing.T) {
 				siblingPriority = testfixtures.TestPriorityClasses[testfixtures.PriorityClass3].Priority
 			}
 			sibling := tc.sibling.WithNewRun(nodes[1].GetExecutor(), nodes[1].GetId(), nodes[1].GetName(), testfixtures.TestPool, siblingPriority)
+			if tc.siblingStopping {
+				sibling = sibling.WithQueued(false).WithUpdatedRun(sibling.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION}))
+			}
 			jobs := []*jobdb.Job{local, sibling}
 			jobDb := testfixtures.NewJobDbWithJobs(jobs)
 			nodeDb, err := NewNodeDb(testfixtures.TestSchedulingConfig())

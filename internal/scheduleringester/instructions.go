@@ -189,6 +189,10 @@ func (c *JobSetEventsInstructionConverter) dbOperationsFromEventSequence(es *arm
 			operationsFromEvent, err = c.handleJobRunAssigned(event.GetJobRunAssigned(), eventTime)
 		case *armadaevents.EventSequence_Event_JobValidated:
 			operationsFromEvent, err = c.handleJobValidated(event.GetJobValidated())
+		case *armadaevents.EventSequence_Event_JobRunStopRequested:
+			operationsFromEvent, err = c.handleJobRunStopRequested(event.GetJobRunStopRequested())
+		case *armadaevents.EventSequence_Event_JobRunStopped:
+			operationsFromEvent, err = c.handleJobRunStopped(event.GetJobRunStopped(), eventTime)
 		case *armadaevents.EventSequence_Event_ReprioritisedJob,
 			*armadaevents.EventSequence_Event_ResourceUtilisation,
 			*armadaevents.EventSequence_Event_JobRunCancelled,
@@ -330,7 +334,19 @@ func (c *JobSetEventsInstructionConverter) handleJobRunRunning(jobRunRunning *ar
 
 func (c *JobSetEventsInstructionConverter) handleJobRunSucceeded(jobRunSucceeded *armadaevents.JobRunSucceeded, successTime time.Time) ([]DbOperation, error) {
 	runId := jobRunSucceeded.RunId
-	return []DbOperation{MarkRunsSucceeded{runId: successTime}}, nil
+	return []DbOperation{MarkRunsSucceeded{runId: RunEnd{JobId: jobRunSucceeded.JobId, Time: successTime}}}, nil
+}
+
+func (c *JobSetEventsInstructionConverter) handleJobRunStopRequested(stopRequested *armadaevents.JobRunStopRequested) ([]DbOperation, error) {
+	stopRequest, err := proto.Marshal(stopRequested)
+	if err != nil {
+		return nil, errors.WithStack(err)
+	}
+	return []DbOperation{MarkRunsStopRequested{stopRequested.RunId: stopRequest}}, nil
+}
+
+func (c *JobSetEventsInstructionConverter) handleJobRunStopped(stopped *armadaevents.JobRunStopped, stopTime time.Time) ([]DbOperation, error) {
+	return []DbOperation{MarkRunsStopped{stopped.RunId: RunEnd{JobId: stopped.JobId, Time: stopTime}}}, nil
 }
 
 func (c *JobSetEventsInstructionConverter) handleJobRunPreempted(jobRunPreempted *armadaevents.JobRunPreempted, preemptedTime time.Time) ([]DbOperation, error) {
@@ -365,6 +381,7 @@ func (c *JobSetEventsInstructionConverter) handleJobRunErrors(jobRunErrors *arma
 				runAttempted = runError.GetPodLeaseReturned().RunAttempted
 			}
 			markRunsFailed[runId] = &JobRunFailed{
+				JobId:         jobId,
 				LeaseReturned: runError.GetPodLeaseReturned() != nil,
 				RunAttempted:  runAttempted,
 				FailureTime:   failureTime,

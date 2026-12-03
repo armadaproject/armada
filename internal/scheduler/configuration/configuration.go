@@ -403,6 +403,12 @@ const (
 	WildCardWellKnownNodeTypeValue                      = "*"
 	InvalidAwayNodeTypeConditionOperatorErrorMessage    = "away node type condition has invalid operator; must be one of >, <, =="
 	PreemptionRateLimitWithMarketSchedulingErrorMessage = "preemption rate limit is not supported with market scheduling enabled on the same pool"
+	AwayPoolsWithCrossPoolSchedulingErrorMessage        = "awayPools is deprecated and cannot be set together with crossPoolScheduling"
+	CrossPoolSchedulingWithoutPoolsErrorMessage         = "crossPoolScheduling must list at least one pool"
+	CrossPoolSchedulingInvalidPoolErrorMessage          = "crossPoolScheduling pool must be listed once, and be a pool listed before this pool in scheduling.pools, so it is scheduled first"
+	CrossPoolSchedulingInvalidTolerationErrorMessage    = "crossPoolScheduling toleration must have a key, operator Exists (without a value) or Equal, effect NoSchedule, and no tolerationSeconds"
+	CrossPoolSchedulingWithoutEligibilityErrorMessage   = "crossPoolScheduling must list at least one eligibility rule"
+	CrossPoolSchedulingUnknownPriorityClassErrorMessage = "crossPoolScheduling eligibility rule refers to an unknown priority class"
 )
 
 // ResourceType represents a resource the scheduler indexes for efficient lookup.
@@ -432,8 +438,14 @@ type WellKnownNodeType struct {
 }
 
 type PoolConfig struct {
-	Name                         string `validate:"required"`
-	AwayPools                    []AwayPoolConfig
+	Name string `validate:"required"`
+	// Deprecated: use CrossPoolScheduling.
+	// Jobs of this pool may be scheduled onto the nodes of these pools, with no eligibility rules and no added tolerations.
+	AwayPools []AwayPoolConfig
+	// If set, eligible jobs of this pool may be scheduled onto the nodes of other pools in this pool's scheduling round.
+	// Unrelated to DisableAwayScheduling and priority class AwayNodeTypes, which control the separate "away" pass
+	// onto well-known node types after home placement fails.
+	CrossPoolScheduling          *CrossPoolSchedulingConfig
 	ProtectedFractionOfFairShare *float64
 	// Optional fair-share hierarchy for this pool.
 	ExperimentalHierarchicalQueues *HierarchicalQueuesConfig
@@ -505,13 +517,38 @@ func (a *AwayPoolConfig) UnmarshalConfigString(text string) error {
 	return nil
 }
 
-// AwayPoolNames returns the names of the away pools configured for this pool.
-func (p PoolConfig) AwayPoolNames() []string {
+// GetCrossPoolSchedulingPools returns the pools whose nodes jobs of this pool may be scheduled onto,
+// from CrossPoolScheduling or the deprecated AwayPools.
+func (p PoolConfig) GetCrossPoolSchedulingPools() []string {
+	if p.CrossPoolScheduling != nil {
+		return p.CrossPoolScheduling.Pools
+	}
 	names := make([]string, len(p.AwayPools))
 	for i, ap := range p.AwayPools {
 		names[i] = ap.Name
 	}
 	return names
+}
+
+// CrossPoolSchedulingConfig lets eligible jobs of a pool be scheduled onto the nodes of other pools.
+// The other pools' nodes are considered alongside the pool's own nodes, in the same pass of the pool's scheduling round.
+// The other pools are scheduled earlier in the round, and preempt these jobs ahead of their own jobs.
+// Jobs that are not eligible are never placed on the other pools' nodes.
+type CrossPoolSchedulingConfig struct {
+	// Pools whose nodes eligible jobs of this pool may be scheduled onto.
+	Pools []string
+	// Tolerations added to eligible jobs, so they can be scheduled onto the NoSchedule-tainted nodes of the other pools.
+	// They are added wherever the job is placed, including this pool's own nodes, and become part of the job's pod spec.
+	Tolerations []v1.Toleration
+	// A job is eligible if it matches at least one rule.
+	Eligibility []CrossPoolSchedulingEligibilityRule
+}
+
+// CrossPoolSchedulingEligibilityRule matches jobs that may be scheduled onto the nodes of other pools.
+// Non-preemptible jobs may be made eligible, but the other pools cannot preempt them to reclaim their nodes.
+type CrossPoolSchedulingEligibilityRule struct {
+	// Name of the priority class of the matching jobs.
+	PriorityClass string
 }
 
 type AwayPoolConfig struct {

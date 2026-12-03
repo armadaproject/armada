@@ -9,13 +9,16 @@ import (
 	koTaint "github.com/armadaproject/armada/internal/scheduler/kubernetesobjects/taint"
 )
 
-// NodeType represents a particular combination of taints and labels.
+// NodeType represents a particular combination of pool, taints and labels.
 // The scheduler groups nodes by node type. When assigning pods to nodes,
 // the scheduler only considers nodes with a NodeType for which the taints and labels match.
 // Its fields should be immutable! Do not change these!
 type NodeType struct {
 	// Unique identifier. Used for map lookup.
 	id uint64
+	// Pool of the nodes of this node type.
+	// Part of the node type so that jobs not eligible for cross-pool scheduling can exclude other pools' nodes up front.
+	pool string
 	// Kubernetes taints.
 	// To reduce the number of distinct node types,
 	// may contain only a subset of the taints of the node the node type is created from.
@@ -32,6 +35,10 @@ type NodeType struct {
 
 func (m *NodeType) GetId() uint64 {
 	return m.id
+}
+
+func (m *NodeType) GetPool() string {
+	return m.pool
 }
 
 func (m *NodeType) GetTaints() []v1.Taint {
@@ -65,7 +72,7 @@ type (
 	labelsFilterFunc func(key, value string) bool
 )
 
-func NewNodeType(taints []v1.Taint, labels map[string]string, indexedTaints map[string]bool, indexedLabels map[string]bool) *NodeType {
+func NewNodeType(pool string, taints []v1.Taint, labels map[string]string, indexedTaints map[string]bool, indexedLabels map[string]bool) *NodeType {
 	if taints == nil {
 		taints = make([]v1.Taint, 0)
 	}
@@ -116,23 +123,26 @@ func NewNodeType(taints []v1.Taint, labels map[string]string, indexedTaints map[
 	}
 
 	return &NodeType{
-		id:                 nodeTypeIdFromTaintsAndLabels(taints, labels, unsetIndexedLabels),
+		id:                 nodeTypeIdFromPoolTaintsAndLabels(pool, taints, labels, unsetIndexedLabels),
+		pool:               pool,
 		taints:             taints,
 		labels:             labels,
 		unsetIndexedLabels: unsetIndexedLabels,
 	}
 }
 
-// nodeTypeIdFromTaintsAndLabels generates a id unique for each combination of taints, labels, and unset labels.
+// nodeTypeIdFromPoolTaintsAndLabels generates a id unique for each combination of pool, taints, labels, and unset labels.
 // The id is based on the fnv1a hash. Hash collisions do not affect correctness, only the efficiency of sorting out nodes.
 //
 // We separate taints/labels by $, labels and values by =, and and groups by &,
 // since these characters are not allowed in taints and labels; see
 // https://kubernetes.io/docs/concepts/overview/working-with-objects/labels/#syntax-and-character-set
 // https://man.archlinux.org/man/community/kubectl/kubectl-taint.1.en
-func nodeTypeIdFromTaintsAndLabels(taints []v1.Taint, labels, unsetIndexedLabels map[string]string) uint64 {
+func nodeTypeIdFromPoolTaintsAndLabels(pool string, taints []v1.Taint, labels, unsetIndexedLabels map[string]string) uint64 {
 	// TODO: We should test this function to ensure there are no collisions. And that the string is never empty.
 	h := fnv1a.Init64
+	h = fnv1a.AddString64(h, pool)
+	h = fnv1a.AddString64(h, "&")
 	for _, taint := range taints {
 		h = fnv1a.AddString64(h, taint.Key)
 		h = fnv1a.AddString64(h, "=")

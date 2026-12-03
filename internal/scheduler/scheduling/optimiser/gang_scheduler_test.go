@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/exp/maps"
 	"golang.org/x/exp/slices"
+	v1 "k8s.io/api/core/v1"
 
 	"github.com/armadaproject/armada/internal/common/armadacontext"
 	armadaslices "github.com/armadaproject/armada/internal/common/slices"
@@ -719,6 +720,75 @@ func TestFairnessOptimisingScheduler_ReducePreemptions_SharedNode(t *testing.T) 
 	}
 	require.Len(t, gangsToPreempt, 1)
 	assert.Equal(t, runningJobs[1].Id(), gangsToPreempt[0].preemptedSiblingJobId)
+}
+
+func TestFairnessOptimisingScheduler_AddedTolerations(t *testing.T) {
+	largeJobsOnlyToleration := v1.Toleration{Key: "largeJobsOnly", Operator: v1.TolerationOpEqual, Value: "true", Effect: v1.TaintEffectNoSchedule}
+	tests := map[string]struct {
+		defaultTolerations   []v1.Toleration
+		crossPoolTolerations []v1.Toleration
+		job                  *jobdb.Job
+		expectScheduled      bool
+		expectedTolerations  []v1.Toleration
+	}{
+		"eligible job preempts on tainted cross-pool node and keeps the tolerations for its lease": {
+			crossPoolTolerations: []v1.Toleration{largeJobsOnlyToleration},
+			job:                  testfixtures.Test16Cpu128GiJob("A", testfixtures.PriorityClass1),
+			expectScheduled:      true,
+			expectedTolerations:  []v1.Toleration{largeJobsOnlyToleration},
+		},
+		"default tolerations let the job preempt on the tainted node and are kept for its lease": {
+			defaultTolerations:  []v1.Toleration{largeJobsOnlyToleration},
+			job:                 testfixtures.Test16Cpu128GiJob("A", testfixtures.PriorityClass1),
+			expectScheduled:     true,
+			expectedTolerations: []v1.Toleration{largeJobsOnlyToleration},
+		},
+		"without added tolerations the taint blocks the cross-pool node": {
+			job:             testfixtures.Test16Cpu128GiJob("A", testfixtures.PriorityClass1),
+			expectScheduled: false,
+		},
+		"tolerations are removed when the job does not fit": {
+			crossPoolTolerations: []v1.Toleration{largeJobsOnlyToleration},
+			job:                  createTestCpuJobWithPriorityClass("A", 33, testfixtures.PriorityClass1),
+			expectScheduled:      false,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			queues := armadaslices.Concatenate(testfixtures.SingleQueuePriorityOne("A"), testfixtures.SingleQueuePriorityOne("B"))
+			crossPoolNode := testfixtures.WithLargeJobsOnlyTaint(testfixtures.Test32CpuNodeInPool("lender"))
+			runningJobs := markedScheduledOnNode(testfixtures.N16Cpu128GiJobs("B", testfixtures.PriorityClass1, 2), crossPoolNode)
+			jobDb := testfixtures.NewJobDbWithJobs(append(runningJobs, tc.job))
+			nodeDb, err := NewNodeDb(testfixtures.TestSchedulingConfig())
+			require.NoError(t, err)
+			nodeDb.ConfigureScheduling(nodedb.SchedulingOptions{DefaultTolerations: tc.defaultTolerations, CrossPoolScheduling: nodedb.CrossPoolScheduling{
+				Pool: testfixtures.TestPool,
+				Eligibility: &nodedb.CrossPoolEligibility{
+					Rules:       []configuration.CrossPoolSchedulingEligibilityRule{{PriorityClass: testfixtures.PriorityClass1}},
+					Tolerations: tc.crossPoolTolerations,
+				},
+			}})
+			txn := nodeDb.Txn(true)
+			require.NoError(t, nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, runningJobs, crossPoolNode.DeepCopyNilKeys()))
+			txn.Commit()
+
+			jobDbTxn := jobDb.ReadTxn()
+			nodeScheduler := NewPreemptingNodeScheduler(jobDbTxn, nodeDb, nil, false)
+			gangScheduler := NewFairnessOptimisingScheduler(nodeScheduler, jobDbTxn, nodeDb, -100000, false)
+			sctx := createSctx(t, testfixtures.CpuMem("32", "256Gi"), queues, map[string][]*jobdb.Job{"B": runningJobs})
+			jctx := context.JobSchedulingContextFromJob(tc.job)
+			gctx := context.NewGangSchedulingContext([]*context.JobSchedulingContext{jctx})
+
+			scheduled, _, _, err := gangScheduler.Schedule(armadacontext.Background(), gctx, sctx)
+
+			require.NoError(t, err)
+			require.Equal(t, tc.expectScheduled, scheduled)
+			assert.ElementsMatch(t, tc.expectedTolerations, jctx.AdditionalTolerations)
+			if tc.expectScheduled {
+				assert.Equal(t, crossPoolNode.GetId(), jctx.PodSchedulingContext.NodeId)
+			}
+		})
+	}
 }
 
 func createSctx(t *testing.T, totalResource internaltypes.ResourceList, queues []*api.Queue, runningJobsByQueue map[string][]*jobdb.Job) *context.SchedulingContext {

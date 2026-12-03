@@ -13,6 +13,18 @@ func TestNodeType_GetId(t *testing.T) {
 	assert.True(t, nodeType.GetId() != 0)
 }
 
+func TestNodeType_IdDiffersByPool(t *testing.T) {
+	taints := []v1.Taint{{Key: "taint1", Value: "value1", Effect: v1.TaintEffectNoSchedule}}
+	indexedTaints := map[string]bool{"taint1": true}
+
+	cpuNodeType := NewNodeType("cpu", taints, nil, indexedTaints, nil)
+	l4NodeType := NewNodeType("l4", taints, nil, indexedTaints, nil)
+
+	assert.NotEqual(t, cpuNodeType.GetId(), l4NodeType.GetId())
+	assert.Equal(t, "cpu", cpuNodeType.GetPool())
+	assert.Equal(t, cpuNodeType.GetId(), NewNodeType("cpu", taints, nil, indexedTaints, nil).GetId())
+}
+
 func TestNodeType_GetTaints(t *testing.T) {
 	nodeType := makeSut()
 
@@ -84,6 +96,7 @@ func makeSut() *NodeType {
 	}
 
 	return NewNodeType(
+		"pool",
 		taints,
 		labels,
 		map[string]bool{"taint1": true, "taint2": true, "taint3": true},

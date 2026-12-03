@@ -302,9 +302,12 @@ func (r *AsyncSchedulingRunner) IsAsync() bool { return true }
 // reconcile validates an async scheduling result against the current txn,
 // dropping decisions that are no longer valid (e.g. job no longer queued, preempted job was cancelled etc)
 func (r *AsyncSchedulingRunner) reconcile(ctx *armadacontext.Context, txn *jobdb.Txn, result *scheduling.SchedulerResult) (*scheduling.SchedulerResult, error) {
+	// Pools share nodes through away scheduling, so a node that a victim of one pool still holds blocks
+	// the placements of every pool.
+	heldNodes := nodesHeldByVictims(txn, result.PoolResults)
 	for _, poolResult := range result.PoolResults {
 		if poolResult.SchedulingResult != nil {
-			err := r.updateScheduledJobs(ctx, txn, poolResult)
+			err := r.updateScheduledJobs(ctx, txn, poolResult, heldNodes)
 			if err != nil {
 				return nil, err
 			}
@@ -329,7 +332,35 @@ func (r *AsyncSchedulingRunner) reconcile(ctx *armadacontext.Context, txn *jobdb
 	return result, nil
 }
 
-func (r *AsyncSchedulingRunner) updateScheduledJobs(ctx *armadacontext.Context, txn *jobdb.Txn, poolResult *scheduling.PoolSchedulingResult) error {
+// nodesHeldByVictims returns the nodes of the planned victims that now stop for a cancellation. Such a
+// job keeps its resources until its pod stops, so a placement that relies on its space must wait for a
+// later cycle.
+func nodesHeldByVictims(txn *jobdb.Txn, poolResults []*scheduling.PoolSchedulingResult) map[string]bool {
+	var heldNodes map[string]bool
+	for _, poolResult := range poolResults {
+		if poolResult.SchedulingResult == nil {
+			continue
+		}
+		for _, preemptedJob := range poolResult.SchedulingResult.PreemptedJobs {
+			currentJob := txn.GetById(preemptedJob.JobId)
+			if currentJob == nil || !currentJob.Stopping() || currentJob.StoppingForPreemption() {
+				continue
+			}
+			if heldNodes == nil {
+				heldNodes = map[string]bool{}
+			}
+			heldNodes[currentJob.LatestRun().NodeId()] = true
+		}
+	}
+	return heldNodes
+}
+
+func isPlacedOnHeldNode(jctx *schedulercontext.JobSchedulingContext, heldNodes map[string]bool) bool {
+	run := jctx.Job.LatestRun()
+	return run != nil && heldNodes[run.NodeId()]
+}
+
+func (r *AsyncSchedulingRunner) updateScheduledJobs(ctx *armadacontext.Context, txn *jobdb.Txn, poolResult *scheduling.PoolSchedulingResult, heldNodes map[string]bool) error {
 	scheduledJobs := make([]*schedulercontext.JobSchedulingContext, 0, len(poolResult.SchedulingResult.ScheduledJobs))
 
 	gangJobs := slices.Filter(poolResult.SchedulingResult.ScheduledJobs, func(jctx *schedulercontext.JobSchedulingContext) bool { return jctx.Job.IsInGang() })
@@ -338,18 +369,23 @@ func (r *AsyncSchedulingRunner) updateScheduledJobs(ctx *armadacontext.Context, 
 	// Process non-gang jobs
 	for _, scheduledJob := range nonGangJobs {
 		currentJob := txn.GetById(scheduledJob.JobId)
-		if isQueuedJobActionable(currentJob) {
+		switch {
+		case !isQueuedJobActionable(currentJob):
+			if _, err := poolResult.SchedulingResult.SchedulingContext.RemoveJob(scheduledJob); err != nil {
+				return err
+			}
+		case isPlacedOnHeldNode(scheduledJob, heldNodes):
+			// The job is still queued, so it keeps its demand for a later cycle.
+			if err := poolResult.SchedulingResult.SchedulingContext.UnscheduleJob(scheduledJob); err != nil {
+				return err
+			}
+		default:
 			updatedCurrentJob, err := markJobScheduled(currentJob, scheduledJob)
 			if err != nil {
 				return err
 			}
 			scheduledJob.Job = updatedCurrentJob
 			scheduledJobs = append(scheduledJobs, scheduledJob)
-		} else {
-			_, err := poolResult.SchedulingResult.SchedulingContext.RemoveJob(scheduledJob)
-			if err != nil {
-				return err
-			}
 		}
 	}
 
@@ -359,6 +395,7 @@ func (r *AsyncSchedulingRunner) updateScheduledJobs(ctx *armadacontext.Context, 
 		scheduledJctx *schedulercontext.JobSchedulingContext
 		currentJob    *jobdb.Job
 		isActionable  bool
+		isOnHeldNode  bool
 	}
 
 	gangs := make(map[gangKey][]*gangJobInfo, len(gangJobs))
@@ -368,7 +405,12 @@ func (r *AsyncSchedulingRunner) updateScheduledJobs(ctx *armadacontext.Context, 
 		if _, exists := gangs[key]; !exists {
 			gangs[key] = make([]*gangJobInfo, 0, scheduledJob.Job.GetGangInfo().Cardinality())
 		}
-		gangs[key] = append(gangs[key], &gangJobInfo{scheduledJctx: scheduledJob, currentJob: currentJob, isActionable: isQueuedJobActionable(currentJob)})
+		gangs[key] = append(gangs[key], &gangJobInfo{
+			scheduledJctx: scheduledJob,
+			currentJob:    currentJob,
+			isActionable:  isQueuedJobActionable(currentJob),
+			isOnHeldNode:  isPlacedOnHeldNode(scheduledJob, heldNodes),
+		})
 	}
 
 	for key, gang := range gangs {
@@ -381,7 +423,7 @@ func (r *AsyncSchedulingRunner) updateScheduledJobs(ctx *armadacontext.Context, 
 				key.queue, key.gangId, gang[0].scheduledJctx.Job.GetGangInfo().Cardinality(), len(gang))
 		}
 
-		allActionable := slices.AllFunc(gang, func(jobInfo *gangJobInfo) bool { return jobInfo.isActionable })
+		allActionable := slices.AllFunc(gang, func(jobInfo *gangJobInfo) bool { return jobInfo.isActionable && !jobInfo.isOnHeldNode })
 		if allActionable {
 			for _, jobInfo := range gang {
 				updatedCurrentJob, err := markJobScheduled(jobInfo.currentJob, jobInfo.scheduledJctx)
@@ -480,8 +522,10 @@ func isQueuedJobActionable(job *jobdb.Job) bool {
 	return isJobActionable(job) && job.Queued()
 }
 
+// isJobActionable reports whether a decision on the job still applies. A job that waits for its pod
+// to stop already has its outcome, so a decision from an older snapshot must not change it.
 func isJobActionable(job *jobdb.Job) bool {
-	return job != nil && !job.InTerminalState()
+	return job != nil && !job.InTerminalState() && !job.Stopping()
 }
 
 func markJobScheduled(currentJob *jobdb.Job, jctx *schedulercontext.JobSchedulingContext) (*jobdb.Job, error) {
