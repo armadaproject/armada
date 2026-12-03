@@ -1,0 +1,54 @@
+# Starting point for a Pulsar 5.0.1 + Oxia cluster used by the 5M-topic run.
+# Install with:
+#   helm install pulsar apache/pulsar -n pulsar --create-namespace \
+#     -f benchmarks/pulsar/helm/values-oxia.yaml
+#
+# These are capacity-testing values, not production recommendations. Calibrate the
+# broker heap, Oxia shard count, and storage after the first ramp stage.
+components:
+  zookeeper: false
+  oxia: true
+
+defaultPulsarImageRepository: apachepulsar/pulsar
+defaultPulsarImageTag: 5.0.1
+
+oxia:
+  # 5M topics is metadata-heavy: more shards than the default 3.
+  initialShardCount: 48
+  replicationFactor: 3
+  server:
+    replicas: 3
+    cpuLimit: 8
+    memoryLimit: 16Gi
+    dbCacheSizeMb: 8192
+    storageSize: 200Gi
+
+bookkeeper:
+  replicaCount: 3
+  resources:
+    requests:
+      cpu: 4
+      memory: 8Gi
+    limits:
+      cpu: 8
+      memory: 16Gi
+
+broker:
+  replicaCount: 3
+  resources:
+    requests:
+      cpu: 8
+      memory: 32Gi
+    limits:
+      cpu: 16
+      memory: 48Gi
+  configData:
+    PULSAR_MEM: >
+      -Xms24g -Xmx24g -XX:MaxDirectMemorySize=16g
+      -XX:+AlwaysPreTouch -XX:+ExitOnOutOfMemoryError
+    # Keep idle benchmark topics; scan/load throttles sized for the 5M catalog.
+    brokerDeleteInactiveTopicsEnabled: "false"
+    maxTopicsPerNamespace: "0"
+    maxConcurrentTopicLoadRequest: "10000"
+    maxConcurrentLookupRequest: "100000"
+    loadBalancerBrokerMaxTopics: "2000000"

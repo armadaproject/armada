@@ -1,0 +1,101 @@
+# Single-node Pulsar 5.0.1 + Oxia for smoke-testing the benchmark tool.
+# For the 5M-topic run use the Helm values in ../helm/ (see ../README.md).
+#
+# Based on https://pulsar.apache.org/docs/5.0.x/getting-started-docker-compose/
+services:
+  oxia:
+    image: oxia/oxia:latest
+    restart: on-failure
+    command:
+      - oxia
+      - standalone
+    volumes:
+      - oxia-data:/data
+    ports:
+      - "6648:6648"
+      - "8081:8080" # Oxia metrics
+    healthcheck:
+      test: ["CMD", "oxia", "health", "--port=6648"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  pulsar-init:
+    image: apachepulsar/pulsar:5.0.1
+    command:
+      - bash
+      - -c
+      - |
+        bin/pulsar initialize-cluster-metadata \
+        --cluster cluster-a \
+        --metadata-store oxia://oxia:6648/default \
+        --configuration-store oxia://oxia:6648/default \
+        --web-service-url http://broker:8080 \
+        --broker-service-url pulsar://broker:6650
+    depends_on:
+      oxia:
+        condition: service_healthy
+
+  # The Pulsar image runs as uid 10000; make the fresh named volume writable.
+  bookie-init:
+    image: apachepulsar/pulsar:5.0.1
+    user: "0:0"
+    command:
+      - bash
+      - -c
+      - mkdir -p /pulsar/data/bookkeeper && chown -R 10000:10000 /pulsar/data/bookkeeper
+    volumes:
+      - bookie-data:/pulsar/data/bookkeeper
+
+  bookie:
+    image: apachepulsar/pulsar:5.0.1
+    restart: on-failure
+    environment:
+      - clusterName=cluster-a
+      - metadataServiceUri=metadata-store:oxia://oxia:6648/default
+      - advertisedAddress=bookie
+      - BOOKIE_MEM=-Xms1g -Xmx1g -XX:MaxDirectMemorySize=512m
+    depends_on:
+      oxia:
+        condition: service_healthy
+      pulsar-init:
+        condition: service_completed_successfully
+      bookie-init:
+        condition: service_completed_successfully
+    volumes:
+      - bookie-data:/pulsar/data/bookkeeper
+    command: bash -c "bin/apply-config-from-env.py conf/bookkeeper.conf && exec bin/pulsar bookie"
+
+  broker:
+    image: apachepulsar/pulsar:5.0.1
+    restart: on-failure
+    environment:
+      - metadataStoreUrl=oxia://oxia:6648/default
+      - clusterName=cluster-a
+      - managedLedgerDefaultEnsembleSize=1
+      - managedLedgerDefaultWriteQuorum=1
+      - managedLedgerDefaultAckQuorum=1
+      # Host clients resolve the broker's advertised address, so advertise localhost.
+      - advertisedAddress=127.0.0.1
+      - PULSAR_MEM=-Xms2g -Xmx2g -XX:MaxDirectMemorySize=2g
+      # Keep idle benchmark topics around for the duration of the run.
+      - PULSAR_PREFIX_brokerDeleteInactiveTopicsEnabled=false
+    depends_on:
+      oxia:
+        condition: service_healthy
+      bookie:
+        condition: service_started
+    ports:
+      - "6650:6650"
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/admin/v2/brokers/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    command: bash -c "bin/apply-config-from-env.py conf/broker.conf && exec bin/pulsar broker"
+
+volumes:
+  oxia-data:
+  bookie-data:

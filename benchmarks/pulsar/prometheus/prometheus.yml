@@ -1,0 +1,28 @@
+global:
+  scrape_interval: 5s
+
+# On Linux, add this to the Prometheus service:
+#   extra_hosts:
+#     - "host.docker.internal:host-gateway"
+#
+# One target per benchmark worker process. run.sh starts workers on 9100, 9101, ...
+scrape_configs:
+  - job_name: pulsar-bench
+    static_configs:
+      - targets:
+          - "host.docker.internal:9100"
+          - "host.docker.internal:9101"
+          - "host.docker.internal:9102"
+          - "host.docker.internal:9103"
+          - "host.docker.internal:9104"
+          - "host.docker.internal:9105"
+          - "host.docker.internal:9106"
+          - "host.docker.internal:9107"
+
+  - job_name: pulsar-broker
+    static_configs:
+      - targets: ["host.docker.internal:8080"]
+
+  - job_name: oxia
+    static_configs:
+      - targets: ["host.docker.internal:8081"]

@@ -53,6 +53,9 @@ test-reports
 test-results
 *.out
 
+# Pulsar benchmark run reports
+benchmarks/pulsar/results/
+
 # Dependency directories (remove the comment below to include it)
 # vendor/
 
