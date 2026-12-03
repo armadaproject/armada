@@ -43,7 +43,7 @@ jobs:
   # airflow-tox matrix. The operator pulls armada-client from PyPI, so these
   # checks need no proto build, Go or Docker.
   airflow-lint:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -65,7 +65,7 @@ jobs:
   # cells are excluded — they would otherwise fail at dependency install. The versions are
   # in the matrix so they appear in the check name (e.g. "airflow-compat (2.10.5, 3.12)").
   airflow-compat:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -97,7 +97,7 @@ jobs:
         run: third_party/airflow/scripts/run-tests.sh ${{ matrix.airflow }} ${{ matrix.python }}
 
   airflow-tox:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
         python: [ '3.10', '3.12', '3.14' ]
@@ -130,7 +130,7 @@ jobs:
     if: github.repository_owner == 'armadaproject'
     # As of December 2022, using 8vcpu runners is slower overall,
     # due to longer queue times.
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     env:
       # This variable is picked up by the goreleaser config.
       DOCKER_BUILDX_BUILDER: "builder"

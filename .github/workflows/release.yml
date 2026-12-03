@@ -14,7 +14,7 @@ jobs:
   validate:
     if: github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' && github.repository_owner == 'armadaproject'
     name: "Validate revision"
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
 
     steps:
       - name: "Checkout"
@@ -59,7 +59,7 @@ jobs:
   release:
     name: "Release"
     needs: validate
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     environment: armada-dockerhub
 
     steps:
@@ -142,7 +142,7 @@ jobs:
   push-nuget:
     name: Push nuget clients
     needs: validate
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     environment: nuget-release
     permissions:
       # Required to request the OIDC token used for NuGet.org trusted publishing.
