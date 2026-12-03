@@ -238,8 +238,8 @@ func (s *SchedulerDb) WriteDbOp(ctx *armadacontext.Context, tx pgx.Tx, op DbOper
 			cancelTimes = append(cancelTimes, o[jobId])
 			canceled = append(canceled, true)
 		}
-		sqlStmt := multiColumnRunsUpdateStmt("job_id", "cancelled", "terminated_timestamp")
-		// order of arguments is important. See multiColumnRunsUpdateStmt function for details
+		sqlStmt := multiColumnRunsTerminatedUpdateStmt("job_id", "cancelled")
+		// order of arguments is important. See multiColumnRunsTerminatedUpdateStmt function for details
 		if _, err := tx.Exec(ctx, sqlStmt, jobIds, canceled, cancelTimes); err != nil {
 			return errors.WithStack(err)
 		}
@@ -299,13 +299,13 @@ func (s *SchedulerDb) WriteDbOp(ctx *armadacontext.Context, tx pgx.Tx, op DbOper
 		successTimes := make([]interface{}, 0, len(o))
 		succeeded := make([]bool, 0, len(o))
 		runIds := make([]string, 0, len(o))
-		for runId, successTime := range o {
-			successTimes = append(successTimes, successTime)
+		for runId, success := range o {
+			successTimes = append(successTimes, success.Time)
 			runIds = append(runIds, runId)
 			succeeded = append(succeeded, true)
 		}
-		sqlStmt := multiColumnRunsUpdateStmt("run_id", "succeeded", "terminated_timestamp")
-		// order of arguments is important. See multiColumnRunsUpdateStmt function for details
+		sqlStmt := multiColumnRunsTerminatedUpdateStmt("run_id", "succeeded")
+		// order of arguments is important. See multiColumnRunsTerminatedUpdateStmt function for details
 		if _, err := tx.Exec(ctx, sqlStmt, runIds, succeeded, successTimes); err != nil {
 			return errors.WithStack(err)
 		}
@@ -326,8 +326,8 @@ func (s *SchedulerDb) WriteDbOp(ctx *armadacontext.Context, tx pgx.Tx, op DbOper
 				runAttempted = append(runAttempted, k)
 			}
 		}
-		sqlStmt := multiColumnRunsUpdateStmt("run_id", "failed", "terminated_timestamp")
-		// order of arguments is important. See multiColumnRunsUpdateStmt function for details
+		sqlStmt := multiColumnRunsTerminatedUpdateStmt("run_id", "failed")
+		// order of arguments is important. See multiColumnRunsTerminatedUpdateStmt function for details
 		if _, err := tx.Exec(ctx, sqlStmt, runIds, failed, failTimes); err != nil {
 			return errors.WithStack(err)
 		}
@@ -376,6 +376,34 @@ func (s *SchedulerDb) WriteDbOp(ctx *armadacontext.Context, tx pgx.Tx, op DbOper
 		}
 		sqlStmt := multiColumnRunsUpdateStmt("run_id", "preempted", "preempted_timestamp")
 		if _, err := tx.Exec(ctx, sqlStmt, runIds, preempted, preemptedTimes); err != nil {
+			return errors.WithStack(err)
+		}
+	case MarkRunsStopRequested:
+		runIds := make([]string, 0, len(o))
+		stopRequests := make([][]byte, 0, len(o))
+		for runId, stopRequest := range o {
+			runIds = append(runIds, runId)
+			stopRequests = append(stopRequests, stopRequest)
+		}
+		// The first stop request of a run wins, so a request that a new leader emits again changes nothing.
+		sqlStmt := `update runs set stop_request = runs_temp.stop_request
+	from (select * from unnest($1::text[], $2::bytea[])) as runs_temp(run_id, stop_request)
+	where runs.run_id = runs_temp.run_id and runs.stop_request is null;`
+		if _, err := tx.Exec(ctx, sqlStmt, runIds, stopRequests); err != nil {
+			return errors.WithStack(err)
+		}
+	case MarkRunsStopped:
+		runIds := make([]string, 0, len(o))
+		stopTimes := make([]time.Time, 0, len(o))
+		for runId, stop := range o {
+			runIds = append(runIds, runId)
+			stopTimes = append(stopTimes, stop.Time)
+		}
+		// A second detection of a stop, or a stop after the run ended, keeps the first end time.
+		sqlStmt := `update runs set terminated_timestamp = runs_temp.terminated_timestamp
+	from (select * from unnest($1::text[], $2::timestamptz[])) as runs_temp(run_id, terminated_timestamp)
+	where runs.run_id = runs_temp.run_id and runs.terminated_timestamp is null;`
+		if _, err := tx.Exec(ctx, sqlStmt, runIds, stopTimes); err != nil {
 			return errors.WithStack(err)
 		}
 	case InsertJobRunErrors:
@@ -785,6 +813,18 @@ func multiColumnRunsUpdateStmt(id, phaseColumn, timeStampColumn string) string {
 	as runs_temp(%[1]v, %[2]v, %[3]v)
 	where runs.%[1]v = runs_temp.%[1]v;`,
 		id, phaseColumn, timeStampColumn, "text")
+}
+
+// multiColumnRunsTerminatedUpdateStmt is multiColumnRunsUpdateStmt for a terminal phase. It keeps an
+// existing terminated_timestamp, so the first end time of a run wins.
+func multiColumnRunsTerminatedUpdateStmt(id, phaseColumn string) string {
+	return fmt.Sprintf(`update runs set
+	%[2]v = runs_temp.%[2]v,
+	terminated_timestamp = coalesce(runs.terminated_timestamp, runs_temp.terminated_timestamp)
+	from (select * from unnest($1::%[3]v[], $2::boolean[] ,$3::timestamptz[]))
+	as runs_temp(%[1]v, %[2]v, terminated_timestamp)
+	where runs.%[1]v = runs_temp.%[1]v;`,
+		id, phaseColumn, "text")
 }
 
 func loggedQueueCount(queues []string) any {
