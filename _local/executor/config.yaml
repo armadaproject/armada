@@ -31,7 +31,7 @@ kubernetes:
       - name: failure_errimagepull
         regexp: '^Failed to pull image "some-non-existing-image:1\.2\.3": failed to pull and unpack image'
         type: Warning
-        gracePeriod: 30s
+        gracePeriod: 15s
         action: Fail
       - name: check-0
         regexp: 'Failed to pull image.* failed to pull and unpack image'
