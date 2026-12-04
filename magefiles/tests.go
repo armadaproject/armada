@@ -2,18 +2,19 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/magefile/mage/mg"
-	"github.com/magefile/mage/sh"
+	"golang.org/x/sync/errgroup"
 )
-
-var Gotestsum string
 
 var LocalBin = filepath.Join(os.Getenv("PWD"), "/bin")
 
@@ -45,66 +46,70 @@ const (
 	gotestsumVersion = "v1.13.0"
 )
 
-// gotestsum ensures that tests use the pinned gotestsum binary.
-func gotestsum() error {
-	mg.Deps(makeLocalBin)
+func gotestsumBinary() (string, error) {
+	if err := makeLocalBin(); err != nil {
+		return "", err
+	}
 	binDir := filepath.Join(LocalBin, "gotestsum-"+gotestsumVersion)
 	binary := filepath.Join(binDir, binaryWithExt("gotestsum"))
 	if _, err := os.Stat(binary); os.IsNotExist(err) {
 		if err := installDependency(binDir, gotestsumModule, gotestsumVersion); err != nil {
-			return err
+			return "", err
 		}
 	} else if err != nil {
-		return err
+		return "", err
 	}
-	Gotestsum = binary
-	return nil
+	return binary, nil
 }
 
-// Tests is a mage target that runs the tests and generates coverage reports.
-func Tests() error {
-	mg.Deps(gotestsum)
-	var err error
-
-	docker_Net, err := dockerNet()
+// Tests starts Redis and Postgres, runs Go tests and generates coverage reports.
+func Tests() (result error) {
+	network, err := dockerNet()
 	if err != nil {
 		return err
 	}
 
-	redisArgs := []string{"run", "-d", "--name=redis", "-p=6379:6379"}
-	if len(docker_Net) > 0 {
-		redisArgs = append(redisArgs, docker_Net)
-	}
-	redisArgs = append(redisArgs, redisImage)
-	err = dockerRun(redisArgs...)
-	if err != nil {
-		return err
-	}
-
-	postgresArgs := []string{"run", "-d", "--name=postgres", "-p", "5432:5432", "-e", "POSTGRES_PASSWORD=psw"}
-	if len(docker_Net) > 0 {
-		postgresArgs = append(postgresArgs, docker_Net)
-	}
-	postgresArgs = append(postgresArgs, postgresImage)
-	err = dockerRun(postgresArgs...)
-	if err != nil {
-		return err
-	}
-
+	var redisContainer, postgresContainer string
 	defer func() {
-		if err := dockerRun("rm", "-f", "redis", "postgres"); err != nil {
-			fmt.Println(err)
+		for _, container := range []string{redisContainer, postgresContainer} {
+			if container == "" {
+				continue
+			}
+			if err := dockerRun("rm", "-f", container); err != nil {
+				result = errors.Join(result, fmt.Errorf("remove Go test container %s: %w", container, err))
+			}
 		}
 	}()
 
-	err = sh.Run("sleep", "3")
-	if err != nil {
+	started := time.Now()
+	var binary, packages string
+	var setup errgroup.Group
+	setup.Go(func() error {
+		var err error
+		redisContainer, err = startGoTestService("redis", redisImage, "redis-cli ping", network,
+			"-p", "6379:6379")
+		return err
+	})
+	setup.Go(func() error {
+		var err error
+		postgresContainer, err = startGoTestService("postgres", postgresImage, "pg_isready -h 127.0.0.1 -U postgres", network,
+			"-p", "5432:5432", "-e", "POSTGRES_PASSWORD=psw")
+		return err
+	})
+	setup.Go(func() error {
+		var err error
+		binary, err = gotestsumBinary()
+		return err
+	})
+	setup.Go(func() error {
+		var err error
+		packages, err = goOutput("list", "./internal/...")
+		return err
+	})
+	if err := setup.Wait(); err != nil {
 		return err
 	}
-	packages, err := sh.Output("go", "list", "./internal/...")
-	if err != nil {
-		return err
-	}
+	fmt.Println("Time to prepare Go unit tests:", time.Since(started))
 
 	cmd := []string{
 		"--format", "short-verbose",
@@ -121,7 +126,7 @@ func Tests() error {
 	}
 	cmd = append(cmd, strings.Fields(packages)...)
 
-	testCmd := exec.Command(Gotestsum, cmd...)
+	testCmd := exec.Command(binary, cmd...)
 
 	// If -verbose was set, we let os.Stdout handles the output.
 	// Otherwise, we need to capture the tests output and print it in the case of failures.
@@ -139,11 +144,62 @@ func Tests() error {
 		return err
 	}
 
-	return err
+	return nil
 }
 
-func runTest(name, outputFileName string) error {
-	cmd := exec.Command(Gotestsum, "--", "-v", name, "-count=1", "-p", testPackageParallelism)
+func startGoTestService(name, image, healthCheck, network string, options ...string) (string, error) {
+	args := []string{"create", "--name", name, "--health-cmd", healthCheck,
+		"--health-interval", "1s", "--health-timeout", "2s", "--health-retries", "30"}
+	if network != "" {
+		args = append(args, network)
+	}
+	args = append(args, options...)
+	args = append(args, image)
+
+	// Keep the container ID even when starting fails, so cleanup cannot remove an existing service by name.
+	container, err := dockerOutput(args...)
+	if err != nil {
+		return "", fmt.Errorf("create Go test service %s using %s: %w", name, image, err)
+	}
+	if err := dockerRun("start", container); err != nil {
+		return container, fmt.Errorf("start Go test service %s (%s): %w", name, container, err)
+	}
+	if err := waitForGoTestService(container); err != nil {
+		return container, fmt.Errorf("wait for Go test service %s (%s): %w", name, container, err)
+	}
+	return container, nil
+}
+
+func waitForGoTestService(container string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+
+	for {
+		output, err := exec.CommandContext(ctx, dockerBinary(), "inspect", "--format",
+			"{{.State.Status}} {{.State.Health.Status}}", container).CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("inspect service health: %w: %s", errors.Join(err, ctx.Err()), strings.TrimSpace(string(output)))
+		}
+		status := strings.TrimSpace(string(output))
+		switch status {
+		case "running healthy":
+			return nil
+		case "running starting":
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("service health was %q after 30s: %w", status, ctx.Err())
+			case <-ticker.C:
+			}
+		default:
+			return fmt.Errorf("service health was %q", status)
+		}
+	}
+}
+
+func runTest(binary, name, outputFileName string) error {
+	cmd := exec.Command(binary, "--", "-v", name, "-count=1", "-p", testPackageParallelism)
 	file, err := os.Create(filepath.Join("test_reports", outputFileName))
 	if err != nil {
 		return err
@@ -194,15 +250,18 @@ func Teste2epython() error {
 
 // TestsNoSetup runs the tests without setup
 func TestsNoSetup() error {
-	mg.Deps(gotestsum)
+	binary, err := gotestsumBinary()
+	if err != nil {
+		return err
+	}
 
-	if err := runTest("./internal...", "internal.txt"); err != nil {
+	if err := runTest(binary, "./internal...", "internal.txt"); err != nil {
 		return err
 	}
-	if err := runTest("./pkg...", "pkg.txt"); err != nil {
+	if err := runTest(binary, "./pkg...", "pkg.txt"); err != nil {
 		return err
 	}
-	if err := runTest("./cmd...", "cmd.txt"); err != nil {
+	if err := runTest(binary, "./cmd...", "cmd.txt"); err != nil {
 		return err
 	}
 
