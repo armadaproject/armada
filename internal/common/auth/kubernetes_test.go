@@ -12,6 +12,7 @@ import (
 	grpc_metadata "github.com/grpc-ecosystem/go-grpc-middleware/v2/metadata"
 	"github.com/patrickmn/go-cache"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	authv1 "k8s.io/api/authentication/v1"
 	clock "k8s.io/utils/clock/testing"
 
@@ -169,8 +170,6 @@ func TestAuthenticateKubernetes(t *testing.T) {
 	assert.Equal(t, expected, principal)
 }
 
-// A token the service can't check gets a fixed message: the reason, a file on the server or the address of a
-// cluster, stays in the server's log.
 func TestAuthenticateKubernetesHidesInternalErrors(t *testing.T) {
 	tempdir := t.TempDir()
 	assert.NoError(t, os.WriteFile(filepath.Join(tempdir, testKid), []byte(testUrl), 0o600))
@@ -184,6 +183,7 @@ func TestAuthenticateKubernetesHidesInternalErrors(t *testing.T) {
 		token   string
 		hidden  string
 	}{
+		"not a JWT":          {createTestAuthService(tempdir+"/", true, testName, testTokenIss), "not-a-jwt", "3 parts"},
 		"no expiry":          {createTestAuthService(tempdir+"/", true, testName, testTokenIss), testTokenNoExp, "expiry"},
 		"no mapping for kid": {createTestAuthService(emptyDir+"/", true, testName, testTokenIss), testToken, emptyDir},
 		"review failed":      {unreachable, testToken, testUrl},
@@ -193,9 +193,8 @@ func TestAuthenticateKubernetesHidesInternalErrors(t *testing.T) {
 			principal, err := c.service.Authenticate(context.Background(), createKubernetesAuthPayload(c.token, testCA))
 			assert.Nil(t, principal)
 			var invalid *armadaerrors.ErrInvalidCredentials
-			if assert.ErrorAs(t, err, &invalid) {
-				assert.Equal(t, invalidTokenMessage, invalid.Message)
-			}
+			require.ErrorAs(t, err, &invalid)
+			assert.Equal(t, invalidTokenMessage, invalid.Message)
 			assert.NotContains(t, err.Error(), c.hidden)
 		})
 	}
