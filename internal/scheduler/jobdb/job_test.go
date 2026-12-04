@@ -12,6 +12,7 @@ import (
 	"github.com/armadaproject/armada/internal/common/types"
 	"github.com/armadaproject/armada/internal/scheduler/internaltypes"
 	"github.com/armadaproject/armada/internal/scheduler/pricing"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 	"github.com/armadaproject/armada/pkg/bidstore"
 )
 
@@ -611,4 +612,31 @@ func quantity(val int) k8sResource.Quantity {
 
 func milliQuantity(millis int) k8sResource.Quantity {
 	return *k8sResource.NewMilliQuantity(int64(millis), k8sResource.DecimalSI)
+}
+
+func TestJob_Stopping(t *testing.T) {
+	preemption := &StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION}
+	cancellation := &StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION}
+	activeJob := baseJob.WithQueued(false)
+	tests := []struct {
+		name                     string
+		job                      *Job
+		expectStopping           bool
+		expectStoppingPreemption bool
+	}{
+		{name: "a job without runs is not stopping", job: activeJob},
+		{name: "a job whose run has no stop request is not stopping", job: activeJob.WithUpdatedRun(baseJobRun)},
+		{name: "a job whose run has a preemption stop request is stopping for a preemption", job: activeJob.WithUpdatedRun(baseJobRun.WithStopRequest(preemption)), expectStopping: true, expectStoppingPreemption: true},
+		{name: "a job whose run has a cancellation stop request is stopping", job: activeJob.WithUpdatedRun(baseJobRun.WithStopRequest(cancellation)), expectStopping: true},
+		{name: "a job whose run has a stop request with an unknown cause is stopping, not for a preemption", job: activeJob.WithUpdatedRun(baseJobRun.WithStopRequest(&StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_UNSPECIFIED})), expectStopping: true},
+		{name: "a job with a succeeded run is stopping until the job ends", job: activeJob.WithUpdatedRun(baseJobRun.WithStopRequest(preemption).WithSucceeded(true)), expectStopping: true, expectStoppingPreemption: true},
+		{name: "a queued job is not stopping", job: activeJob.WithUpdatedRun(baseJobRun.WithStopRequest(preemption)).WithQueued(true)},
+		{name: "a terminal job is not stopping", job: activeJob.WithUpdatedRun(baseJobRun.WithStopRequest(preemption)).WithSucceeded(true)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expectStopping, tc.job.Stopping())
+			assert.Equal(t, tc.expectStoppingPreemption, tc.job.StoppingForPreemption())
+		})
+	}
 }

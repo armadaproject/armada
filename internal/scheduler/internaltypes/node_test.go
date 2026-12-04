@@ -86,8 +86,8 @@ func TestNode(t *testing.T) {
 		keys,
 	)
 
-	// NodeType is derived from the taints and labels filtered by the indexed keys.
-	nodeType := NewNodeType(taints, labels, indexedTaints, indexedNodeLabels)
+	// NodeType is derived from the pool, and the taints and labels filtered by the indexed keys.
+	nodeType := NewNodeType(pool, taints, labels, indexedTaints, indexedNodeLabels)
 
 	assert.Equal(t, id, node.GetId())
 	assert.Equal(t, reportingNodeType, node.GetReportingNodeType())

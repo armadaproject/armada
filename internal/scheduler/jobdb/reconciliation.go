@@ -12,6 +12,7 @@ import (
 	"github.com/armadaproject/armada/internal/scheduler/internaltypes"
 	"github.com/armadaproject/armada/internal/scheduler/schedulerobjects"
 	"github.com/armadaproject/armada/pkg/api"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
 // JobStateTransitions captures the process of updating a job.
@@ -223,7 +224,10 @@ func (jobDb *JobDb) reconcileJobDifferences(job *Job, jobRepoJob *database.Job, 
 
 	// Reconcile run state transitions.
 	for _, jobRepoRun := range jobRepoRuns {
-		rst := jobDb.reconcileRunDifferences(job.RunById(jobRepoRun.RunID), jobRepoRun)
+		rst, err := jobDb.reconcileRunDifferences(job.RunById(jobRepoRun.RunID), jobRepoRun)
+		if err != nil {
+			return jst, err
+		}
 		jst = jst.applyRunStateTransitions(rst)
 		job = job.WithUpdatedRun(rst.JobRun)
 	}
@@ -231,12 +235,14 @@ func (jobDb *JobDb) reconcileJobDifferences(job *Job, jobRepoJob *database.Job, 
 	return jst, err
 }
 
-func (jobDb *JobDb) reconcileRunDifferences(jobRun *JobRun, jobRepoRun *database.Run) (rst RunStateTransitions) {
+func (jobDb *JobDb) reconcileRunDifferences(jobRun *JobRun, jobRepoRun *database.Run) (rst RunStateTransitions, err error) {
 	defer func() { rst.JobRun = jobRun }()
 	if jobRun == nil && jobRepoRun == nil {
-		return rst
+		return rst, nil
 	} else if jobRun == nil && jobRepoRun != nil {
-		jobRun = jobDb.schedulerRunFromDatabaseRun(jobRepoRun)
+		if jobRun, err = jobDb.schedulerRunFromDatabaseRun(jobRepoRun); err != nil {
+			return rst, err
+		}
 		rst.Returned = jobRepoRun.Returned
 		rst.Pending = jobRepoRun.Pending
 		rst.Leased = jobRepoRun.LeasedTimestamp != nil
@@ -246,8 +252,20 @@ func (jobDb *JobDb) reconcileRunDifferences(jobRun *JobRun, jobRepoRun *database
 		rst.Failed = jobRepoRun.Failed
 		rst.Succeeded = jobRepoRun.Succeeded
 	} else if jobRun != nil && jobRepoRun == nil {
-		return rst
+		return rst, nil
 	} else if jobRun != nil && jobRepoRun != nil {
+		// The stored stop request is the first one, so it replaces a request in memory.
+		if jobRepoRun.StopRequest != nil {
+			stopRequest, err := stopRequestFromDatabase(jobRepoRun)
+			if err != nil {
+				return rst, err
+			}
+			jobRun = jobRun.WithStopRequest(stopRequest)
+		}
+		// The stored end time is the first one, and the stop time arrives before the run is terminal.
+		if jobRepoRun.TerminatedTimestamp != nil {
+			jobRun = jobRun.WithTerminatedTime(jobRepoRun.TerminatedTimestamp)
+		}
 		if jobRepoRun.LeasedTimestamp != nil && !jobRun.Leased() {
 			jobRun = jobRun.WithLeased(true).WithLeasedTime(jobRepoRun.LeasedTimestamp)
 			rst.Leased = true
@@ -269,15 +287,15 @@ func (jobDb *JobDb) reconcileRunDifferences(jobRun *JobRun, jobRepoRun *database
 			rst.Preempted = true
 		}
 		if jobRepoRun.Cancelled && !jobRun.Cancelled() {
-			jobRun = jobRun.WithCancelled(true).WithRunning(false).WithTerminatedTime(jobRepoRun.TerminatedTimestamp)
+			jobRun = jobRun.WithCancelled(true).WithRunning(false)
 			rst.Cancelled = true
 		}
 		if jobRepoRun.Failed && !jobRun.Failed() {
-			jobRun = jobRun.WithFailed(true).WithRunning(false).WithTerminatedTime(jobRepoRun.TerminatedTimestamp)
+			jobRun = jobRun.WithFailed(true).WithRunning(false)
 			rst.Failed = true
 		}
 		if jobRepoRun.Succeeded && !jobRun.Succeeded() {
-			jobRun = jobRun.WithSucceeded(true).WithRunning(false).WithTerminatedTime(jobRepoRun.TerminatedTimestamp)
+			jobRun = jobRun.WithSucceeded(true).WithRunning(false)
 			rst.Succeeded = true
 		}
 		if jobRepoRun.Returned && !jobRun.Returned() {
@@ -289,7 +307,7 @@ func (jobDb *JobDb) reconcileRunDifferences(jobRun *JobRun, jobRepoRun *database
 		}
 	}
 	jobRun = jobDb.enforceTerminalStateExclusivity(jobRun, &rst)
-	return rst
+	return rst, nil
 }
 
 // enforceTerminalStateExclusivity ensures that a job run has a single terminal state regardless of what the database reports.
@@ -371,9 +389,9 @@ func (jobDb *JobDb) schedulerJobFromDatabaseJob(dbJob *database.Job) (*Job, erro
 }
 
 // schedulerRunFromDatabaseRun creates a new scheduler job run from a database job run
-func (jobDb *JobDb) schedulerRunFromDatabaseRun(dbRun *database.Run) *JobRun {
+func (jobDb *JobDb) schedulerRunFromDatabaseRun(dbRun *database.Run) (*JobRun, error) {
 	nodeId := api.NodeIdFromExecutorAndNodeName(dbRun.Executor, dbRun.Node)
-	return jobDb.CreateRun(
+	run := jobDb.CreateRun(
 		dbRun.RunID,
 		dbRun.JobID,
 		dbRun.Created,
@@ -399,4 +417,22 @@ func (jobDb *JobDb) schedulerRunFromDatabaseRun(dbRun *database.Run) *JobRun {
 		dbRun.Returned,
 		dbRun.RunAttempted,
 	).WithPreemptUser(dbRun.PreemptUser)
+	if dbRun.StopRequest == nil {
+		return run, nil
+	}
+	stopRequest, err := stopRequestFromDatabase(dbRun)
+	if err != nil {
+		return nil, err
+	}
+	return run.WithStopRequest(stopRequest), nil
+}
+
+// stopRequestFromDatabase decodes the stored stop request of a run. The scheduler wrote the
+// bytes, so an error here means that the database holds data that no scheduler writes.
+func stopRequestFromDatabase(dbRun *database.Run) (*StopRequest, error) {
+	stopRequestProto := &armadaevents.JobRunStopRequested{}
+	if err := proto.Unmarshal(dbRun.StopRequest, stopRequestProto); err != nil {
+		return nil, errors.Wrapf(err, "error unmarshalling stop request for run %s", dbRun.RunID)
+	}
+	return stopRequestFromProto(stopRequestProto), nil
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/armadaproject/armada/internal/scheduler/adapters"
 	"github.com/armadaproject/armada/internal/scheduler/internaltypes"
 	"github.com/armadaproject/armada/internal/scheduler/pricing"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 	"github.com/armadaproject/armada/pkg/bidstore"
 )
 
@@ -776,6 +777,18 @@ func (job *Job) ActiveRunTimestamp() int64 {
 }
 
 // The timestamp of the currently active run.
+
+// Stopping reports whether the job waits for the pod of its latest run to stop. The job is not
+// queued, not terminal, and its latest run has a stop request.
+func (job *Job) Stopping() bool {
+	run := job.LatestRun()
+	return run != nil && run.StopRequest() != nil && !job.Queued() && !job.InTerminalState()
+}
+
+// StoppingForPreemption reports whether the job is Stopping because the scheduler preempted it.
+func (job *Job) StoppingForPreemption() bool {
+	return job.Stopping() && job.LatestRun().StopRequest().Cause == armadaevents.StopCause_STOP_CAUSE_PREEMPTION
+}
 
 // InTerminalState returns true if the job  is in a terminal state
 func (job *Job) InTerminalState() bool {

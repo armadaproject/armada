@@ -450,8 +450,9 @@ func (sch *PreemptingQueueScheduler) getActiveGangJobs(queue string, gangId stri
 	if err != nil {
 		return nil, err
 	}
+	// A member that waits for its pod to stop ends soon, and nothing evicts or schedules it again.
 	activeGangJobs := armadaslices.Filter(gangJobs, func(j *jobdb.Job) bool {
-		return !j.InTerminalState()
+		return !j.InTerminalState() && !j.Stopping()
 	})
 	return activeGangJobs, nil
 }

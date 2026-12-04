@@ -419,7 +419,7 @@ func (l *FairSchedulingAlgo) reconcilePoolJobs(config configuration.PoolConfig, 
 
 		for _, job := range jobs {
 			_, alreadyProcessed := jobsUpdated[job.Id()]
-			if alreadyProcessed || job.InTerminalState() || !job.PriorityClass().Preemptible {
+			if alreadyProcessed || job.InTerminalState() || job.Stopping() || !job.PriorityClass().Preemptible {
 				continue
 			}
 
@@ -457,15 +457,15 @@ func (l *FairSchedulingAlgo) newFairSchedulingAlgoContext(ctx *armadacontext.Con
 		func(queue *api.Queue) string { return queue.Name },
 		func(queue *api.Queue) *api.Queue { return queue })
 
-	awayAllocationPools := []string{}
+	poolsSchedulingOntoCurrentPool := []string{}
 	for _, otherPool := range l.schedulingConfig.Pools {
-		if slices.Contains(otherPool.AwayPoolNames(), currentPool.Name) {
-			awayAllocationPools = append(awayAllocationPools, otherPool.Name)
+		if slices.Contains(otherPool.GetCrossPoolSchedulingPools(), currentPool.Name) {
+			poolsSchedulingOntoCurrentPool = append(poolsSchedulingOntoCurrentPool, otherPool.Name)
 		}
 	}
 	allPools := []string{currentPool.Name}
-	allPools = append(allPools, currentPool.AwayPoolNames()...)
-	allPools = append(allPools, awayAllocationPools...)
+	allPools = append(allPools, currentPool.GetCrossPoolSchedulingPools()...)
+	allPools = append(allPools, poolsSchedulingOntoCurrentPool...)
 	allPools = armadaslices.Unique(allPools)
 
 	leasedJobs := txn.GetAllLeasedJobs()
@@ -487,7 +487,7 @@ func (l *FairSchedulingAlgo) newFairSchedulingAlgoContext(ctx *armadacontext.Con
 		queueByName,
 		allJobs,
 		currentPool.Name,
-		awayAllocationPools,
+		poolsSchedulingOntoCurrentPool,
 		allPools,
 		shortJobPenalty)
 	if err != nil {
@@ -523,8 +523,8 @@ func (l *FairSchedulingAlgo) newFairSchedulingAlgoContext(ctx *armadacontext.Con
 		if currentPool.Name == pool.Name {
 			continue
 		}
-		if slices.Contains(pool.AwayPoolNames(), currentPool.Name) {
-			// Jobs from away pools need to be considered in the current scheduling round, so should be added here
+		if slices.Contains(pool.GetCrossPoolSchedulingPools(), currentPool.Name) {
+			// Jobs of pools scheduling onto the current pool's nodes need to be considered in the current scheduling round
 			// This is so the jobs are available for eviction, if a home job needs to take their place
 			currentPoolJobs = append(currentPoolJobs, jobSchedulingInfo.jobsByPool[pool.Name]...)
 		} else {
@@ -538,9 +538,9 @@ func (l *FairSchedulingAlgo) newFairSchedulingAlgoContext(ctx *armadacontext.Con
 		}
 	}
 
-	awayPoolNames := currentPool.AwayPoolNames()
+	crossPoolNames := currentPool.GetCrossPoolSchedulingPools()
 	poolNodes := armadaslices.Filter(nodes, func(node *internaltypes.Node) bool {
-		return node.GetPool() == currentPool.Name || slices.Contains(awayPoolNames, node.GetPool())
+		return node.GetPool() == currentPool.Name || slices.Contains(crossPoolNames, node.GetPool())
 	})
 
 	nodeDb, err := l.constructNodeDb(inUsePriorityClasses, currentPool, currentPoolJobs, otherPoolsJobs, poolNodes)
@@ -695,6 +695,9 @@ func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Conte
 		if job.InTerminalState() {
 			continue
 		}
+		// The resources of a job that stops for a preemption belong to the job that replaces it.
+		// The job stays in jobsByPool and jobsByExecutorId, so that the checks of its run see it.
+		resourcesReleased := job.StoppingForPreemption()
 
 		inUsePriorityClasses[job.PriorityClassName()] = true
 
@@ -718,7 +721,7 @@ func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Conte
 					pcName := job.PriorityClassName()
 					queueResources[pcName] = queueResources[pcName].Add(job.AllResourceRequirements())
 				}
-			} else {
+			} else if !resourcesReleased {
 				queueResources, ok := runningDemandByQueueAndPriorityClass[job.Queue()]
 				if !ok {
 					queueResources = make(map[string]internaltypes.ResourceList, len(l.schedulingConfig.PriorityClasses))
@@ -756,7 +759,7 @@ func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Conte
 			continue
 		}
 
-		if _, isActive := activeExecutorsSet[executorId]; isActive {
+		if _, isActive := activeExecutorsSet[executorId]; isActive && !resourcesReleased {
 			if pool == currentPool {
 				allocation := allocatedByQueueAndPriorityClass[queue.Name]
 				if allocation == nil {
@@ -878,13 +881,6 @@ func ConstructNodeDb(
 		return nil, err
 	}
 
-	// Only set the pool when cross-pool preemption ordering is enabled for this pool.
-	// Setting this causes nodeDb to consider cross-pool jobs to be scheduled at CrossPoolPriority
-	//  resulting in them being preempted ahead of home jobs
-	if poolConfig.ShouldPreemptCrossPoolJobsFirst() {
-		nodeDb.SetPool(poolConfig.Name)
-	}
-
 	nodeDb.ConfigureScheduling(nodedb.SchedulingOptions{
 		DisableHomeScheduling:      poolConfig.DisableHomeScheduling,
 		DisableAwayScheduling:      poolConfig.DisableAwayScheduling,
@@ -895,6 +891,11 @@ func ConstructNodeDb(
 		DefaultTolerations:         poolConfig.GetDefaultJobTolerations(),
 
 		UrgencyBeforeFairsharePreemption: config.EnableUrgencyBeforeFairsharePreemptionOrdering,
+		CrossPoolScheduling: nodedb.CrossPoolScheduling{
+			Pool:                      poolConfig.Name,
+			PreemptCrossPoolJobsFirst: poolConfig.ShouldPreemptCrossPoolJobsFirst(),
+			Eligibility:               crossPoolEligibility(poolConfig),
+		},
 	})
 
 	if err := populateNodeDb(poolConfig, nodeDb, currentPoolJobs, otherPoolsJobs, nodes); err != nil {
@@ -902,6 +903,18 @@ func ConstructNodeDb(
 	}
 
 	return nodeDb, nil
+}
+
+// crossPoolEligibility returns nil for pools without crossPoolScheduling (including the deprecated awayPools),
+// so any of their jobs may be placed on any node.
+func crossPoolEligibility(poolConfig configuration.PoolConfig) *nodedb.CrossPoolEligibility {
+	if poolConfig.CrossPoolScheduling == nil {
+		return nil
+	}
+	return &nodedb.CrossPoolEligibility{
+		Rules:       poolConfig.CrossPoolScheduling.Eligibility,
+		Tolerations: poolConfig.CrossPoolScheduling.Tolerations,
+	}
 }
 
 func (l *FairSchedulingAlgo) constructSchedulingContext(
@@ -1156,10 +1169,6 @@ func populateNodeDb(poolConfig configuration.PoolConfig, nodeDb *nodedb.NodeDb, 
 	txn := nodeDb.Txn(true)
 	defer txn.Abort()
 
-	awayPoolConfigs := make(map[string]configuration.AwayPoolConfig, len(poolConfig.AwayPools))
-	for _, awayPool := range poolConfig.AwayPools {
-		awayPoolConfigs[awayPool.Name] = awayPool
-	}
 	nodesById := armadaslices.GroupByFuncUnique(
 		nodes,
 		func(node *internaltypes.Node) string { return node.GetId() },
@@ -1168,7 +1177,8 @@ func populateNodeDb(poolConfig configuration.PoolConfig, nodeDb *nodedb.NodeDb, 
 	allocatedByNodeId := make(map[string]internaltypes.ResourceList, len(nodes))
 	allocatedToOtherPoolsByNodeId := make(map[string]internaltypes.ResourceList, len(nodes))
 	for _, job := range currentPoolJobs {
-		if job.InTerminalState() || !job.HasRuns() {
+		// The node gives the resources of a job that stops for a preemption to the job that replaces it.
+		if job.InTerminalState() || !job.HasRuns() || job.StoppingForPreemption() {
 			continue
 		}
 		nodeId := job.LatestRun().NodeId()
@@ -1188,7 +1198,7 @@ func populateNodeDb(poolConfig configuration.PoolConfig, nodeDb *nodedb.NodeDb, 
 		allocatedByNodeId[nodeId] = allocatedByNodeId[nodeId].Add(job.KubernetesResourceRequirements())
 	}
 	for _, job := range otherPoolsJobs {
-		if job.InTerminalState() || !job.HasRuns() {
+		if job.InTerminalState() || !job.HasRuns() || job.StoppingForPreemption() {
 			continue
 		}
 		nodeId := job.LatestRun().NodeId()
@@ -1286,7 +1296,9 @@ func (l *FairSchedulingAlgo) filterLaggingExecutors(
 
 		var numUnacknowledgedJobs uint
 		for _, leasedJob := range leasedJobs {
-			if leasedJob.HasRuns() && !leasedJob.InTerminalState() {
+			// The executor already acknowledged the run of a job that stops, and the lease API
+			// never sends that run again.
+			if leasedJob.HasRuns() && !leasedJob.InTerminalState() && !leasedJob.Stopping() {
 				if !executorRunIds[leasedJob.LatestRun().Id()] {
 					numUnacknowledgedJobs++
 				}

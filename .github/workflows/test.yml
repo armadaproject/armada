@@ -10,7 +10,7 @@ permissions:
 jobs:
   ts-unit-tests:
     name: TypeScript Unit Tests
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout
@@ -41,7 +41,7 @@ jobs:
     needs:
       - go-mod-up-to-date
       - sqlc-up-to-date
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout
@@ -111,7 +111,7 @@ jobs:
     needs:
       - go-mod-up-to-date
       - sqlc-up-to-date
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
 
     env:
@@ -134,7 +134,7 @@ jobs:
     needs:
       - go-mod-up-to-date
       - sqlc-up-to-date
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
 
     env:
@@ -182,7 +182,7 @@ jobs:
     needs:
       - go-mod-up-to-date
       - sqlc-up-to-date
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
 
     env:
       ARMADA_EXECUTOR_INGRESS_URL: "http://localhost"
@@ -194,10 +194,21 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Some ubuntu-22.04 runners only have ~17GB free on the root disk, which is
-      # less than this job's ~19.5GB peak usage. Remove unused preinstalled
-      # toolchains to make room.
+      # A warm integration run used just over 18 GiB at its sampled peak.
+      # Use the existing cleanup when the runner lacks 24 GiB of headroom.
+      - name: Check integration disk headroom
+        id: disk
+        shell: bash
+        run: |
+          available=$(df --output=avail -k / | tail -n 1) || available=
+          echo "Available root space (KiB): ${available:-unknown}"
+          if [[ "$available" =~ ^[[:space:]]*[0-9]+$ ]] && (( available >= 24 * 1024 * 1024 )); then
+            exit 0
+          fi
+          echo "fallback=true" >> "$GITHUB_OUTPUT"
+
       - name: Free Disk Space (Ubuntu)
+        if: steps.disk.outputs.fallback == 'true'
         uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
         with:
           tool-cache: false
@@ -300,7 +311,7 @@ jobs:
 
   go-mod-up-to-date:
     name: Golang Mod Up To Date
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout code
@@ -342,7 +353,7 @@ jobs:
 
   proto-up-to-date:
     name: Proto Up To Date
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout
@@ -391,7 +402,7 @@ jobs:
 
   sqlc-up-to-date:
     name: SQLC Generated Files Up To Date
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout
