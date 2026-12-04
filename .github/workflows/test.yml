@@ -194,10 +194,21 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Some ubuntu-22.04 runners only have ~17GB free on the root disk, which is
-      # less than this job's ~19.5GB peak usage. Remove unused preinstalled
-      # toolchains to make room.
+      # A warm integration run used just over 18 GiB at its sampled peak.
+      # Use the existing cleanup when the runner lacks 24 GiB of headroom.
+      - name: Check integration disk headroom
+        id: disk
+        shell: bash
+        run: |
+          available=$(df --output=avail -k / | tail -n 1) || available=
+          echo "Available root space (KiB): ${available:-unknown}"
+          if [[ "$available" =~ ^[[:space:]]*[0-9]+$ ]] && (( available >= 24 * 1024 * 1024 )); then
+            exit 0
+          fi
+          echo "fallback=true" >> "$GITHUB_OUTPUT"
+
       - name: Free Disk Space (Ubuntu)
+        if: steps.disk.outputs.fallback == 'true'
         uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
         with:
           tool-cache: false
