@@ -2,10 +2,12 @@ package database
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
@@ -514,29 +516,39 @@ func createTestJobMetadata(jobs []Job) map[string]JobMetadatum {
 	)
 }
 
-func TestFindInactiveRuns(t *testing.T) {
+func TestCheckExecutorRuns(t *testing.T) {
+	const executor = "test-executor"
 	runIds := make([]string, 3)
 	for i := 0; i < len(runIds); i++ {
 		runIds[i] = uuid.New().String()
+	}
+	stopRequest := []byte("stop request")
+	stopTime := time.Now().UTC()
+	stoppedRun := func(runId string) StoppedRun {
+		return StoppedRun{RunId: runId, JobId: "job-" + runId, Queue: "queue", JobSet: "job-set"}
+	}
+	runWithStopRequest := func(runId string, executor string) Run {
+		return Run{RunID: runId, JobID: "job-" + runId, Queue: "queue", JobSet: "job-set", Executor: executor, StopRequest: stopRequest}
 	}
 
 	tests := map[string]struct {
 		dbRuns           []Run
 		runsToCheck      []string
-		expectedInactive []string
+		expectedToCancel []string
+		expectedStopped  []StoppedRun
 	}{
 		"empty database": {
 			runsToCheck:      runIds,
-			expectedInactive: runIds,
+			expectedToCancel: runIds,
 		},
-		"no inactive": {
+		"no run to cancel": {
 			runsToCheck: runIds,
 			dbRuns: []Run{
 				{RunID: runIds[0]},
 				{RunID: runIds[1]},
 				{RunID: runIds[2]},
 			},
-			expectedInactive: nil,
+			expectedToCancel: nil,
 		},
 		"terminated run": {
 			runsToCheck: runIds,
@@ -545,7 +557,7 @@ func TestFindInactiveRuns(t *testing.T) {
 				{RunID: runIds[1], Succeeded: true},
 				{RunID: runIds[2]},
 			},
-			expectedInactive: []string{runIds[1]},
+			expectedToCancel: []string{runIds[1]},
 		},
 		"run missing": {
 			runsToCheck: runIds,
@@ -553,29 +565,87 @@ func TestFindInactiveRuns(t *testing.T) {
 				{RunID: runIds[0]},
 				{RunID: runIds[2]},
 			},
-			expectedInactive: []string{runIds[1]},
+			expectedToCancel: []string{runIds[1]},
+		},
+		"a listed run with a stop request is cancelled and not stopped": {
+			runsToCheck:      runIds[:1],
+			dbRuns:           []Run{runWithStopRequest(runIds[0], executor)},
+			expectedToCancel: runIds[:1],
+		},
+		"an unlisted run with a stop request on the executor is stopped": {
+			dbRuns:          []Run{runWithStopRequest(runIds[0], executor)},
+			expectedStopped: []StoppedRun{stoppedRun(runIds[0])},
+		},
+		"two unlisted runs with a stop request on the executor are both stopped": {
+			runsToCheck:     runIds[2:],
+			dbRuns:          []Run{runWithStopRequest(runIds[0], executor), runWithStopRequest(runIds[1], executor), {RunID: runIds[2], Executor: executor}},
+			expectedStopped: []StoppedRun{stoppedRun(runIds[0]), stoppedRun(runIds[1])},
+		},
+		"an unlisted run with a stop request on another executor is not stopped": {
+			dbRuns: []Run{runWithStopRequest(runIds[0], "other-executor")},
+		},
+		"an unlisted run with a stop request and a stop time is not stopped again": {
+			dbRuns: []Run{func() Run {
+				run := runWithStopRequest(runIds[0], executor)
+				run.TerminatedTimestamp = &stopTime
+				return run
+			}()},
+		},
+		"an unlisted terminated run with a stop request is not stopped": {
+			dbRuns: []Run{func() Run {
+				run := runWithStopRequest(runIds[0], executor)
+				run.Succeeded = true
+				return run
+			}()},
 		},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			err := withJobRepository(func(repo *PostgresJobRepository) error {
 				ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 500*time.Second)
+				t.Cleanup(cancel)
 
-				// Set up db
-				err := upsertRuns(ctx, repo.db, tc.dbRuns)
-				require.NoError(t, err)
+				require.NoError(t, upsertRuns(ctx, repo.db, tc.dbRuns))
 
-				inactive, err := repo.FindInactiveRuns(ctx, tc.runsToCheck)
+				runCheck, err := repo.CheckExecutorRuns(ctx, executor, tc.runsToCheck)
 				require.NoError(t, err)
-				slices.Sort(inactive)
-				slices.Sort(tc.expectedInactive)
-				assert.Equal(t, tc.expectedInactive, inactive)
-				cancel()
+				expectedToCancel := slices.Clone(tc.expectedToCancel)
+				slices.Sort(expectedToCancel)
+				slices.Sort(runCheck.RunsToCancel)
+				assert.Equal(t, expectedToCancel, runCheck.RunsToCancel)
+				expectedStopped := slices.Clone(tc.expectedStopped)
+				byRunId := func(a, b StoppedRun) int { return strings.Compare(a.RunId, b.RunId) }
+				slices.SortFunc(expectedStopped, byRunId)
+				slices.SortFunc(runCheck.StoppedRuns, byRunId)
+				assert.Equal(t, expectedStopped, runCheck.StoppedRuns)
 				return nil
 			})
 			require.NoError(t, err)
 		})
 	}
+}
+
+// TestCheckExecutorRuns_StopCheckCanUseTheAwaitingStopIndex turns off sequential scans, because the planner prefers
+// them on a small table. The plan then shows that the stop check can use the partial index.
+func TestCheckExecutorRuns_StopCheckCanUseTheAwaitingStopIndex(t *testing.T) {
+	err := withJobRepository(func(repo *PostgresJobRepository) error {
+		ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 500*time.Second)
+		t.Cleanup(cancel)
+		return pgx.BeginTxFunc(ctx, repo.db, pgx.TxOptions{}, func(tx pgx.Tx) error {
+			tmpTable, err := insertRunIdsToTmpTable(ctx, tx, nil)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, "SET LOCAL enable_seqscan = off")
+			require.NoError(t, err)
+
+			rows, err := tx.Query(ctx, "EXPLAIN "+fmt.Sprintf(stoppedRunsQuery, tmpTable), "test-executor")
+			require.NoError(t, err)
+			plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			require.NoError(t, err)
+			assert.Contains(t, strings.Join(plan, "\n"), "idx_runs_awaiting_stop")
+			return nil
+		})
+	})
+	require.NoError(t, err)
 }
 
 func TestFetchJobRunLeases(t *testing.T) {
@@ -632,6 +702,14 @@ func TestFetchJobRunLeases(t *testing.T) {
 			Executor: executorName,
 			Pool:     "test-pool",
 			Failed:   true, // should be ignored as terminal
+		},
+		{
+			RunID:       uuid.NewString(),
+			JobID:       dbJobs[1].JobID,
+			JobSet:      "test-jobset",
+			Executor:    executorName,
+			Pool:        "test-pool",
+			StopRequest: []byte("stop request"), // should be ignored, because it waits for its pod to stop
 		},
 	}
 	expectedLeases := make([]*JobRunLease, 4)

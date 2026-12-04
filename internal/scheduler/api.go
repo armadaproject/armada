@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/gogo/protobuf/proto"
 	"github.com/gogo/protobuf/types"
@@ -57,6 +58,10 @@ type ExecutorApi struct {
 	priorityClassNameOverride *string
 	clock                     clock.Clock
 	authorizer                auth.ActionAuthorizer
+	// stoppedRuns holds the runs of the last stop check of each executor, so that this replica publishes each JobRunStopped once.
+	stoppedRuns stoppedRunTracker
+	// stoppedRunPublishes counts the publishes that run in the background.
+	stoppedRunPublishes sync.WaitGroup
 }
 
 func NewExecutorApi(publisher pulsarutils.Publisher[*armadaevents.EventSequence],
@@ -112,10 +117,12 @@ func (srv *ExecutorApi) LeaseJobRuns(stream executorapi.ExecutorApi_LeaseJobRuns
 	if err != nil {
 		return err
 	}
-	runsToCancel, err := srv.jobRepository.FindInactiveRuns(ctx, requestRuns)
+	// The stop check runs before the lease query, so it never reports a run that this response leases.
+	runCheck, err := srv.jobRepository.CheckExecutorRuns(ctx, req.ExecutorId, requestRuns)
 	if err != nil {
 		return err
 	}
+	runsToCancel := runCheck.RunsToCancel
 	newRuns, err := srv.jobRepository.FetchJobRunLeases(ctx, req.ExecutorId, uint(req.MaxJobsToLease), requestRuns)
 	if err != nil {
 		return err
@@ -204,7 +211,144 @@ func (srv *ExecutorApi) LeaseJobRuns(stream executorapi.ExecutorApi_LeaseJobRuns
 	if err != nil {
 		return errors.WithStack(err)
 	}
+	srv.startStoppedRunPublish(req.ExecutorId, runCheck.StoppedRuns)
 	return nil
+}
+
+// startStoppedRunPublish publishes the stopped runs of the executor in the background. The executor waits for the end
+// of the stream before it acts on the answer, so a publish inside the request would delay its leases and cancels when
+// Pulsar is slow. At most one publish runs for each executor. While it runs, a later request of the executor publishes
+// nothing, and the first request after it publishes the runs that are still not published.
+func (srv *ExecutorApi) startStoppedRunPublish(executor string, stoppedRuns []database.StoppedRun) {
+	if len(srv.stoppedRuns.pending(executor, stoppedRuns)) == 0 {
+		srv.stoppedRuns.commit(executor, stoppedRuns)
+		return
+	}
+	if !srv.stoppedRuns.startPublish(executor) {
+		return
+	}
+	srv.stoppedRunPublishes.Add(1)
+	go func() {
+		defer srv.stoppedRunPublishes.Done()
+		defer srv.stoppedRuns.endPublish(executor)
+		ctx := armadacontext.WithLogField(armadacontext.Background(), "executor", executor)
+		srv.publishStoppedRuns(ctx, executor, stoppedRuns)
+	}()
+}
+
+// publishStoppedRuns publishes JobRunStopped for each stopped run that this replica has not published yet. A publish
+// error does not fail a request, and a later request of the executor publishes the runs that it did not publish. Each call publishes at most
+// stoppedRunsPerPublish runs, because one call fails as a whole and a send timeout applies to the whole call. So after
+// a mass stop, a failed call resends only its own runs.
+func (srv *ExecutorApi) publishStoppedRuns(ctx *armadacontext.Context, executor string, stoppedRuns []database.StoppedRun) {
+	pending := srv.stoppedRuns.pending(executor, stoppedRuns)
+	pendingRunIds := make(map[string]bool, len(pending))
+	for _, run := range pending {
+		pendingRunIds[run.RunId] = true
+	}
+	published := make([]database.StoppedRun, 0, len(stoppedRuns))
+	for _, run := range stoppedRuns {
+		if !pendingRunIds[run.RunId] {
+			published = append(published, run)
+		}
+	}
+	for start := 0; start < len(pending); start += stoppedRunsPerPublish {
+		chunk := pending[start:min(start+stoppedRunsPerPublish, len(pending))]
+		if err := srv.publisher.PublishMessages(ctx, stoppedRunSequences(chunk, srv.clock.Now())...); err != nil {
+			ctx.Logger().WithStacktrace(err).Warnf("failed to publish %d of %d stopped runs", len(pending)-start, len(pending))
+			srv.stoppedRuns.commit(executor, published)
+			return
+		}
+		published = append(published, chunk...)
+	}
+	srv.stoppedRuns.commit(executor, stoppedRuns)
+}
+
+// stoppedRunsPerPublish is the maximum number of stopped runs in one publish call. The publisher sends one message for
+// each job set, so one call sends at most this number of messages.
+const stoppedRunsPerPublish = 1000
+
+// stoppedRunSequences builds one event sequence with one JobRunStopped event for each run. The publisher compacts
+// the sequences of one job set into one message.
+func stoppedRunSequences(stoppedRuns []database.StoppedRun, now time.Time) []*armadaevents.EventSequence {
+	sequences := make([]*armadaevents.EventSequence, 0, len(stoppedRuns))
+	for _, run := range stoppedRuns {
+		sequences = append(sequences, &armadaevents.EventSequence{
+			Queue:      run.Queue,
+			JobSetName: run.JobSet,
+			Events: []*armadaevents.EventSequence_Event{{
+				Created: protoutil.ToTimestamp(now),
+				Event: &armadaevents.EventSequence_Event_JobRunStopped{
+					JobRunStopped: &armadaevents.JobRunStopped{JobId: run.JobId, RunId: run.RunId},
+				},
+			}},
+		})
+	}
+	return sequences
+}
+
+// stoppedRunTracker holds, for each executor, the runs that the last stop check returned. A run leaves the set
+// when the database records its stop time. The set then holds only the runs that wait for their pod to stop.
+type stoppedRunTracker struct {
+	mu             sync.Mutex
+	runsByExecutor map[string]map[string]bool
+	// publishing holds the executors whose publish runs.
+	publishing map[string]bool
+}
+
+// startPublish marks a publish of the executor as running. It returns false when a publish of the executor already runs.
+func (t *stoppedRunTracker) startPublish(executor string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.publishing[executor] {
+		return false
+	}
+	if t.publishing == nil {
+		t.publishing = map[string]bool{}
+	}
+	t.publishing[executor] = true
+	return true
+}
+
+func (t *stoppedRunTracker) endPublish(executor string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.publishing, executor)
+}
+
+// pending returns the stopped runs that the last committed stop check of the executor did not return.
+func (t *stoppedRunTracker) pending(executor string, stoppedRuns []database.StoppedRun) []database.StoppedRun {
+	t.mu.Lock()
+	known := t.runsByExecutor[executor]
+	t.mu.Unlock()
+	var pending []database.StoppedRun
+	for _, run := range stoppedRuns {
+		if !known[run.RunId] {
+			pending = append(pending, run)
+		}
+	}
+	return pending
+}
+
+// commit replaces the runs of the executor with the runs of the latest stop check. It never changes a map after it
+// stores it, so pending can read the map without the lock.
+func (t *stoppedRunTracker) commit(executor string, stoppedRuns []database.StoppedRun) {
+	if len(stoppedRuns) == 0 {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		delete(t.runsByExecutor, executor)
+		return
+	}
+	runs := make(map[string]bool, len(stoppedRuns))
+	for _, run := range stoppedRuns {
+		runs[run.RunId] = true
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.runsByExecutor == nil {
+		t.runsByExecutor = map[string]map[string]bool{}
+	}
+	t.runsByExecutor[executor] = runs
 }
 
 func (srv *ExecutorApi) setPriorityClassName(job *armadaevents.SubmitJob, priorityClassName string) {
