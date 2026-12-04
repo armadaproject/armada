@@ -64,6 +64,7 @@ func (srv *TestRunner) Run(ctx context.Context) (err error) {
 		srv.TestCaseReport = report
 		if err != nil {
 			report.FailureReason = err.Error()
+			report.AssertionFailure = errors.As(err, new(*eventwatcher.ErrEventTooEarly))
 			fmt.Fprintf(out, "test case %s failed: %s\n", srv.testSpec.Name, report.FailureReason)
 		} else {
 			fmt.Fprintf(out, "test case %s succeeded\n", srv.testSpec.Name)
@@ -186,14 +187,9 @@ func (srv *TestRunner) Run(ctx context.Context) (err error) {
 
 	// Assert that we get the right events for each job.
 	// Returns once we've received all events or when ctx is cancelled.
-	if err = eventwatcher.AssertEvents(ctx, assertCh, maps.Clone(jobIdMap), srv.testSpec.ExpectedEvents); err != nil {
+	if err = eventwatcher.AssertEvents(ctx, assertCh, maps.Clone(jobIdMap), srv.testSpec.ExpectedEvents, srv.testSpec.MinSecondsAfterPreviousByIndex); err != nil {
 		cancel()
-		groupErr := g.Wait()
-		if groupErr != nil {
-			return errors.Errorf("%s: %s", err, groupErr)
-		} else {
-			return err
-		}
+		return withGroupError(err, g.Wait())
 	}
 
 	// If configured, cancel the job set once it has no active jobs (all jobs terminal) and
@@ -290,6 +286,15 @@ var triggerEventExtractors = map[string]func(*api.EventMessage) string{
 		}
 		return ""
 	},
+}
+
+// withGroupError adds the message of groupErr to err. It wraps err, so that the report can read the type of a failed
+// assertion.
+func withGroupError(err error, groupErr error) error {
+	if groupErr == nil {
+		return err
+	}
+	return fmt.Errorf("%w: %s", err, groupErr)
 }
 
 // cancelJobSet cancels a job set. Uses a fresh context so it is unaffected by the errgroup
