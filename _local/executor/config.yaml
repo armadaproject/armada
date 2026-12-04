@@ -26,17 +26,13 @@ kubernetes:
   trackedNodeLabels:
     - armadaproject.io/node-pool
   pendingPodChecks:
-    # The first matching rule wins. Keep the default rules after the fixture.
+    # This list replaces the default rules, so it repeats them. The image pull
+    # failure grace period is shortened from 90s so the missing-image test fails fast.
     events:
-      - name: failure_errimagepull
-        regexp: '^Failed to pull image "some-non-existing-image:1\.2\.3": failed to pull and unpack image'
-        type: Warning
-        gracePeriod: 15s
-        action: Fail
       - name: check-0
         regexp: 'Failed to pull image.* failed to pull and unpack image'
         type: Warning
-        gracePeriod: 90s
+        gracePeriod: 15s
         action: Fail
       - name: check-1
         regexp: 'Failed to pull image.*code = Unknown desc = Error response from daemon'
