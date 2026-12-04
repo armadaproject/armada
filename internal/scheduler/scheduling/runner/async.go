@@ -463,7 +463,7 @@ func (r *AsyncSchedulingRunner) updatePreemptedJobs(ctx *armadacontext.Context, 
 	for _, preemptedJob := range poolResult.SchedulingResult.PreemptedJobs {
 		currentJob := txn.GetById(preemptedJob.JobId)
 		if isJobActionable(currentJob) {
-			updatedCurrentJob, err := markJobPreempted(currentJob, r.clock.Now())
+			updatedCurrentJob, err := markJobPreempted(currentJob, preemptedJob.Job, r.clock.Now())
 			if err != nil {
 				return err
 			}
@@ -488,7 +488,7 @@ func (r *AsyncSchedulingRunner) updateReconciliationResult(ctx *armadacontext.Co
 	for _, preemptedJob := range poolResult.ReconciliationResult.PreemptedJobs {
 		currentJob := txn.GetById(preemptedJob.Job.Id())
 		if isJobActionable(currentJob) {
-			updatedJob, err := markJobFailedReconciliation(currentJob, r.clock.Now())
+			updatedJob, err := markJobFailedReconciliation(currentJob, preemptedJob.Job, r.clock.Now())
 			if err != nil {
 				return err
 			}
@@ -504,7 +504,7 @@ func (r *AsyncSchedulingRunner) updateReconciliationResult(ctx *armadacontext.Co
 	for _, failedJob := range poolResult.ReconciliationResult.FailedJobs {
 		currentJob := txn.GetById(failedJob.Job.Id())
 		if isJobActionable(currentJob) {
-			updatedJob, err := markJobFailedReconciliation(currentJob, r.clock.Now())
+			updatedJob, err := markJobFailedReconciliation(currentJob, failedJob.Job, r.clock.Now())
 			if err != nil {
 				return err
 			}
@@ -545,20 +545,34 @@ func markJobScheduled(currentJob *jobdb.Job, jctx *schedulercontext.JobSchedulin
 	return currentJob, nil
 }
 
-func markJobPreempted(currentJob *jobdb.Job, now time.Time) (*jobdb.Job, error) {
+// markJobPreempted fails the job, or gives its active run the stop request of the result job.
+// A job with a stop request stays leased until the pod of its run stops.
+// The scheduling round sets a stop request only when the scheduler awaits pod termination.
+// A run can end between the snapshot and this apply, and its job then ends at once.
+func markJobPreempted(currentJob *jobdb.Job, resultJob *jobdb.Job, now time.Time) (*jobdb.Job, error) {
 	currentRun := currentJob.LatestRun()
 	if currentRun == nil {
 		return nil, errors.Errorf("attempting to preempt job %s with no associated runs", currentJob.Id())
+	}
+	if stopRequest := stopRequestOf(resultJob); stopRequest != nil && currentJob.HasActiveRun() {
+		return currentJob.WithUpdatedRun(currentRun.WithStopRequest(stopRequest)), nil
 	}
 	currentRun = currentRun.WithRunning(false).WithFailed(true).WithPreemptedTime(&now)
 	currentJob = currentJob.WithUpdatedRun(currentRun).WithQueued(false).WithFailed(true)
 	return currentJob, nil
 }
 
-func markJobFailedReconciliation(currentJob *jobdb.Job, now time.Time) (*jobdb.Job, error) {
+// markJobFailedReconciliation fails the job, or gives its active run the stop request of the result job.
+// A job with a stop request stays leased until the pod of its run stops. The reconciler sets a stop request
+// only on a preemptible job, and only when the scheduler awaits pod termination. A run can end between the
+// snapshot and this apply, and its job then ends at once.
+func markJobFailedReconciliation(currentJob *jobdb.Job, resultJob *jobdb.Job, now time.Time) (*jobdb.Job, error) {
 	currentRun := currentJob.LatestRun()
 	if currentRun == nil {
 		return nil, errors.Errorf("attempting to fail reconciliation for job %s with no associated runs", currentJob.Id())
+	}
+	if stopRequest := stopRequestOf(resultJob); stopRequest != nil && currentJob.HasActiveRun() {
+		return currentJob.WithUpdatedRun(currentRun.WithStopRequest(stopRequest)), nil
 	}
 
 	if currentJob.PriorityClass().Preemptible {
@@ -567,6 +581,14 @@ func markJobFailedReconciliation(currentJob *jobdb.Job, now time.Time) (*jobdb.J
 	currentJob = currentJob.WithQueued(false).WithFailed(true)
 	currentJob = currentJob.WithUpdatedRun(currentRun.WithRunning(false).WithFailed(true))
 	return currentJob, nil
+}
+
+// stopRequestOf returns the stop request on the latest run of the job, or nil when the job has no run.
+func stopRequestOf(job *jobdb.Job) *jobdb.StopRequest {
+	if run := job.LatestRun(); run != nil {
+		return run.StopRequest()
+	}
+	return nil
 }
 
 type gangKey struct {

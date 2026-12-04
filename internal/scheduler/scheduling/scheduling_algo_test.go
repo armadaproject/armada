@@ -928,6 +928,102 @@ func TestSchedule(t *testing.T) {
 				},
 			},
 		},
+		"Preempted job gets a stop request when the scheduler awaits pod termination": {
+			schedulingConfig: withAwaitPodTermination(testfixtures.TestSchedulingConfig()),
+			executors:        []*schedulerobjects.Executor{test1Node32CoreExecutor("executor1")},
+			queues:           []*api.Queue{{Name: "A"}},
+			queuedJobs:       testfixtures.N16Cpu128GiJobs("A", testfixtures.PriorityClass1, 2),
+			scheduledJobsByExecutorIndexAndNodeIndex: map[int]map[int]scheduledJobs{
+				0: {
+					0: scheduledJobs{
+						jobs:         testfixtures.N16Cpu128GiJobs("A", testfixtures.PriorityClass0, 1),
+						acknowledged: true,
+					},
+				},
+			},
+			expectedPreemptedJobIndicesByExecutorIndexAndNodeIndex: map[int]map[int][]int{
+				0: {
+					0: {0},
+				},
+			},
+			expectedScheduledIndices: []int{0, 1},
+		},
+		"Reconciled preemptible job gets a stop request when the scheduler awaits pod termination": {
+			schedulingConfig: withAwaitPodTermination(testfixtures.WithReconcilerEnabled(testfixtures.TestSchedulingConfig())),
+			executors: []*schedulerobjects.Executor{
+				test1Node32CoreExecutor("executor1"),
+			},
+			queues: []*api.Queue{testfixtures.MakeTestQueue()},
+			scheduledJobsByExecutorIndexAndNodeIndex: map[int]map[int]scheduledJobs{
+				0: {
+					0: scheduledJobs{
+						jobs:         testfixtures.N16Cpu128GiJobs(testfixtures.TestQueue, testfixtures.PriorityClass6Preemptible, 2),
+						acknowledged: true,
+					},
+				},
+			},
+			jobsToFailReconciliationJobsByExecutorIndexAndNodeIndex: map[int]map[int][]int{
+				0: {
+					0: {0},
+				},
+			},
+			expectedPreemptedDueToReconciliationByExecutorIndexAndNodeIndex: map[int]map[int][]int{
+				0: {
+					0: {0},
+				},
+			},
+		},
+		"Reconciled non-preemptible job fails when the scheduler awaits pod termination": {
+			schedulingConfig: withAwaitPodTermination(testfixtures.WithReconcilerEnabled(testfixtures.TestSchedulingConfig())),
+			executors: []*schedulerobjects.Executor{
+				test1Node32CoreExecutor("executor1"),
+			},
+			queues: []*api.Queue{testfixtures.MakeTestQueue()},
+			scheduledJobsByExecutorIndexAndNodeIndex: map[int]map[int]scheduledJobs{
+				0: {
+					0: scheduledJobs{
+						jobs:         testfixtures.N16Cpu128GiJobs(testfixtures.TestQueue, testfixtures.PriorityClass2NonPreemptible, 2),
+						acknowledged: true,
+					},
+				},
+			},
+			jobsToFailReconciliationJobsByExecutorIndexAndNodeIndex: map[int]map[int][]int{
+				0: {
+					0: {0},
+				},
+			},
+			expectedFailedDueToReconciliationByExecutorIndexAndNodeIndex: map[int]map[int][]int{
+				0: {
+					0: {0},
+				},
+			},
+		},
+		"Reconciled gang members get stop requests with the gang reason when the scheduler awaits pod termination": {
+			schedulingConfig: withAwaitPodTermination(testfixtures.WithReconcilerEnabled(testfixtures.TestSchedulingConfig())),
+			executors: []*schedulerobjects.Executor{
+				test1Node32CoreExecutor("executor1"),
+			},
+			queues: []*api.Queue{testfixtures.MakeTestQueue()},
+			scheduledJobsByExecutorIndexAndNodeIndex: map[int]map[int]scheduledJobs{
+				0: {
+					0: scheduledJobs{
+						jobs:         testfixtures.WithGangAnnotationsJobs(testfixtures.N16Cpu128GiJobs("queue1", testfixtures.PriorityClass6Preemptible, 2)),
+						acknowledged: true,
+					},
+				},
+			},
+			jobsToFailReconciliationJobsByExecutorIndexAndNodeIndex: map[int]map[int][]int{
+				0: {
+					0: {0},
+				},
+			},
+			expectedPreemptedDueToReconciliationByExecutorIndexAndNodeIndex: map[int]map[int][]int{
+				0: {
+					0: {0, 1},
+				},
+			},
+			expectGangReconciliationReason: true,
+		},
 		"urgency-based preemption within a single queue": {
 			schedulingConfig: testfixtures.TestSchedulingConfig(),
 			executors:        []*schedulerobjects.Executor{test1Node32CoreExecutor("executor1")},
@@ -1375,10 +1471,40 @@ func TestSchedule(t *testing.T) {
 			}
 
 			// Check that preempted jobs are marked as such consistently.
-			for _, job := range preemptedJobs {
-				dbJob := txn.GetById(job.Id())
-				assert.True(t, dbJob.Failed())
+			for _, jctx := range schedulerResult.GetAllPreemptedJobs() {
+				dbJob := txn.GetById(jctx.JobId)
 				assert.False(t, dbJob.Queued())
+				if tc.schedulingConfig.AwaitPodTermination {
+					require.NotEmpty(t, jctx.PreemptionType)
+					assert.False(t, dbJob.Failed())
+					assert.False(t, dbJob.LatestRun().Failed())
+					assert.Equal(t, &jobdb.StopRequest{
+						Cause:          armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+						Reason:         jctx.PreemptionDescription,
+						PreemptionType: string(jctx.PreemptionType),
+					}, dbJob.LatestRun().StopRequest())
+				} else {
+					assert.True(t, dbJob.Failed())
+					assert.Nil(t, dbJob.LatestRun().StopRequest())
+				}
+			}
+			for _, result := range schedulerResult.GetCombinedReconciliationResult().PreemptedJobs {
+				dbJob := txn.GetById(result.Job.Id())
+				if tc.schedulingConfig.AwaitPodTermination {
+					assert.False(t, dbJob.Failed())
+					assert.Equal(t, &jobdb.StopRequest{
+						Cause:          armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+						Reason:         result.Reason,
+						PreemptionType: string(schedulercontext.PreemptedViaNodeReconciler),
+					}, dbJob.LatestRun().StopRequest())
+				} else {
+					assert.True(t, dbJob.Failed())
+				}
+			}
+			for _, result := range schedulerResult.GetCombinedReconciliationResult().FailedJobs {
+				dbJob := txn.GetById(result.Job.Id())
+				assert.True(t, dbJob.Failed())
+				assert.Nil(t, dbJob.LatestRun().StopRequest())
 			}
 
 			// Check that scheduled jobs are marked as such consistently.
@@ -1413,6 +1539,11 @@ func TestSchedule(t *testing.T) {
 			}
 		})
 	}
+}
+
+func withAwaitPodTermination(config configuration.SchedulingConfig) configuration.SchedulingConfig {
+	config.AwaitPodTermination = true
+	return config
 }
 
 func jobIdsFromReconciliationResults(results []*FailedReconciliationResult) []string {
@@ -1976,21 +2107,53 @@ func TestMarkAsFailedReconciliation(t *testing.T) {
 	tests := []struct {
 		name                  string
 		priorityClass         string
+		awaitPodTermination   bool
+		expectedStopping      bool
 		expectedPreemptedTime *time.Time
 	}{
 		{name: "a preemptible job stores the preemption time on its run", priorityClass: testfixtures.PriorityClass6Preemptible, expectedPreemptedTime: &now},
 		{name: "a non-preemptible job stores no preemption time", priorityClass: testfixtures.TestDefaultPriorityClass, expectedPreemptedTime: nil},
+		{name: "a preemptible job gets a stop request when the scheduler awaits pod termination", priorityClass: testfixtures.PriorityClass6Preemptible, awaitPodTermination: true, expectedStopping: true},
+		{name: "a non-preemptible job fails when the scheduler awaits pod termination", priorityClass: testfixtures.TestDefaultPriorityClass, awaitPodTermination: true, expectedPreemptedTime: nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			job := testfixtures.Test1Cpu4GiJob(testfixtures.TestQueue, tc.priorityClass).
 				WithQueued(false).WithNewRun("executor", "node", "node", testfixtures.TestPool, 0)
 
-			job = markAsFailedReconciliation(clock.NewFakeClock(now), job)
+			job = markAsFailedReconciliation(clock.NewFakeClock(now), job, "node deleted", tc.awaitPodTermination)
 
-			assert.True(t, job.Failed())
-			assert.True(t, job.LatestRun().Failed())
+			assert.Equal(t, tc.expectedStopping, job.Stopping())
+			assert.Equal(t, !tc.expectedStopping, job.Failed())
+			assert.Equal(t, !tc.expectedStopping, job.LatestRun().Failed())
+			assert.False(t, job.LatestRun().Running() && job.LatestRun().InTerminalState())
 			assert.Equal(t, tc.expectedPreemptedTime, job.LatestRun().PreemptedTime())
 		})
 	}
+}
+
+func TestReconcilePoolJobs_QueuedGangMemberEndsAtOnceWhenAwaitingPodTermination(t *testing.T) {
+	failed := createLeasedGangJob("node-1", defaultPool)
+	requeued := createLeasedGangJob("node-1", defaultPool)
+	requeued = requeued.WithQueued(true).WithUpdatedRun(requeued.LatestRun().WithReturned(true).WithFailed(true))
+	jobDb := testfixtures.NewJobDbWithJobs([]*jobdb.Job{failed, requeued})
+	algo := &FairSchedulingAlgo{
+		clock:            clock.NewFakeClock(time.Now()),
+		schedulingConfig: configuration.SchedulingConfig{AwaitPodTermination: true},
+	}
+
+	result, err := algo.reconcilePoolJobs(
+		reconciliationEnabledConfig, jobDb.WriteTxn(), []*FailedReconciliationResult{{Job: failed, Reason: "node deleted"}},
+	)
+	require.NoError(t, err)
+
+	jobsById := make(map[string]*jobdb.Job, len(result.PreemptedJobs))
+	for _, r := range result.PreemptedJobs {
+		jobsById[r.Job.Id()] = r.Job
+	}
+	require.Contains(t, jobsById, requeued.Id())
+	assert.False(t, jobsById[requeued.Id()].Stopping())
+	assert.True(t, jobsById[requeued.Id()].Failed())
+	require.Contains(t, jobsById, failed.Id())
+	assert.True(t, jobsById[failed.Id()].Stopping())
 }

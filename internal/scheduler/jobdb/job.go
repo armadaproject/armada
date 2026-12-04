@@ -364,7 +364,7 @@ func (job *Job) Equal(other *Job) bool {
 	if !ptr.Equal(job.reprioritiseUser, other.reprioritiseUser) {
 		return false
 	}
-	if job.cancelReason != other.cancelReason {
+	if !ptr.Equal(job.cancelReason, other.cancelReason) {
 		return false
 	}
 	if job.cancelled != other.cancelled {
@@ -783,6 +783,13 @@ func (job *Job) ActiveRunTimestamp() int64 {
 func (job *Job) Stopping() bool {
 	run := job.LatestRun()
 	return run != nil && run.StopRequest() != nil && !job.Queued() && !job.InTerminalState()
+}
+
+// HasActiveRun reports whether the latest run of the job can still have a pod. The job is not queued, and its latest
+// run has not ended.
+func (job *Job) HasActiveRun() bool {
+	run := job.LatestRun()
+	return run != nil && !job.Queued() && !run.InTerminalState()
 }
 
 // StoppingForPreemption reports whether the job is Stopping because the scheduler preempted it.

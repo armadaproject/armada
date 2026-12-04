@@ -124,6 +124,9 @@ type Scheduler struct {
 	// The executors that had a database row in the last expiry check. It is nil before the first check of a leader term.
 	// When an executor leaves this set, the expiry check scans all leased jobs.
 	knownExecutors map[string]time.Time
+	// If true, a preemption or a cancellation of a job with an active run requests the stop of the run.
+	// The job then ends after the pod of the run stops.
+	awaitPodTermination bool
 }
 
 func NewScheduler(
@@ -147,6 +150,7 @@ func NewScheduler(
 	queueCache queue.QueueCache,
 	retryPolicyConfig configuration.RetryPolicyConfig,
 	retryPolicyCache retry.PolicyCache,
+	awaitPodTermination bool,
 ) (*Scheduler, error) {
 	if retryPolicyCache == nil {
 		// Always non-nil so callers in the failure path do not need a nil
@@ -155,30 +159,31 @@ func NewScheduler(
 		retryPolicyCache = retry.NoopPolicyCache{}
 	}
 	return &Scheduler{
-		jobRepository:      jobRepository,
-		executorRepository: executorRepository,
-		runner:             runner,
-		leaderController:   leaderController,
-		publisher:          publisher,
-		submitChecker:      submitChecker,
-		gangValidator:      gangValidator,
-		jobDb:              jobDb,
-		clock:              clock.RealClock{},
-		cyclePeriod:        cyclePeriod,
-		schedulePeriod:     schedulePeriod,
-		executorTimeout:    executorTimeout,
-		bidPriceProvider:   bidPriceProvider,
-		shortJobPenalty:    shortJobPenalty,
-		maxAttemptedRuns:   maxAttemptedRuns,
-		nodeIdLabel:        nodeIdLabel,
-		jobsSerial:         -1,
-		runsSerial:         -1,
-		metrics:            metrics,
-		marketDrivenPools:  marketDrivenPools,
-		queueCache:         queueCache,
-		retryPolicyConfig:  retryPolicyConfig,
-		retryPolicyCache:   retryPolicyCache,
-		retryEngine:        retry.NewEngine(retryPolicyConfig.GlobalMaxRetries),
+		jobRepository:       jobRepository,
+		executorRepository:  executorRepository,
+		runner:              runner,
+		leaderController:    leaderController,
+		publisher:           publisher,
+		submitChecker:       submitChecker,
+		gangValidator:       gangValidator,
+		jobDb:               jobDb,
+		clock:               clock.RealClock{},
+		cyclePeriod:         cyclePeriod,
+		schedulePeriod:      schedulePeriod,
+		executorTimeout:     executorTimeout,
+		bidPriceProvider:    bidPriceProvider,
+		shortJobPenalty:     shortJobPenalty,
+		maxAttemptedRuns:    maxAttemptedRuns,
+		nodeIdLabel:         nodeIdLabel,
+		jobsSerial:          -1,
+		runsSerial:          -1,
+		metrics:             metrics,
+		marketDrivenPools:   marketDrivenPools,
+		queueCache:          queueCache,
+		retryPolicyConfig:   retryPolicyConfig,
+		retryPolicyCache:    retryPolicyCache,
+		retryEngine:         retry.NewEngine(retryPolicyConfig.GlobalMaxRetries),
+		awaitPodTermination: awaitPodTermination,
 	}, nil
 }
 
@@ -472,15 +477,25 @@ func (s *Scheduler) cycle(ctx *armadacontext.Context, updateAll bool, leaderToke
 		for _, jctx := range schedulerResult.GetAllScheduledJobs() {
 			s.metrics.ReportJobLeasedStateTransition(jctx.Job)
 		}
-		for _, jctx := range schedulerResult.GetAllPreemptedJobs() {
-			s.metrics.ReportJobPreemptedStateTransition(jctx.Job, jctx.PreemptionType)
-		}
-		for _, jctx := range schedulerResult.GetCombinedReconciliationResult().PreemptedJobs {
-			s.metrics.ReportJobPreemptedStateTransition(jctx.Job, schedulercontext.PreemptedViaNodeReconciler)
-		}
+		s.reportPreemptedStateTransitions(schedulerResult)
 	}
 
 	return schedulerResult != nil, nil
+}
+
+// reportPreemptedStateTransitions reports the state transition of each job that a decision preempted and ended. A
+// job with a stop request reports its transition when it ends after its pod stops.
+func (s *Scheduler) reportPreemptedStateTransitions(result *scheduling.SchedulerResult) {
+	for _, jctx := range result.GetAllPreemptedJobs() {
+		if jctx.Job.LatestRun().StopRequest() == nil {
+			s.metrics.ReportJobPreemptedStateTransition(jctx.Job, jctx.PreemptionType)
+		}
+	}
+	for _, reconciled := range result.GetCombinedReconciliationResult().PreemptedJobs {
+		if reconciled.Job.LatestRun().StopRequest() == nil {
+			s.metrics.ReportJobPreemptedStateTransition(reconciled.Job, schedulercontext.PreemptedViaNodeReconciler)
+		}
+	}
 }
 
 // syncState updates jobs in jobDb to match state in postgres and returns all updated jobs along with
@@ -784,6 +799,7 @@ func (s *Scheduler) eventsFromSchedulerResult(result *scheduling.SchedulerResult
 }
 
 // EventsFromSchedulerResult generates necessary EventSequences from the provided SchedulerResult.
+// A preempted job with a stop request gets a JobRunStopRequested and does not end.
 func EventsFromSchedulerResult(result *scheduling.SchedulerResult, time time.Time) ([]*armadaevents.EventSequence, error) {
 	scheduledJobs := result.GetAllScheduledJobs()
 	preemptedJobs := result.GetAllPreemptedJobs()
@@ -805,11 +821,17 @@ func EventsFromSchedulerResult(result *scheduling.SchedulerResult, time time.Tim
 	return eventSequences, nil
 }
 
+// AppendEventSequencesFromPreemptedJobs appends the events of the preempted jobs. For a job with a stop request on
+// its latest run, it appends the JobRunStopRequested instead.
 func AppendEventSequencesFromPreemptedJobs(eventSequences []*armadaevents.EventSequence, jctxs []*schedulercontext.JobSchedulingContext, time time.Time) ([]*armadaevents.EventSequence, error) {
 	for _, jctx := range jctxs {
 		run := jctx.Job.LatestRun()
 		if run == nil {
 			return nil, errors.Errorf("attempting to generate preempted eventSequences for job %s with no associated runs", jctx.JobId)
+		}
+		if run.StopRequest() != nil {
+			eventSequences = append(eventSequences, eventSequenceFromStopRequest(jctx.Job, time))
+			continue
 		}
 		requestor := ptr.Deref(run.PreemptUser(), "")
 		eventSequences = append(eventSequences, &armadaevents.EventSequence{
@@ -973,6 +995,8 @@ func createEventsForPreemptedJob(jobId string, runId string, preemptingJobId str
 	}
 }
 
+// AppendEventSequencesFromReconciliationFailureJobs appends the events of the jobs that failed reconciliation.
+// For a preempted job with a stop request, it appends the JobRunStopRequested instead.
 func AppendEventSequencesFromReconciliationFailureJobs(eventSequences []*armadaevents.EventSequence, reconciliationResult *scheduling.ReconciliationResult, time time.Time) ([]*armadaevents.EventSequence, error) {
 	if reconciliationResult == nil {
 		return eventSequences, nil
@@ -1003,6 +1027,10 @@ func AppendEventSequencesFromReconciliationFailureJobs(eventSequences []*armadae
 		if run == nil {
 			return nil, errors.Errorf("attempting to generate reconciliation preemption eventSequences for job %s with no associated runs", jobInfo.Job.Id())
 		}
+		if run.StopRequest() != nil {
+			eventSequences = append(eventSequences, eventSequenceFromStopRequest(jobInfo.Job, time))
+			continue
+		}
 		requestor := ptr.Deref(run.PreemptUser(), "")
 		es := &armadaevents.EventSequence{
 			Queue:      jobInfo.Job.Queue(),
@@ -1014,6 +1042,37 @@ func AppendEventSequencesFromReconciliationFailureJobs(eventSequences []*armadae
 	}
 
 	return eventSequences, nil
+}
+
+// eventSequenceFromStopRequest returns the JobRunStopRequested of the stop request on the latest run of the job.
+// The requestor of the stop request is the user of the sequence.
+func eventSequenceFromStopRequest(job *jobdb.Job, time time.Time) *armadaevents.EventSequence {
+	run := job.LatestRun()
+	stopRequest := run.StopRequest()
+	return &armadaevents.EventSequence{
+		Queue:      job.Queue(),
+		JobSetName: job.Jobset(),
+		UserId:     stopRequest.Requestor,
+		Events:     []*armadaevents.EventSequence_Event{createEventForStopRequest(job.Id(), run.Id(), stopRequest, time)},
+	}
+}
+
+// createEventForStopRequest returns the JobRunStopRequested that records the stop request of a run.
+func createEventForStopRequest(jobId string, runId string, stopRequest *jobdb.StopRequest, now time.Time) *armadaevents.EventSequence_Event {
+	return &armadaevents.EventSequence_Event{
+		Created: protoutil.ToTimestamp(now),
+		Event: &armadaevents.EventSequence_Event_JobRunStopRequested{
+			JobRunStopRequested: &armadaevents.JobRunStopRequested{
+				JobId:           jobId,
+				RunId:           runId,
+				Cause:           stopRequest.Cause,
+				Reason:          stopRequest.Reason,
+				Requestor:       stopRequest.Requestor,
+				PreemptionType:  stopRequest.PreemptionType,
+				PreemptingJobId: stopRequest.PreemptingJobId,
+			},
+		},
+	}
 }
 
 func AppendEventSequencesFromScheduledJobs(eventSequences []*armadaevents.EventSequence, jctxs []*schedulercontext.JobSchedulingContext) ([]*armadaevents.EventSequence, error) {
@@ -1230,83 +1289,24 @@ func (s *Scheduler) generateUpdateMessagesFromJob(ctx *armadacontext.Context, jo
 
 	// Has the job been requested cancelled. If so, cancel the job
 	if job.CancelRequested() {
-		requestor := ptr.Deref(job.CancelUser(), "")
-		var cancelReason string
-		if cancelReasonPtr := job.CancelReason(); cancelReasonPtr != nil {
-			cancelReason = *cancelReasonPtr
-		}
-		if job.HasRuns() {
-			lastRun := job.LatestRun()
-			job = job.WithUpdatedRun(lastRun.WithoutTerminal().WithRunning(false).WithCancelled(true))
-
-			events = append(events, &armadaevents.EventSequence_Event{
-				Created: s.now(),
-				Event: &armadaevents.EventSequence_Event_JobRunCancelled{
-					JobRunCancelled: &armadaevents.JobRunCancelled{
-						RunId:     lastRun.Id(),
-						JobId:     job.Id(),
-						Requestor: requestor,
-						Reason:    cancelReason,
-					},
-				},
-			})
-		}
-		job = job.WithQueued(false).WithoutTerminal().WithCancelled(true)
-		cancel := &armadaevents.EventSequence_Event{
-			Created: s.now(),
-			Event: &armadaevents.EventSequence_Event_CancelledJob{
-				CancelledJob: &armadaevents.CancelledJob{
-					JobId:     job.Id(),
-					Requestor: requestor,
-				},
-			},
-		}
-		events = append(events, cancel)
+		var cancelEvents []*armadaevents.EventSequence_Event
+		job, cancelEvents = s.cancelJob(job)
+		events = append(events, cancelEvents...)
 	} else if job.CancelByJobsetRequested() {
-		job = job.WithQueued(false).WithoutTerminal().WithCancelled(true)
-		requestor := ptr.Deref(job.CancelUser(), "")
-		var cancelReason string
-		if cancelReasonPtr := job.CancelReason(); cancelReasonPtr != nil {
-			cancelReason = *cancelReasonPtr
-		}
 		cancelRequest := &armadaevents.EventSequence_Event{
 			Created: s.now(),
 			Event: &armadaevents.EventSequence_Event_CancelJob{
 				CancelJob: &armadaevents.CancelJob{
 					JobId:     job.Id(),
-					Requestor: requestor,
+					Requestor: ptr.Deref(job.CancelUser(), ""),
 				},
 			},
 		}
 		events = append(events, cancelRequest)
 
-		if job.HasRuns() {
-			lastRun := job.LatestRun()
-			job = job.WithUpdatedRun(lastRun.WithoutTerminal().WithRunning(false).WithCancelled(true))
-
-			events = append(events, &armadaevents.EventSequence_Event{
-				Created: s.now(),
-				Event: &armadaevents.EventSequence_Event_JobRunCancelled{
-					JobRunCancelled: &armadaevents.JobRunCancelled{
-						RunId:     lastRun.Id(),
-						JobId:     job.Id(),
-						Requestor: requestor,
-						Reason:    cancelReason,
-					},
-				},
-			})
-		}
-
-		cancel := &armadaevents.EventSequence_Event{
-			Created: s.now(),
-			Event: &armadaevents.EventSequence_Event_CancelledJob{
-				CancelledJob: &armadaevents.CancelledJob{
-					JobId:     job.Id(),
-					Requestor: requestor,
-				},
-			},
-		}
-		events = append(events, cancel)
+		var cancelEvents []*armadaevents.EventSequence_Event
+		job, cancelEvents = s.cancelJob(job)
+		events = append(events, cancelEvents...)
 	} else if job.HasRuns() {
 		lastRun := job.LatestRun()
 		// InTerminalState states. Can only have one of these
@@ -1498,15 +1498,26 @@ func (s *Scheduler) generateUpdateMessagesFromJob(ctx *armadacontext.Context, jo
 				events = append(events, jobErrors)
 			}
 		} else if lastRun.PreemptRequested() && job.PriorityClass().Preemptible {
-			now := s.clock.Now()
-			job = job.WithQueued(false).WithFailed(true).WithUpdatedRun(lastRun.WithoutTerminal().WithRunning(false).WithFailed(true).WithPreemptedTime(&now))
 			reason := "Preempted - preemption requested via API"
 			if lastRun.PreemptReason() != nil && *lastRun.PreemptReason() != "" {
 				reason = *lastRun.PreemptReason()
 			}
 			requestor := ptr.Deref(lastRun.PreemptUser(), "")
-			events = append(events, createEventsForPreemptedJob(job.Id(), lastRun.Id(), "", reason, requestor, schedulercontext.PreemptedViaApi, now, now)...)
-			s.metrics.ReportJobPreemptedStateTransition(job, schedulercontext.PreemptedViaApi)
+			if s.awaitPodTermination && job.HasActiveRun() {
+				var stopRequested *armadaevents.EventSequence_Event
+				job, stopRequested = s.requestRunStop(job, &jobdb.StopRequest{
+					Cause:          armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+					Reason:         reason,
+					Requestor:      requestor,
+					PreemptionType: string(schedulercontext.PreemptedViaApi),
+				})
+				events = append(events, stopRequested)
+			} else {
+				now := s.clock.Now()
+				job = job.WithQueued(false).WithFailed(true).WithUpdatedRun(lastRun.WithoutTerminal().WithRunning(false).WithFailed(true).WithPreemptedTime(&now))
+				events = append(events, createEventsForPreemptedJob(job.Id(), lastRun.Id(), "", reason, requestor, schedulercontext.PreemptedViaApi, now, now)...)
+				s.metrics.ReportJobPreemptedStateTransition(job, schedulercontext.PreemptedViaApi)
+			}
 			s.metrics.ReportJobPreemptedWithType(job, schedulercontext.PreemptedViaApi)
 		}
 	}
@@ -1531,6 +1542,13 @@ func (s *Scheduler) generateUpdateMessagesFromJob(ctx *armadacontext.Context, jo
 	return nil, nil
 }
 
+// requestRunStop marks the stop request on the latest run of the job and returns the JobRunStopRequested that
+// records it. The job stays leased until the pod of the run stops.
+func (s *Scheduler) requestRunStop(job *jobdb.Job, stopRequest *jobdb.StopRequest) (*jobdb.Job, *armadaevents.EventSequence_Event) {
+	run := job.LatestRun()
+	return job.WithUpdatedRun(run.WithStopRequest(stopRequest)), createEventForStopRequest(job.Id(), run.Id(), stopRequest, s.clock.Now())
+}
+
 // generateUpdateMessagesFromStoppingJob ends a job with a stop request when its run has a stop time or
 // is terminal. The job ends with the cause of the stop request, also when the run succeeds or fails.
 // A run on an executor without a database row never reports its stop, so its job ends at once.
@@ -1547,6 +1565,49 @@ func (s *Scheduler) generateUpdateMessagesFromStoppingJob(job *jobdb.Job, txn *j
 		return nil, err
 	}
 	return sequence, nil
+}
+
+// cancelJob cancels a job with a cancel request. When awaitPodTermination is true, a job with an active run gets a
+// stop request and ends after its run stops. Any other job ends at once.
+func (s *Scheduler) cancelJob(job *jobdb.Job) (*jobdb.Job, []*armadaevents.EventSequence_Event) {
+	requestor := ptr.Deref(job.CancelUser(), "")
+	cancelReason := ptr.Deref(job.CancelReason(), "")
+	if s.awaitPodTermination && job.HasActiveRun() {
+		job, stopRequested := s.requestRunStop(job, &jobdb.StopRequest{
+			Cause:     armadaevents.StopCause_STOP_CAUSE_CANCELLATION,
+			Reason:    cancelReason,
+			Requestor: requestor,
+		})
+		return job, []*armadaevents.EventSequence_Event{stopRequested}
+	}
+
+	var events []*armadaevents.EventSequence_Event
+	if job.HasRuns() {
+		lastRun := job.LatestRun()
+		job = job.WithUpdatedRun(lastRun.WithoutTerminal().WithRunning(false).WithCancelled(true))
+		events = append(events, &armadaevents.EventSequence_Event{
+			Created: s.now(),
+			Event: &armadaevents.EventSequence_Event_JobRunCancelled{
+				JobRunCancelled: &armadaevents.JobRunCancelled{
+					RunId:     lastRun.Id(),
+					JobId:     job.Id(),
+					Requestor: requestor,
+					Reason:    cancelReason,
+				},
+			},
+		})
+	}
+	job = job.WithQueued(false).WithoutTerminal().WithCancelled(true)
+	events = append(events, &armadaevents.EventSequence_Event{
+		Created: s.now(),
+		Event: &armadaevents.EventSequence_Event_CancelledJob{
+			CancelledJob: &armadaevents.CancelledJob{
+				JobId:     job.Id(),
+				Requestor: requestor,
+			},
+		},
+	})
+	return job, events
 }
 
 // endStoppedJob ends a job with the cause of the stop request of its latest run. The retry policies do
