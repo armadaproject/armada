@@ -662,6 +662,81 @@ func TestReconcile_PlacementOnTheNodeOfAVictim(t *testing.T) {
 	}
 }
 
+func TestReconcile_StopRequestInTheResult(t *testing.T) {
+	stopRequest := &jobdb.StopRequest{
+		Cause:          armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+		Reason:         "node deleted",
+		PreemptionType: string(schedulercontext.PreemptedViaNodeReconciler),
+	}
+	tests := map[string]struct {
+		reconciled  bool
+		queued      bool
+		stopRequest *jobdb.StopRequest
+	}{
+		"Preempted job without a stop request fails": {},
+		"Preempted job gets the stop request of the result": {
+			stopRequest: stopRequest,
+		},
+		"Reconciled job without a stop request fails": {
+			reconciled: true,
+		},
+		"Reconciled job gets the stop request of the result": {
+			reconciled:  true,
+			stopRequest: stopRequest,
+		},
+		"Queued reconciled job with a stop request in the result ends at once": {
+			reconciled:  true,
+			queued:      true,
+			stopRequest: stopRequest,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			job := testfixtures.Test1Cpu4GiJob(testfixtures.TestQueue, testfixtures.PriorityClass6Preemptible).
+				WithQueued(false).WithNewRun("executor", "node", "node", reconcileTestPool, 0)
+			if tc.queued {
+				job = job.WithQueued(true).WithUpdatedRun(job.LatestRun().WithReturned(true).WithFailed(true))
+			}
+			resultJob := job.WithQueued(false).WithUpdatedRun(job.LatestRun().WithStopRequest(tc.stopRequest))
+			poolResult := &scheduling.PoolSchedulingResult{}
+			if tc.reconciled {
+				poolResult.ReconciliationResult = &scheduling.ReconciliationResult{
+					PreemptedJobs: []*scheduling.FailedReconciliationResult{{Job: resultJob, Reason: "node deleted"}},
+				}
+			} else {
+				jctx := schedulercontext.JobSchedulingContextFromJob(resultJob)
+				poolResult.SchedulingResult = &scheduling.SchedulingResult{
+					PreemptedJobs:     []*schedulercontext.JobSchedulingContext{jctx},
+					SchedulingContext: createSctx(t, nil, []*jobdb.Job{job}),
+					AdditionalSchedulingInfo: &scheduling.SchedulingInformation{
+						EvictorResult: &scheduling.EvictorResult{
+							EvictedJctxsByJobId: map[string]*schedulercontext.JobSchedulingContext{job.Id(): jctx},
+						},
+					},
+				}
+			}
+			runner, _ := newTestRunner(t, &fakeSchedulingAlgo{result: &scheduling.SchedulerResult{PoolResults: []*scheduling.PoolSchedulingResult{poolResult}}})
+			txn := txnWithJobs(job)
+
+			runner.Trigger()
+			waitForResultReady(t, runner)
+			_, err := runner.GetSchedulerResult(armadacontext.Background(), txn)
+			require.NoError(t, err)
+
+			updatedJob := txn.GetById(job.Id())
+			stops := tc.stopRequest != nil && !tc.queued
+			assert.False(t, updatedJob.Queued())
+			if stops {
+				assert.Equal(t, tc.stopRequest, updatedJob.LatestRun().StopRequest())
+			} else {
+				assert.Nil(t, updatedJob.LatestRun().StopRequest())
+			}
+			assert.Equal(t, stops, updatedJob.Stopping())
+			assert.Equal(t, !stops, updatedJob.Failed())
+		})
+	}
+}
+
 func getSchedulerResultFromAsyncRunner(t *testing.T, poolResult *scheduling.PoolSchedulingResult, updatedTxn *jobdb.Txn) *scheduling.SchedulerResult {
 	return getSchedulerResultForPoolsFromAsyncRunner(t, []*scheduling.PoolSchedulingResult{poolResult}, updatedTxn)
 }
