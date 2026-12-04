@@ -235,23 +235,40 @@ jobs:
           cache-tools: true
           cache-build: "false"
 
+      - name: Locate Go module cache
+        id: module-cache-path
+        shell: bash
+        run: echo "path=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore integration Go module cache
+        id: module-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        with:
+          path: ${{ steps.module-cache-path.outputs.path }}
+          key: go-integration-modules-v1-${{ runner.os }}-${{ runner.arch }}-go-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}
+
       - name: Compute Go build cache keys
         id: build-cache-key
         shell: bash
         env:
           GO_VERSION: ${{ steps.setup-go.outputs.go-version }}
           GO_SUM_HASH: ${{ hashFiles('go.sum') }}
+          RUNNER_IMAGE: ubuntu-24.04
         run: |
           : "${GO_VERSION:?}" "${GO_SUM_HASH:?}"
           day=$((24 * 60 * 60))
           period=$((3 * day))
           now=$(date -u +%s)
           bucket=$((now / period))
-          prefix="go-integration-tests-refresh-v1-${RUNNER_OS}-${RUNNER_ARCH}-go-${GO_VERSION}-mod-${GO_SUM_HASH}"
+          suffix="${RUNNER_OS}-${RUNNER_ARCH}-go-${GO_VERSION}-mod-${GO_SUM_HASH}"
+          prefix="go-integration-tests-refresh-v2-${RUNNER_IMAGE}-${suffix}"
+          legacy_prefix="go-integration-tests-refresh-v1-${suffix}"
           echo "current=${prefix}-utc3d-${bucket}-cache" >> "$GITHUB_OUTPUT"
+          echo "legacy=${legacy_prefix}-utc3d-${bucket}-cache" >> "$GITHUB_OUTPUT"
           # Keep a previous bucket eligible for at most five days from its start.
           if (( now % period < 2 * day )); then
             echo "previous=${prefix}-utc3d-$((bucket - 1))-cache" >> "$GITHUB_OUTPUT"
+            echo "legacy-previous=${legacy_prefix}-utc3d-$((bucket - 1))-cache" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Restore integration Go build cache
@@ -260,11 +277,26 @@ jobs:
         with:
           path: ${{ steps.setup-go.outputs.build-cache-path }}
           key: ${{ steps.build-cache-key.outputs.current }}
-          # Seed a new bucket on master without importing an older archive's timestamps.
-          restore-keys: ${{ github.event_name == 'pull_request' && steps.build-cache-key.outputs.previous || '' }}
+          # Master seeds the new cache from scratch to refresh build entry timestamps.
+          restore-keys: |
+            ${{ github.event_name == 'pull_request' && steps.build-cache-key.outputs.previous || '' }}
+            ${{ github.event_name == 'pull_request' && steps.build-cache-key.outputs.legacy || '' }}
+            ${{ github.event_name == 'pull_request' && steps.build-cache-key.outputs.legacy-previous || '' }}
 
       - name: Setup Integration Tests
-        run: go run github.com/magefile/mage@v1.17.2 -v dev:full
+        run: go run github.com/magefile/mage@v1.17.2 -v dev:integration
+
+      - name: Save integration Go module cache
+        if: >-
+          success() && github.repository == 'armadaproject/armada' &&
+          github.ref == 'refs/heads/master' &&
+          (github.event_name == 'push' || github.event_name == 'schedule') &&
+          steps.module-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        with:
+          path: ${{ steps.module-cache-path.outputs.path }}
+          key: ${{ steps.module-cache.outputs.cache-primary-key }}
 
       - name: Save integration Go build cache
         if: >-
@@ -278,7 +310,7 @@ jobs:
           key: ${{ steps.build-cache-key.outputs.current }}
 
       - name: Run Integration Tests
-        run: go run github.com/magefile/mage@v1.17.2 -v testsuite
+        run: go run github.com/magefile/mage@v1.17.2 -v dev:integrationTests
 
       - name: Upload JUnit Report Artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
