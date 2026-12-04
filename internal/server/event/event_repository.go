@@ -32,11 +32,12 @@ type EventRepository interface {
 }
 
 type RedisEventRepository struct {
-	db               redis.UniversalClient
-	decompressorPool *pool.ObjectPool
+	db                             redis.UniversalClient
+	decompressorPool               *pool.ObjectPool
+	emitJobFailedEventOnPreemption bool
 }
 
-func NewEventRepository(db redis.UniversalClient) *RedisEventRepository {
+func NewEventRepository(db redis.UniversalClient, emitJobFailedEventOnPreemption bool) *RedisEventRepository {
 	// This is basically the default config but with a max of 100 rather than 8 and a min of 10 rather than 0.
 	poolConfig := pool.ObjectPoolConfig{
 		MaxTotal:                 100,
@@ -54,7 +55,11 @@ func NewEventRepository(db redis.UniversalClient) *RedisEventRepository {
 			return compress.NewZlibDecompressor(), nil
 		}), &poolConfig)
 
-	return &RedisEventRepository{db: db, decompressorPool: decompressorPool}
+	return &RedisEventRepository{
+		db:                             db,
+		decompressorPool:               decompressorPool,
+		emitJobFailedEventOnPreemption: emitJobFailedEventOnPreemption,
+	}
 }
 
 func (repo *RedisEventRepository) CheckStreamExists(ctx *armadacontext.Context, queue string, jobSetId string) (bool, error) {
@@ -90,23 +95,23 @@ func (repo *RedisEventRepository) ReadEvents(ctx *armadacontext.Context, queue s
 	for _, m := range cmd[0].Messages {
 		// TODO: here we decompress all the events we fetched from the db- it would be much better
 		// If we could decompress lazily, but the interface confines us somewhat here
-		apiEvents, err := repo.extractEvents(ctx, m, queue, jobSetId)
+		positionedEvents, total, err := repo.extractEvents(ctx, m, queue, jobSetId)
 		if err != nil {
 			return nil, nil, err
 		}
-		// Set a default id for the message, if there are apiEvents produced by this message then they'll overwrite this value
-		lastMessageId, err = sequence.FromRedisId(m.ID, 0, true)
+		// The last message ID points to the end of the Redis message, also when the conversion drops the last event.
+		// An ID that is not last makes the next read start at this message again, so a watch would not block.
+		lastMessageId, err = sequence.FromRedisId(m.ID, max(total-1, 0), true)
 		if err != nil {
 			return nil, nil, err
 		}
-		for i, msg := range apiEvents {
-			msgId, err := sequence.FromRedisId(m.ID, i, i == len(apiEvents)-1)
+		for _, positionedEvent := range positionedEvents {
+			msgId, err := sequence.FromRedisId(m.ID, positionedEvent.Position, positionedEvent.Last)
 			if err != nil {
 				return nil, nil, err
 			}
-			lastMessageId = msgId
 			if msgId.IsAfter(from) {
-				messages = append(messages, &api.EventStreamMessage{Id: msgId.String(), Message: msg})
+				messages = append(messages, &api.EventStreamMessage{Id: msgId.String(), Message: positionedEvent.Event})
 			}
 		}
 	}
@@ -119,11 +124,11 @@ func (repo *RedisEventRepository) GetLastMessageId(ctx *armadacontext.Context, q
 		return "", errors.Wrap(err, "Error retrieving the last message id from Redis")
 	}
 	if len(msg) > 0 {
-		apiEvents, err := repo.extractEvents(ctx, msg[0], queue, jobSetId)
+		_, total, err := repo.extractEvents(ctx, msg[0], queue, jobSetId)
 		if err != nil {
 			return "", err
 		}
-		msgId, err := sequence.FromRedisId(msg[0].ID, len(apiEvents)-1, true)
+		msgId, err := sequence.FromRedisId(msg[0].ID, total-1, true)
 		if err != nil {
 			return "", err
 		}
@@ -132,12 +137,14 @@ func (repo *RedisEventRepository) GetLastMessageId(ctx *armadacontext.Context, q
 	return "0", nil
 }
 
-func (repo *RedisEventRepository) extractEvents(ctx *armadacontext.Context, msg redis.XMessage, queue, jobSetId string) ([]*api.EventMessage, error) {
+// extractEvents returns the api events of a message with their positions, and the number of positions. See
+// conversion.FromEventSequenceWithPositions.
+func (repo *RedisEventRepository) extractEvents(ctx *armadacontext.Context, msg redis.XMessage, queue, jobSetId string) ([]conversion.PositionedEvent, int, error) {
 	data := msg.Values[dataKey]
 	bytes := []byte(data.(string))
 	decompressor, err := repo.decompressorPool.BorrowObject(armadacontext.Background())
 	if err != nil {
-		return nil, errors.WithStack(err)
+		return nil, 0, errors.WithStack(err)
 	}
 	defer func(decompressorPool *pool.ObjectPool, ctx *armadacontext.Context, object interface{}) {
 		err := decompressorPool.ReturnObject(ctx, object)
@@ -147,17 +154,17 @@ func (repo *RedisEventRepository) extractEvents(ctx *armadacontext.Context, msg 
 	}(repo.decompressorPool, ctx, decompressor)
 	decompressedData, err := decompressor.(compress.Decompressor).Decompress(bytes)
 	if err != nil {
-		return nil, errors.WithStack(err)
+		return nil, 0, errors.WithStack(err)
 	}
 	es := &armadaevents.EventSequence{}
 	err = proto.Unmarshal(decompressedData, es)
 	if err != nil {
-		return nil, errors.WithStack(err)
+		return nil, 0, errors.WithStack(err)
 	}
 	// These fields are not present in the db messages, so we add them back here
 	es.Queue = queue
 	es.JobSetName = jobSetId
-	return conversion.FromEventSequence(es)
+	return conversion.FromEventSequenceWithPositions(es, repo.emitJobFailedEventOnPreemption)
 }
 
 func getJobSetEventsKey(queue, jobSetId string) string {
