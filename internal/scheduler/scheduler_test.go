@@ -14,6 +14,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/exp/maps"
 	"golang.org/x/exp/slices"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -428,6 +429,139 @@ var (
 	))
 )
 
+var (
+	stopTime              = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	preemptionStopRequest = &jobdb.StopRequest{
+		Cause:           armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+		Reason:          "preempted by a fair share job",
+		Requestor:       "preempt-user",
+		PreemptionType:  string(schedulercontext.PreemptedWithFairsharePreemption),
+		PreemptingJobId: "preempting-job",
+	}
+	cancellationStopRequest = &jobdb.StopRequest{
+		Cause:     armadaevents.StopCause_STOP_CAUSE_CANCELLATION,
+		Reason:    "cancelled by the user",
+		Requestor: "cancel-user",
+	}
+	preemptionStoppingJob        = newLeasedJobWithStopRequest(preemptionStopRequest)
+	cancellationStoppingJob      = newLeasedJobWithStopRequest(cancellationStopRequest).WithCancelRequested(true)
+	shortCancellationStoppingJob = func() *jobdb.Job {
+		job := shortJobRun(testfixtures.NewJob(util.NewULID(), "testJobset", "testQueue", 0, toInternalSchedulingInfo(schedulingInfo), false, 1, false, false, false, 1, true))
+		return job.WithUpdatedRun(job.LatestRun().WithStopRequest(cancellationStopRequest)).WithCancelRequested(true)
+	}()
+)
+
+func newLeasedJobWithStopRequest(stopRequest *jobdb.StopRequest) *jobdb.Job {
+	job := testfixtures.NewJob(
+		util.NewULID(),
+		"testJobset",
+		"testQueue",
+		0,
+		toInternalSchedulingInfo(schedulingInfo),
+		false,
+		1,
+		false,
+		false,
+		false,
+		1,
+		true,
+	).WithNewRun("testExecutor", "test-node", "node", "pool", 5)
+	return job.WithUpdatedRun(job.LatestRun().WithRunning(true).WithStopRequest(stopRequest))
+}
+
+func stoppedRunUpdate(job *jobdb.Job) database.Run {
+	return database.Run{
+		RunID:               job.LatestRun().Id(),
+		JobID:               job.Id(),
+		JobSet:              "testJobSet",
+		Executor:            "testExecutor",
+		TerminatedTimestamp: &stopTime,
+		Serial:              1,
+	}
+}
+
+func preemptionStoppingJobEvents(job *jobdb.Job, runEnd time.Time, jobEnd time.Time) []*armadaevents.EventSequence {
+	preemptedError := &armadaevents.Error{
+		Terminal:           true,
+		FailureCategory:    errormatch.CategoryPreemption,
+		FailureSubcategory: preemptionStopRequest.PreemptionType,
+		Reason: &armadaevents.Error_JobRunPreemptedError{
+			JobRunPreemptedError: &armadaevents.JobRunPreemptedError{Reason: preemptionStopRequest.Reason},
+		},
+	}
+	return []*armadaevents.EventSequence{
+		{
+			Queue:      job.Queue(),
+			JobSetName: job.Jobset(),
+			UserId:     preemptionStopRequest.Requestor,
+			Events: []*armadaevents.EventSequence_Event{
+				{
+					Created: protoutil.ToTimestamp(runEnd),
+					Event: &armadaevents.EventSequence_Event_JobRunPreempted{
+						JobRunPreempted: &armadaevents.JobRunPreempted{
+							PreemptedRunId:  job.LatestRun().Id(),
+							PreemptedJobId:  job.Id(),
+							Reason:          preemptionStopRequest.Reason,
+							PreemptingJobId: preemptionStopRequest.PreemptingJobId,
+							Requestor:       preemptionStopRequest.Requestor,
+						},
+					},
+				},
+				{
+					Created: protoutil.ToTimestamp(runEnd),
+					Event: &armadaevents.EventSequence_Event_JobRunErrors{
+						JobRunErrors: &armadaevents.JobRunErrors{
+							RunId:  job.LatestRun().Id(),
+							JobId:  job.Id(),
+							Errors: []*armadaevents.Error{preemptedError},
+						},
+					},
+				},
+				{
+					Created: protoutil.ToTimestamp(jobEnd),
+					Event: &armadaevents.EventSequence_Event_JobErrors{
+						JobErrors: &armadaevents.JobErrors{
+							JobId:  job.Id(),
+							Errors: []*armadaevents.Error{preemptedError},
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+func cancellationStoppingJobEvents(job *jobdb.Job, stopRequest *jobdb.StopRequest, runEnd time.Time, jobEnd time.Time) []*armadaevents.EventSequence {
+	return []*armadaevents.EventSequence{
+		{
+			Queue:      job.Queue(),
+			JobSetName: job.Jobset(),
+			Events: []*armadaevents.EventSequence_Event{
+				{
+					Created: protoutil.ToTimestamp(runEnd),
+					Event: &armadaevents.EventSequence_Event_JobRunCancelled{
+						JobRunCancelled: &armadaevents.JobRunCancelled{
+							RunId:     job.LatestRun().Id(),
+							JobId:     job.Id(),
+							Requestor: stopRequest.Requestor,
+							Reason:    stopRequest.Reason,
+						},
+					},
+				},
+				{
+					Created: protoutil.ToTimestamp(jobEnd),
+					Event: &armadaevents.EventSequence_Event_CancelledJob{
+						CancelledJob: &armadaevents.CancelledJob{
+							JobId:     job.Id(),
+							Requestor: stopRequest.Requestor,
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
 type jobRunId struct {
 	jobId string
 	runId string
@@ -474,6 +608,13 @@ func TestScheduler_TestCycle(t *testing.T) {
 		queueCacheError                    bool                                  // if true then the queue cache will throw an error
 		expectedPreemptReasons             map[string]string                     // map of job id to expected preempt reason on the latest run
 		expectedShortJobPenalties          map[string]internaltypes.ResourceList // map of queue to the short-job penalty resources expected for testPool
+		now                                time.Time                             // time of the cycle, or the current time when zero
+		updateAll                          bool                                  // if true then the cycle updates all jobs, as the first cycle of a leader does
+		executorWithoutRow                 bool                                  // if true then the executorRepository has no row for the executor
+		knownExecutors                     map[string]time.Time                  // executors that the scheduler saw in an earlier cycle, or nil for no earlier cycle
+		expectedEventSequences             []*armadaevents.EventSequence         // all published event sequences, if not nil
+		expectedPreemptedTimes             map[string]time.Time                  // map of job id to the expected preempted time of the latest run
+		expectedKnownExecutors             []string                              // executors that the scheduler knows at the end of the cycle, if not nil
 	}{
 		"Lease a single job already in the db": {
 			initialJobs:           []*jobdb.Job{queuedJob},
@@ -1190,6 +1331,248 @@ func TestScheduler_TestCycle(t *testing.T) {
 				"testQueue": shortUnschedulableJob.AllResourceRequirements(),
 			},
 		},
+		"Stopping job for preemption ends with the stored stop data after its run stops": {
+			initialJobs:             []*jobdb.Job{preemptionStoppingJob},
+			runUpdates:              []database.Run{stoppedRunUpdate(preemptionStoppingJob)},
+			now:                     stopTime.Add(30 * time.Second),
+			expectedJobRunPreempted: []jobRunId{{jobId: preemptionStoppingJob.Id(), runId: preemptionStoppingJob.LatestRun().Id()}},
+			expectedJobRunErrors:    []jobRunId{{jobId: preemptionStoppingJob.Id(), runId: preemptionStoppingJob.LatestRun().Id()}},
+			expectedJobErrors:       []string{preemptionStoppingJob.Id()},
+			expectedTerminal:        []string{preemptionStoppingJob.Id()},
+			expectedQueuedVersion:   preemptionStoppingJob.QueuedVersion(),
+			expectedEventSequences:  preemptionStoppingJobEvents(preemptionStoppingJob, stopTime, stopTime.Add(30*time.Second)),
+			expectedPreemptedTimes:  map[string]time.Time{preemptionStoppingJob.Id(): stopTime},
+		},
+		"Stopping job for cancellation ends with the stored stop data after its run stops": {
+			initialJobs:             []*jobdb.Job{cancellationStoppingJob},
+			runUpdates:              []database.Run{stoppedRunUpdate(cancellationStoppingJob)},
+			now:                     stopTime.Add(30 * time.Second),
+			expectedJobRunCancelled: []jobRunId{{jobId: cancellationStoppingJob.Id(), runId: cancellationStoppingJob.LatestRun().Id()}},
+			expectedJobCancelled:    []string{cancellationStoppingJob.Id()},
+			expectedTerminal:        []string{cancellationStoppingJob.Id()},
+			expectedQueuedVersion:   cancellationStoppingJob.QueuedVersion(),
+			expectedEventSequences:  cancellationStoppingJobEvents(cancellationStoppingJob, cancellationStopRequest, stopTime, stopTime.Add(30*time.Second)),
+		},
+		"Stopping job ends with its stop cause when its run succeeds": {
+			initialJobs: []*jobdb.Job{preemptionStoppingJob},
+			runUpdates: []database.Run{
+				{
+					RunID:     preemptionStoppingJob.LatestRun().Id(),
+					JobID:     preemptionStoppingJob.Id(),
+					JobSet:    "testJobSet",
+					Executor:  "testExecutor",
+					Succeeded: true,
+					Serial:    1,
+				},
+			},
+			expectedJobRunPreempted: []jobRunId{{jobId: preemptionStoppingJob.Id(), runId: preemptionStoppingJob.LatestRun().Id()}},
+			expectedJobRunErrors:    []jobRunId{{jobId: preemptionStoppingJob.Id(), runId: preemptionStoppingJob.LatestRun().Id()}},
+			expectedJobErrors:       []string{preemptionStoppingJob.Id()},
+			expectedTerminal:        []string{preemptionStoppingJob.Id()},
+			expectedQueuedVersion:   preemptionStoppingJob.QueuedVersion(),
+		},
+		"Stopping job for cancellation ends as cancelled when its lease is returned": {
+			initialJobs: []*jobdb.Job{cancellationStoppingJob},
+			runUpdates: []database.Run{
+				{
+					RunID:        cancellationStoppingJob.LatestRun().Id(),
+					JobID:        cancellationStoppingJob.Id(),
+					JobSet:       "testJobSet",
+					Executor:     "testExecutor",
+					Failed:       true,
+					Returned:     true,
+					RunAttempted: true,
+					Serial:       1,
+				},
+			},
+			jobRunErrors: map[string]*armadaevents.Error{
+				cancellationStoppingJob.LatestRun().Id(): defaultJobError,
+			},
+			expectedJobRunCancelled: []jobRunId{{jobId: cancellationStoppingJob.Id(), runId: cancellationStoppingJob.LatestRun().Id()}},
+			expectedJobCancelled:    []string{cancellationStoppingJob.Id()},
+			expectedTerminal:        []string{cancellationStoppingJob.Id()},
+			expectedQueuedVersion:   cancellationStoppingJob.QueuedVersion(),
+		},
+		"Stopping job ends with its stop cause when its lease is returned": {
+			initialJobs: []*jobdb.Job{preemptionStoppingJob},
+			runUpdates: []database.Run{
+				{
+					RunID:        preemptionStoppingJob.LatestRun().Id(),
+					JobID:        preemptionStoppingJob.Id(),
+					JobSet:       "testJobSet",
+					Executor:     "testExecutor",
+					Failed:       true,
+					Returned:     true,
+					RunAttempted: true,
+					Serial:       1,
+				},
+			},
+			jobRunErrors: map[string]*armadaevents.Error{
+				preemptionStoppingJob.LatestRun().Id(): defaultJobError,
+			},
+			expectedJobRunPreempted: []jobRunId{{jobId: preemptionStoppingJob.Id(), runId: preemptionStoppingJob.LatestRun().Id()}},
+			expectedJobRunErrors:    []jobRunId{{jobId: preemptionStoppingJob.Id(), runId: preemptionStoppingJob.LatestRun().Id()}},
+			expectedJobErrors:       []string{preemptionStoppingJob.Id()},
+			expectedTerminal:        []string{preemptionStoppingJob.Id()},
+			expectedQueuedVersion:   preemptionStoppingJob.QueuedVersion(),
+		},
+		"Stopping job without a stop time sends no events": {
+			initialJobs: []*jobdb.Job{preemptionStoppingJob},
+			runUpdates: []database.Run{
+				{
+					RunID:    preemptionStoppingJob.LatestRun().Id(),
+					JobID:    preemptionStoppingJob.Id(),
+					JobSet:   "testJobSet",
+					Executor: "testExecutor",
+					Running:  true,
+					Serial:   1,
+				},
+			},
+			expectedLeased:        []string{preemptionStoppingJob.Id()},
+			expectedQueuedVersion: preemptionStoppingJob.QueuedVersion(),
+		},
+		"Stopping job ignores a cancel request": {
+			initialJobs: []*jobdb.Job{preemptionStoppingJob},
+			jobUpdates: []database.Job{
+				{
+					JobID:           preemptionStoppingJob.Id(),
+					JobSet:          "testJobSet",
+					Queue:           "testQueue",
+					CancelRequested: true,
+					Serial:          1,
+				},
+			},
+			expectedLeased:        []string{preemptionStoppingJob.Id()},
+			expectedQueuedVersion: preemptionStoppingJob.QueuedVersion(),
+		},
+		"Stopping job ignores a reprioritisation": {
+			initialJobs: []*jobdb.Job{preemptionStoppingJob},
+			jobUpdates: []database.Job{
+				{
+					JobID:            preemptionStoppingJob.Id(),
+					JobSet:           "testJobSet",
+					Queue:            "testQueue",
+					Priority:         2,
+					ReprioritiseUser: pointer.String("requestor"),
+					Serial:           1,
+				},
+			},
+			expectedLeased:        []string{preemptionStoppingJob.Id()},
+			expectedJobPriority:   map[string]uint32{preemptionStoppingJob.Id(): preemptionStoppingJob.Priority()},
+			expectedQueuedVersion: preemptionStoppingJob.QueuedVersion(),
+		},
+		"Short stopping job reports a penalty after its run stops": {
+			initialJobs:             []*jobdb.Job{shortCancellationStoppingJob},
+			runUpdates:              []database.Run{stoppedRunUpdate(shortCancellationStoppingJob)},
+			expectedJobRunCancelled: []jobRunId{{jobId: shortCancellationStoppingJob.Id(), runId: shortCancellationStoppingJob.LatestRun().Id()}},
+			expectedJobCancelled:    []string{shortCancellationStoppingJob.Id()},
+			expectedTerminal:        []string{shortCancellationStoppingJob.Id()},
+			expectedQueuedVersion:   shortCancellationStoppingJob.QueuedVersion(),
+			expectedShortJobPenalties: map[string]internaltypes.ResourceList{
+				"testQueue": shortCancellationStoppingJob.AllResourceRequirements(),
+			},
+		},
+		"Stopping job on a stale executor ends with its stop cause at the cycle time": {
+			initialJobs:             []*jobdb.Job{preemptionStoppingJob},
+			staleExecutor:           true,
+			now:                     stopTime,
+			expectedJobRunPreempted: []jobRunId{{jobId: preemptionStoppingJob.Id(), runId: preemptionStoppingJob.LatestRun().Id()}},
+			expectedJobRunErrors:    []jobRunId{{jobId: preemptionStoppingJob.Id(), runId: preemptionStoppingJob.LatestRun().Id()}},
+			expectedJobErrors:       []string{preemptionStoppingJob.Id()},
+			expectedTerminal:        []string{preemptionStoppingJob.Id()},
+			expectedQueuedVersion:   preemptionStoppingJob.QueuedVersion(),
+			expectedEventSequences:  preemptionStoppingJobEvents(preemptionStoppingJob, stopTime, stopTime),
+			expectedPreemptedTimes:  map[string]time.Time{preemptionStoppingJob.Id(): stopTime},
+		},
+		"Short stopping job on a stale executor reports a penalty": {
+			initialJobs:             []*jobdb.Job{shortCancellationStoppingJob},
+			staleExecutor:           true,
+			expectedJobRunCancelled: []jobRunId{{jobId: shortCancellationStoppingJob.Id(), runId: shortCancellationStoppingJob.LatestRun().Id()}},
+			expectedJobCancelled:    []string{shortCancellationStoppingJob.Id()},
+			expectedTerminal:        []string{shortCancellationStoppingJob.Id()},
+			expectedQueuedVersion:   shortCancellationStoppingJob.QueuedVersion(),
+			expectedShortJobPenalties: map[string]internaltypes.ResourceList{
+				"testQueue": shortCancellationStoppingJob.AllResourceRequirements(),
+			},
+		},
+		"Stopping job on an executor without a database row ends with its stop cause in the first cycle": {
+			initialJobs:             []*jobdb.Job{cancellationStoppingJob, leasedJob},
+			executorWithoutRow:      true,
+			expectedJobRunCancelled: []jobRunId{{jobId: cancellationStoppingJob.Id(), runId: cancellationStoppingJob.LatestRun().Id()}},
+			expectedJobCancelled:    []string{cancellationStoppingJob.Id()},
+			expectedTerminal:        []string{cancellationStoppingJob.Id()},
+			expectedLeased:          []string{leasedJob.Id()},
+			expectedQueuedVersion:   cancellationStoppingJob.QueuedVersion(),
+			expectedKnownExecutors:  []string{},
+		},
+		"Stopping job on a removed executor ends with its stop cause": {
+			initialJobs:             []*jobdb.Job{cancellationStoppingJob},
+			executorWithoutRow:      true,
+			knownExecutors:          map[string]time.Time{"testExecutor": {}},
+			expectedJobRunCancelled: []jobRunId{{jobId: cancellationStoppingJob.Id(), runId: cancellationStoppingJob.LatestRun().Id()}},
+			expectedJobCancelled:    []string{cancellationStoppingJob.Id()},
+			expectedTerminal:        []string{cancellationStoppingJob.Id()},
+			expectedQueuedVersion:   cancellationStoppingJob.QueuedVersion(),
+			expectedKnownExecutors:  []string{},
+		},
+		"Stopping job on an executor without a database row waits when no executor was removed": {
+			initialJobs:           []*jobdb.Job{cancellationStoppingJob},
+			executorWithoutRow:    true,
+			knownExecutors:        map[string]time.Time{},
+			expectedLeased:        []string{cancellationStoppingJob.Id()},
+			expectedQueuedVersion: cancellationStoppingJob.QueuedVersion(),
+		},
+		"Stopping job whose stop request arrives after its executor lost its row ends with its stop cause": {
+			initialJobs: []*jobdb.Job{cancellationStoppingJob},
+			runUpdates: []database.Run{
+				{
+					RunID:    cancellationStoppingJob.LatestRun().Id(),
+					JobID:    cancellationStoppingJob.Id(),
+					JobSet:   "testJobSet",
+					Executor: "testExecutor",
+					Running:  true,
+					Serial:   1,
+				},
+			},
+			executorWithoutRow:      true,
+			knownExecutors:          map[string]time.Time{},
+			expectedJobRunCancelled: []jobRunId{{jobId: cancellationStoppingJob.Id(), runId: cancellationStoppingJob.LatestRun().Id()}},
+			expectedJobCancelled:    []string{cancellationStoppingJob.Id()},
+			expectedTerminal:        []string{cancellationStoppingJob.Id()},
+			expectedQueuedVersion:   cancellationStoppingJob.QueuedVersion(),
+		},
+		"Executor with a new database row joins the known executors": {
+			initialJobs:            []*jobdb.Job{leasedJob},
+			knownExecutors:         map[string]time.Time{},
+			expectedLeased:         []string{leasedJob.Id()},
+			expectedQueuedVersion:  leasedJob.QueuedVersion(),
+			expectedKnownExecutors: []string{"testExecutor"},
+		},
+		"Executor that replaces a removed executor joins the known executors": {
+			initialJobs:            []*jobdb.Job{leasedJob},
+			knownExecutors:         map[string]time.Time{"removedExecutor": {}},
+			expectedLeased:         []string{leasedJob.Id()},
+			expectedQueuedVersion:  leasedJob.QueuedVersion(),
+			expectedKnownExecutors: []string{"testExecutor"},
+		},
+		"Full update keeps a stopping job on an executor that joined after an earlier leader term": {
+			initialJobs:            []*jobdb.Job{cancellationStoppingJob},
+			knownExecutors:         map[string]time.Time{},
+			updateAll:              true,
+			expectedLeased:         []string{cancellationStoppingJob.Id()},
+			expectedQueuedVersion:  cancellationStoppingJob.QueuedVersion(),
+			expectedKnownExecutors: []string{"testExecutor"},
+		},
+		"Full update ends a stopping job on an executor without a database row after an earlier cycle": {
+			initialJobs:             []*jobdb.Job{cancellationStoppingJob},
+			executorWithoutRow:      true,
+			knownExecutors:          map[string]time.Time{},
+			updateAll:               true,
+			expectedJobRunCancelled: []jobRunId{{jobId: cancellationStoppingJob.Id(), runId: cancellationStoppingJob.LatestRun().Id()}},
+			expectedJobCancelled:    []string{cancellationStoppingJob.Id()},
+			expectedTerminal:        []string{cancellationStoppingJob.Id()},
+			expectedQueuedVersion:   cancellationStoppingJob.QueuedVersion(),
+		},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -1202,7 +1585,11 @@ func TestScheduler_TestCycle(t *testing.T) {
 				errors:      tc.jobRunErrors,
 				shouldError: tc.fetchError,
 			}
-			testClock := clock.NewFakeClock(time.Now())
+			now := time.Now()
+			if !tc.now.IsZero() {
+				now = tc.now
+			}
+			testClock := clock.NewFakeClock(now)
 			schedulingAlgo := &testSchedulingAlgo{
 				jobsToSchedule:                   tc.expectedJobRunLeased,
 				jobsToPreempt:                    tc.expectedJobsRunsToPreempt,
@@ -1218,8 +1605,12 @@ func TestScheduler_TestCycle(t *testing.T) {
 			if tc.staleExecutor {
 				heartbeatTime = heartbeatTime.Add(-2 * clusterTimeout)
 			}
+			updateTimes := map[string]time.Time{"testExecutor": heartbeatTime}
+			if tc.executorWithoutRow {
+				updateTimes = map[string]time.Time{}
+			}
 			clusterRepo := &testExecutorRepository{
-				updateTimes: map[string]time.Time{"testExecutor": heartbeatTime},
+				updateTimes: updateTimes,
 			}
 			var queues []*api.Queue
 			for _, name := range tc.cordonedQueues {
@@ -1254,6 +1645,7 @@ func TestScheduler_TestCycle(t *testing.T) {
 			sched.EnableAssertions()
 
 			sched.clock = testClock
+			sched.knownExecutors = tc.knownExecutors
 
 			// insert initial jobs
 			txn := sched.jobDb.WriteTxn()
@@ -1263,7 +1655,7 @@ func TestScheduler_TestCycle(t *testing.T) {
 
 			// run a scheduler cycle
 			ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 5*time.Second)
-			_, err = sched.cycle(ctx, false, sched.leaderController.GetToken(), true, 1)
+			_, err = sched.cycle(ctx, tc.updateAll, sched.leaderController.GetToken(), true, 1)
 			if tc.fetchError || tc.publishError || tc.scheduleError != nil || tc.queueCacheError {
 				assert.Error(t, err)
 			} else {
@@ -1291,6 +1683,9 @@ func TestScheduler_TestCycle(t *testing.T) {
 			}
 
 			assertInternalFailureCategories(t, publisher.eventSequences)
+			if tc.expectedEventSequences != nil {
+				assert.Equal(t, tc.expectedEventSequences, publisher.eventSequences)
+			}
 
 			// assert that the serials are where we expect them to be.
 			// On publish failure the cursor must not advance, so that the next cycle re-fetches
@@ -1371,6 +1766,17 @@ func TestScheduler_TestCycle(t *testing.T) {
 						assert.Equal(t, expectedReason, *run.PreemptReason())
 					}
 				}
+			}
+
+			if tc.expectedKnownExecutors != nil {
+				assert.ElementsMatch(t, tc.expectedKnownExecutors, maps.Keys(sched.knownExecutors))
+			}
+
+			for jobId, expectedTime := range tc.expectedPreemptedTimes {
+				job := sched.jobDb.ReadTxn().GetById(jobId)
+				require.NotNil(t, job)
+				require.NotNil(t, job.LatestRun().PreemptedTime())
+				assert.Equal(t, expectedTime, *job.LatestRun().PreemptedTime())
 			}
 
 			// assert short-job penalties reported during terminalisation
