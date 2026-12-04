@@ -622,7 +622,13 @@ func (qb *QueryBuilder) makeOrderBy(order *model.Order) (string, error) {
 		return "", err
 	}
 
-	return fmt.Sprintf("ORDER BY %s.%s %s", tableAbbrev, column, order.Direction), nil
+	orderBy := fmt.Sprintf("ORDER BY %s.%s %s", tableAbbrev, column, order.Direction)
+	// Jobs that have the same value of the column, such as the time they were submitted, are in no fixed order, so
+	// pages that are skipped and taken could repeat some of them and miss others. The job id is unique.
+	if column != jobIdCol {
+		orderBy += fmt.Sprintf(", %s.%s %s", jobTableAbbrev, jobIdCol, order.Direction)
+	}
+	return orderBy, nil
 }
 
 func operatorForMatch(match string) (string, error) {

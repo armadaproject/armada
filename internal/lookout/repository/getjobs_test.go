@@ -8,6 +8,7 @@ import (
 	clock "k8s.io/utils/clock/testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -177,7 +178,7 @@ func TestGetJobsIncludesPreemptUser(t *testing.T) {
 			Build().
 			Job()
 
-		_, err := repo.db.Exec(armadacontext.TODO(), "UPDATE job SET preempt_user = $1 WHERE job_id = $2", preemptUser, jobId)
+		_, err := repo.db.(*pgxpool.Pool).Exec(armadacontext.TODO(), "UPDATE job SET preempt_user = $1 WHERE job_id = $2", preemptUser, jobId)
 		require.NoError(t, err)
 
 		result, err := repo.GetJobs(
@@ -301,7 +302,7 @@ func TestGetJobsPodNameOfRunFromBeforeLookoutStoredPodNames(t *testing.T) {
 					Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{JobId: jobId}).
 					Lease(runId, cluster, node, pool, baseTime)).
 					Build()
-				_, err := repo.db.Exec(armadacontext.TODO(), "UPDATE job_run SET pod_name = NULL")
+				_, err := repo.db.(*pgxpool.Pool).Exec(armadacontext.TODO(), "UPDATE job_run SET pod_name = NULL")
 				require.NoError(t, err)
 
 				result, err := repo.GetJobs(armadacontext.TODO(), []*model.Filter{}, false, &model.Order{}, 0, 1)
@@ -2899,6 +2900,33 @@ func TestGetJobsIncludesIngressAddresses(t *testing.T) {
 		assert.Equal(t, job, result.Jobs[0])
 		require.Len(t, result.Jobs[0].Runs, 1)
 		assert.Equal(t, ingressAddresses, result.Jobs[0].Runs[0].IngressAddresses)
+		return nil
+	})
+	require.NoError(t, err)
+}
+
+// A query can fail while its rows are read: this one is accepted when it is made, and fails when the database finds that
+// the value cannot be a number. Without a check of the rows that is an empty result, which looks like no jobs.
+func TestGetJobsReturnsTheErrorOfAQueryThatFailsWhileItsRowsAreRead(t *testing.T) {
+	err := withGetJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGetJobsRepository, testClock *clock.FakeClock) error {
+		NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, basicJobOpts).
+			Build().
+			Job()
+
+		result, err := repo.GetJobs(
+			armadacontext.TODO(),
+			[]*model.Filter{{Field: "cpu", Match: model.MatchGreaterThan, Value: "lots"}},
+			false,
+			&model.Order{Field: "jobId", Direction: model.DirectionDesc},
+			0,
+			10,
+		)
+
+		assert.Nil(t, result)
+		var pgErr *pgconn.PgError
+		require.ErrorAs(t, err, &pgErr)
+		assert.Equal(t, "22P02", pgErr.Code)
 		return nil
 	})
 	require.NoError(t, err)
