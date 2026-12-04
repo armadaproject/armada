@@ -33,6 +33,7 @@ postgres:
     dbname: scheduler
     sslmode: disable
 scheduling:
+  awaitPodTermination: true
   indexedNodeLabels:
     - "kubernetes.io/hostname"
   retryPolicy:

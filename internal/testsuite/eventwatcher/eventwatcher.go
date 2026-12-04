@@ -137,13 +137,17 @@ func (err *ErrUnexpectedEvent) Error() string {
 }
 
 // AssertEvents compares the events received for each job with the expected events.
-func AssertEvents(ctx context.Context, c chan *api.EventMessage, jobIds map[string]bool, expected []*api.EventMessage) error {
+// minSecondsAfterPreviousByIndex gives, by the index in expected, the minimum number of seconds
+// between the created times of an expected event and of the previous expected event of the same job.
+func AssertEvents(ctx context.Context, c chan *api.EventMessage, jobIds map[string]bool, expected []*api.EventMessage, minSecondsAfterPreviousByIndex map[uint32]uint32) error {
 	// terminatedByJobId indicates for which jobs we've received a terminal event.
 	// Initialise it by copying the jobIds map.
 	terminatedByJobId := maps.Clone(jobIds)
 
 	// Track which events have been seen for each job.
 	indexByJobId := make(map[string]int)
+	// Track the event that matched the last expected event of each job.
+	previousByJobId := make(map[string]*api.EventMessage)
 	numDone := 0
 
 	// Receive events until all expected events have been received
@@ -180,6 +184,10 @@ func AssertEvents(ctx context.Context, c chan *api.EventMessage, jobIds map[stri
 				if err := assertEvent(expected[i], actual); err != nil {
 					return err
 				}
+				if err := assertMinSecondsAfterPrevious(minSecondsAfterPreviousByIndex[uint32(i)], previousByJobId[actualJobId], actual); err != nil {
+					return err
+				}
+				previousByJobId[actualJobId] = actual
 				i++
 				indexByJobId[actualJobId] = i
 			}
