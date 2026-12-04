@@ -456,3 +456,9 @@ func restartPolicyAlways() *v1.ContainerRestartPolicy {
 	policy := v1.ContainerRestartPolicyAlways
 	return &policy
 }
+
+func TestJobIdAndJobSetIdFromApiEvent_Preempting(t *testing.T) {
+	msg := &EventMessage{Events: &EventMessage_Preempting{Preempting: &JobPreemptingEvent{JobId: "job", JobSetId: "job-set"}}}
+	assert.Equal(t, "job", JobIdFromApiEvent(msg))
+	assert.Equal(t, "job-set", JobSetIdFromApiEvent(msg))
+}

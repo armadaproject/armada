@@ -61,6 +61,10 @@ message TestSpec {
     QueueConfig queue_config = 25;
     // Cancel jobs by job set.
     JobSetCancelConfig cancel_job_set = 26;
+    // Minimum number of seconds between the created times of an expected event and of the previous
+    // expected event of the same job, by the index of the event in expected_events.
+    // A test case sets minSecondsAfterPrevious on an expected event, and the loader puts the value here.
+    map<uint32, uint32> min_seconds_after_previous_by_index = 27;
 }
 
 message NodeCancelConfig {
