@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pkg/errors"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/exp/maps"
@@ -443,6 +444,22 @@ var (
 		Reason:    "cancelled by the user",
 		Requestor: "cancel-user",
 	}
+	reconciliationStopRequest = &jobdb.StopRequest{
+		Cause:          armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+		Reason:         "reconciliation failure",
+		PreemptionType: string(schedulercontext.PreemptedViaNodeReconciler),
+	}
+	requeuedFailedRunJob = func() *jobdb.Job {
+		job := testfixtures.NewJob(util.NewULID(), "testJobset", "testQueue", 0, toInternalSchedulingInfo(schedulingInfo), true, 1, false, false, false, 1, true).
+			WithNewRun("testExecutor", "test-node", "node", "pool", 5)
+		return job.WithUpdatedRun(job.LatestRun().WithFailed(true))
+	}()
+	requeuedPreemptibleJob = func() *jobdb.Job {
+		job := preemptibleLeasedJob.WithQueued(true)
+		return job.WithUpdatedRun(job.LatestRun().WithFailed(true))
+	}()
+	queuedUnfinishedRunJob = testfixtures.NewJob(util.NewULID(), "testJobset", "testQueue", 0, toInternalSchedulingInfo(schedulingInfo), true, 2, false, false, false, 1, true).
+				WithNewRun("testExecutor", "test-node", "node", "pool", 5)
 	preemptionStoppingJob        = newLeasedJobWithStopRequest(preemptionStopRequest)
 	cancellationStoppingJob      = newLeasedJobWithStopRequest(cancellationStopRequest).WithCancelRequested(true)
 	shortCancellationStoppingJob = func() *jobdb.Job {
@@ -615,6 +632,9 @@ func TestScheduler_TestCycle(t *testing.T) {
 		expectedEventSequences             []*armadaevents.EventSequence         // all published event sequences, if not nil
 		expectedPreemptedTimes             map[string]time.Time                  // map of job id to the expected preempted time of the latest run
 		expectedKnownExecutors             []string                              // executors that the scheduler knows at the end of the cycle, if not nil
+		awaitPodTermination                bool                                  // if true then the scheduler requests the stop of the run of a preempted or cancelled job
+		expectedJobRunStopRequested        []jobRunId                            // ids of jobs we expect to have produced jobRunStopRequested messages
+		expectedStopRequests               map[string]*jobdb.StopRequest         // map of job id to the expected stop request on the latest run and in its jobRunStopRequested message
 	}{
 		"Lease a single job already in the db": {
 			initialJobs:           []*jobdb.Job{queuedJob},
@@ -894,6 +914,244 @@ func TestScheduler_TestCycle(t *testing.T) {
 			expectedJobCancelled:    []string{leasedJob.Id()},
 			expectedTerminal:        []string{leasedJob.Id()},
 			expectedQueuedVersion:   leasedJob.QueuedVersion(),
+		},
+		"Job cancelled with the setting on requests the stop of its run": {
+			initialJobs: []*jobdb.Job{leasedJob},
+			jobUpdates: []database.Job{
+				{
+					JobID:           leasedJob.Id(),
+					JobSet:          "testJobSet",
+					Queue:           "testQueue",
+					CancelRequested: true,
+					CancelUser:      pointer.String("cancel-user"),
+					CancelReason:    pointer.String("cancelled by the user"),
+					Serial:          1,
+				},
+			},
+			awaitPodTermination:         true,
+			expectedJobRunStopRequested: []jobRunId{{jobId: leasedJob.Id(), runId: leasedJob.LatestRun().Id()}},
+			expectedStopRequests:        map[string]*jobdb.StopRequest{leasedJob.Id(): cancellationStopRequest},
+			expectedLeased:              []string{leasedJob.Id()},
+			expectedQueuedVersion:       leasedJob.QueuedVersion(),
+		},
+		"Job set cancellation of a leased job ends the job": {
+			initialJobs: []*jobdb.Job{leasedJob},
+			jobUpdates: []database.Job{
+				{
+					JobID:                   leasedJob.Id(),
+					JobSet:                  "testJobSet",
+					Queue:                   "testQueue",
+					CancelByJobsetRequested: true,
+					CancelUser:              pointer.String("cancel-user"),
+					Serial:                  1,
+				},
+			},
+			expectedJobRequestCancel: []string{leasedJob.Id()},
+			expectedJobRunCancelled:  []jobRunId{{jobId: leasedJob.Id(), runId: leasedJob.LatestRun().Id()}},
+			expectedJobCancelled:     []string{leasedJob.Id()},
+			expectedTerminal:         []string{leasedJob.Id()},
+			expectedQueuedVersion:    leasedJob.QueuedVersion(),
+		},
+		"Job set cancellation of a leased job with the setting on requests the stop of its run": {
+			initialJobs: []*jobdb.Job{leasedJob},
+			jobUpdates: []database.Job{
+				{
+					JobID:                   leasedJob.Id(),
+					JobSet:                  "testJobSet",
+					Queue:                   "testQueue",
+					CancelByJobsetRequested: true,
+					CancelUser:              pointer.String("cancel-user"),
+					CancelReason:            pointer.String("cancelled by the user"),
+					Serial:                  1,
+				},
+			},
+			awaitPodTermination:                true,
+			expectedJobRequestCancel:           []string{leasedJob.Id()},
+			expectedJobRequestCancelRequestors: map[string]string{leasedJob.Id(): "cancel-user"},
+			expectedJobRunStopRequested:        []jobRunId{{jobId: leasedJob.Id(), runId: leasedJob.LatestRun().Id()}},
+			expectedStopRequests:               map[string]*jobdb.StopRequest{leasedJob.Id(): cancellationStopRequest},
+			expectedLeased:                     []string{leasedJob.Id()},
+			expectedQueuedVersion:              leasedJob.QueuedVersion(),
+		},
+		"Queued job cancelled with the setting on ends at once": {
+			initialJobs: []*jobdb.Job{queuedJob},
+			jobUpdates: []database.Job{
+				{
+					JobID:           queuedJob.Id(),
+					JobSet:          "testJobSet",
+					Queue:           "testQueue",
+					Queued:          true,
+					CancelRequested: true,
+					SchedulingInfo:  schedulingInfoBytes,
+					Priority:        int64(queuedJob.Priority()),
+					Serial:          1,
+				},
+			},
+			awaitPodTermination:   true,
+			expectedJobCancelled:  []string{queuedJob.Id()},
+			expectedTerminal:      []string{queuedJob.Id()},
+			expectedQueuedVersion: queuedJob.QueuedVersion(),
+		},
+		"Job set cancellation of a queued job with the setting on ends it at once": {
+			initialJobs: []*jobdb.Job{queuedJob},
+			jobUpdates: []database.Job{
+				{
+					JobID:                   queuedJob.Id(),
+					JobSet:                  "testJobSet",
+					Queue:                   "testQueue",
+					Queued:                  true,
+					CancelByJobsetRequested: true,
+					SchedulingInfo:          schedulingInfoBytes,
+					Priority:                int64(queuedJob.Priority()),
+					Serial:                  1,
+				},
+			},
+			awaitPodTermination:      true,
+			expectedJobRequestCancel: []string{queuedJob.Id()},
+			expectedJobCancelled:     []string{queuedJob.Id()},
+			expectedTerminal:         []string{queuedJob.Id()},
+			expectedQueuedVersion:    queuedJob.QueuedVersion(),
+		},
+		"Requeued job cancelled with the setting on ends at once": {
+			initialJobs: []*jobdb.Job{requeuedFailedRunJob},
+			jobUpdates: []database.Job{
+				{
+					JobID:           requeuedFailedRunJob.Id(),
+					JobSet:          "testJobSet",
+					Queue:           "testQueue",
+					Queued:          true,
+					QueuedVersion:   requeuedFailedRunJob.QueuedVersion(),
+					CancelRequested: true,
+					SchedulingInfo:  schedulingInfoBytes,
+					Priority:        int64(requeuedFailedRunJob.Priority()),
+					Serial:          1,
+				},
+			},
+			awaitPodTermination:     true,
+			expectedJobRunCancelled: []jobRunId{{jobId: requeuedFailedRunJob.Id(), runId: requeuedFailedRunJob.LatestRun().Id()}},
+			expectedJobCancelled:    []string{requeuedFailedRunJob.Id()},
+			expectedTerminal:        []string{requeuedFailedRunJob.Id()},
+			expectedQueuedVersion:   requeuedFailedRunJob.QueuedVersion(),
+		},
+		"Queued job with an unfinished run cancelled with the setting on ends at once": {
+			initialJobs: []*jobdb.Job{queuedUnfinishedRunJob},
+			jobUpdates: []database.Job{
+				{
+					JobID:           queuedUnfinishedRunJob.Id(),
+					JobSet:          "testJobSet",
+					Queue:           "testQueue",
+					Queued:          true,
+					QueuedVersion:   queuedUnfinishedRunJob.QueuedVersion(),
+					CancelRequested: true,
+					SchedulingInfo:  schedulingInfoBytes,
+					Priority:        int64(queuedUnfinishedRunJob.Priority()),
+					Serial:          1,
+				},
+			},
+			awaitPodTermination:     true,
+			expectedJobRunCancelled: []jobRunId{{jobId: queuedUnfinishedRunJob.Id(), runId: queuedUnfinishedRunJob.LatestRun().Id()}},
+			expectedJobCancelled:    []string{queuedUnfinishedRunJob.Id()},
+			expectedTerminal:        []string{queuedUnfinishedRunJob.Id()},
+			expectedQueuedVersion:   queuedUnfinishedRunJob.QueuedVersion(),
+		},
+		"Job whose run succeeded cancelled with the setting on ends at once": {
+			initialJobs: []*jobdb.Job{leasedJob},
+			jobUpdates: []database.Job{
+				{
+					JobID:           leasedJob.Id(),
+					JobSet:          "testJobSet",
+					Queue:           "testQueue",
+					CancelRequested: true,
+					Serial:          1,
+				},
+			},
+			runUpdates: []database.Run{
+				{
+					RunID:     leasedJob.LatestRun().Id(),
+					JobID:     leasedJob.Id(),
+					JobSet:    "testJobSet",
+					Executor:  "testExecutor",
+					Succeeded: true,
+					Serial:    1,
+				},
+			},
+			awaitPodTermination:     true,
+			expectedJobRunCancelled: []jobRunId{{jobId: leasedJob.Id(), runId: leasedJob.LatestRun().Id()}},
+			expectedJobCancelled:    []string{leasedJob.Id()},
+			expectedTerminal:        []string{leasedJob.Id()},
+			expectedQueuedVersion:   leasedJob.QueuedVersion(),
+		},
+		"Job Run preemption requested with the setting on requests the stop of the run": {
+			initialJobs: []*jobdb.Job{preemptibleLeasedJob},
+			runUpdates: []database.Run{
+				{
+					RunID:            preemptibleLeasedJob.LatestRun().Id(),
+					JobID:            preemptibleLeasedJob.Id(),
+					JobSet:           "testJobSet",
+					Executor:         "testExecutor",
+					PreemptRequested: true,
+					PreemptUser:      pointer.String("preempt-user"),
+					PreemptReason:    pointer.String("preempted by an operator"),
+					Serial:           1,
+				},
+			},
+			awaitPodTermination:         true,
+			expectedJobRunStopRequested: []jobRunId{{jobId: preemptibleLeasedJob.Id(), runId: preemptibleLeasedJob.LatestRun().Id()}},
+			expectedStopRequests: map[string]*jobdb.StopRequest{preemptibleLeasedJob.Id(): {
+				Cause:          armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+				Reason:         "preempted by an operator",
+				Requestor:      "preempt-user",
+				PreemptionType: string(schedulercontext.PreemptedViaApi),
+			}},
+			expectedLeased:        []string{preemptibleLeasedJob.Id()},
+			expectedQueuedVersion: preemptibleLeasedJob.QueuedVersion(),
+		},
+		"Requeued job with a preemption request and the setting on ends at once": {
+			initialJobs: []*jobdb.Job{requeuedPreemptibleJob},
+			runUpdates: []database.Run{
+				{
+					RunID:            requeuedPreemptibleJob.LatestRun().Id(),
+					JobID:            requeuedPreemptibleJob.Id(),
+					JobSet:           "testJobSet",
+					Executor:         "testExecutor",
+					Failed:           true,
+					PreemptRequested: true,
+					Serial:           1,
+				},
+			},
+			awaitPodTermination:     true,
+			expectedJobRunPreempted: []jobRunId{{jobId: requeuedPreemptibleJob.Id(), runId: requeuedPreemptibleJob.LatestRun().Id()}},
+			expectedJobErrors:       []string{requeuedPreemptibleJob.Id()},
+			expectedJobRunErrors:    []jobRunId{{jobId: requeuedPreemptibleJob.Id(), runId: requeuedPreemptibleJob.LatestRun().Id()}},
+			expectedTerminal:        []string{requeuedPreemptibleJob.Id()},
+			expectedQueuedVersion:   requeuedPreemptibleJob.QueuedVersion(),
+		},
+		"Job preempted with the setting on requests the stop of the run": {
+			initialJobs:                 []*jobdb.Job{leasedJob},
+			awaitPodTermination:         true,
+			expectedJobsRunsToPreempt:   []string{leasedJob.Id()},
+			expectedJobRunStopRequested: []jobRunId{{jobId: leasedJob.Id(), runId: leasedJob.LatestRun().Id()}},
+			expectedStopRequests:        map[string]*jobdb.StopRequest{leasedJob.Id(): preemptionStopRequest},
+			expectedLeased:              []string{leasedJob.Id()},
+			expectedQueuedVersion:       leasedJob.QueuedVersion(),
+		},
+		"Reconciliation failure with the setting on requests the stop of a preemptible run": {
+			initialJobs:                        []*jobdb.Job{preemptibleLeasedJob},
+			awaitPodTermination:                true,
+			jobIdsToPreemptDueToReconciliation: []string{preemptibleLeasedJob.Id()},
+			expectedJobRunStopRequested:        []jobRunId{{jobId: preemptibleLeasedJob.Id(), runId: preemptibleLeasedJob.LatestRun().Id()}},
+			expectedStopRequests:               map[string]*jobdb.StopRequest{preemptibleLeasedJob.Id(): reconciliationStopRequest},
+			expectedLeased:                     []string{preemptibleLeasedJob.Id()},
+			expectedQueuedVersion:              preemptibleLeasedJob.QueuedVersion(),
+		},
+		"Reconciliation failure with the setting on fails a non-preemptible job": {
+			initialJobs:                     []*jobdb.Job{leasedJob},
+			awaitPodTermination:             true,
+			jobIdsToFailDueToReconciliation: []string{leasedJob.Id()},
+			expectedJobErrors:               []string{leasedJob.Id()},
+			expectedJobRunErrors:            []jobRunId{{jobId: leasedJob.Id(), runId: leasedJob.LatestRun().Id()}},
+			expectedTerminal:                []string{leasedJob.Id()},
+			expectedQueuedVersion:           leasedJob.QueuedVersion(),
 		},
 		"Job Run preemption requested": {
 			initialJobs: []*jobdb.Job{preemptibleLeasedJob},
@@ -1596,6 +1854,7 @@ func TestScheduler_TestCycle(t *testing.T) {
 				jobsToFailDueToReconciliation:    tc.jobIdsToFailDueToReconciliation,
 				jobsToPreemptDueToReconciliation: tc.jobIdsToPreemptDueToReconciliation,
 				err:                              tc.scheduleError,
+				awaitPodTermination:              tc.awaitPodTermination,
 			}
 			publisher := &testPublisher{shouldError: tc.publishError}
 			submitChecker := &testSubmitChecker{checkSuccess: !tc.submitCheckerFailure}
@@ -1640,6 +1899,7 @@ func TestScheduler_TestCycle(t *testing.T) {
 				queueCache,
 				schedulerconfig.RetryPolicyConfig{},
 				retry.NoopPolicyCache{},
+				tc.awaitPodTermination,
 			)
 			require.NoError(t, err)
 			sched.EnableAssertions()
@@ -1664,22 +1924,44 @@ func TestScheduler_TestCycle(t *testing.T) {
 
 			// Assert that all expected eventSequences are generated and that all eventSequences are expected.
 			outstandingJobEventsByType := map[string]map[string]eventDetails{
-				fmt.Sprintf("%T", &armadaevents.EventSequence_Event_JobRunLeased{}):     stringsToSetWithEventDetails(tc.expectedJobRunLeased),
-				fmt.Sprintf("%T", &armadaevents.EventSequence_Event_JobErrors{}):        stringsToSetWithEventDetails(tc.expectedJobErrors),
-				fmt.Sprintf("%T", &armadaevents.EventSequence_Event_JobRunErrors{}):     jobRunIdToSetWithEventDetails(tc.expectedJobRunErrors),
-				fmt.Sprintf("%T", &armadaevents.EventSequence_Event_JobRunPreempted{}):  jobRunIdToSetWithEventDetails(tc.expectedJobRunPreempted),
-				fmt.Sprintf("%T", &armadaevents.EventSequence_Event_JobRunCancelled{}):  jobRunIdToSetWithEventDetails(tc.expectedJobRunCancelled),
-				fmt.Sprintf("%T", &armadaevents.EventSequence_Event_CancelledJob{}):     stringsToSetWithRequestorEventDetails(tc.expectedJobCancelled, tc.expectedJobCancelledRequestors),
-				fmt.Sprintf("%T", &armadaevents.EventSequence_Event_ReprioritisedJob{}): stringsToSetWithRequestorEventDetails(tc.expectedJobReprioritised, tc.expectedJobReprioritisedRequestors),
-				fmt.Sprintf("%T", &armadaevents.EventSequence_Event_JobSucceeded{}):     stringsToSetWithEventDetails(tc.expectedJobSucceeded),
-				fmt.Sprintf("%T", &armadaevents.EventSequence_Event_JobRequeued{}):      stringsToSetWithEventDetails(tc.expectedRequeued),
-				fmt.Sprintf("%T", &armadaevents.EventSequence_Event_CancelJob{}):        stringsToSetWithRequestorEventDetails(tc.expectedJobRequestCancel, tc.expectedJobRequestCancelRequestors),
-				fmt.Sprintf("%T", &armadaevents.EventSequence_Event_JobValidated{}):     stringsToSetWithEventDetails(tc.expectedValidated),
+				fmt.Sprintf("%T", &armadaevents.EventSequence_Event_JobRunLeased{}):        stringsToSetWithEventDetails(tc.expectedJobRunLeased),
+				fmt.Sprintf("%T", &armadaevents.EventSequence_Event_JobErrors{}):           stringsToSetWithEventDetails(tc.expectedJobErrors),
+				fmt.Sprintf("%T", &armadaevents.EventSequence_Event_JobRunErrors{}):        jobRunIdToSetWithEventDetails(tc.expectedJobRunErrors),
+				fmt.Sprintf("%T", &armadaevents.EventSequence_Event_JobRunPreempted{}):     jobRunIdToSetWithEventDetails(tc.expectedJobRunPreempted),
+				fmt.Sprintf("%T", &armadaevents.EventSequence_Event_JobRunCancelled{}):     jobRunIdToSetWithEventDetails(tc.expectedJobRunCancelled),
+				fmt.Sprintf("%T", &armadaevents.EventSequence_Event_CancelledJob{}):        stringsToSetWithRequestorEventDetails(tc.expectedJobCancelled, tc.expectedJobCancelledRequestors),
+				fmt.Sprintf("%T", &armadaevents.EventSequence_Event_ReprioritisedJob{}):    stringsToSetWithRequestorEventDetails(tc.expectedJobReprioritised, tc.expectedJobReprioritisedRequestors),
+				fmt.Sprintf("%T", &armadaevents.EventSequence_Event_JobSucceeded{}):        stringsToSetWithEventDetails(tc.expectedJobSucceeded),
+				fmt.Sprintf("%T", &armadaevents.EventSequence_Event_JobRequeued{}):         stringsToSetWithEventDetails(tc.expectedRequeued),
+				fmt.Sprintf("%T", &armadaevents.EventSequence_Event_CancelJob{}):           stringsToSetWithRequestorEventDetails(tc.expectedJobRequestCancel, tc.expectedJobRequestCancelRequestors),
+				fmt.Sprintf("%T", &armadaevents.EventSequence_Event_JobValidated{}):        stringsToSetWithEventDetails(tc.expectedValidated),
+				fmt.Sprintf("%T", &armadaevents.EventSequence_Event_JobRunStopRequested{}): jobRunIdToSetWithEventDetails(tc.expectedJobRunStopRequested),
 			}
 			err = subtractEventsFromOutstandingEventsByType(publisher.eventSequences, outstandingJobEventsByType)
 			require.NoError(t, err)
 			for eventType, m := range outstandingJobEventsByType {
 				assert.Empty(t, m, "%d outstanding eventSequences of type %s", len(m), eventType)
+			}
+
+			for _, sequence := range publisher.eventSequences {
+				for _, event := range sequence.Events {
+					if stopRequested := event.GetJobRunStopRequested(); stopRequested != nil {
+						assert.Equal(t, tc.expectedStopRequests[stopRequested.JobId], &jobdb.StopRequest{
+							Cause:           stopRequested.Cause,
+							Reason:          stopRequested.Reason,
+							Requestor:       stopRequested.Requestor,
+							PreemptionType:  stopRequested.PreemptionType,
+							PreemptingJobId: stopRequested.PreemptingJobId,
+						})
+						assert.Equal(t, protoutil.ToTimestamp(testClock.Now()), event.Created)
+					}
+				}
+			}
+			for jobId, expectedStopRequest := range tc.expectedStopRequests {
+				job := sched.jobDb.ReadTxn().GetById(jobId)
+				require.NotNil(t, job)
+				assert.Equal(t, expectedStopRequest, job.LatestRun().StopRequest())
+				assert.False(t, job.LatestRun().InTerminalState())
 			}
 
 			assertInternalFailureCategories(t, publisher.eventSequences)
@@ -1834,6 +2116,7 @@ func TestScheduler_PublishFailureRepublishesOnNextCycle(t *testing.T) {
 		&testQueueCache{},
 		schedulerconfig.RetryPolicyConfig{},
 		retry.NoopPolicyCache{},
+		false,
 	)
 	require.NoError(t, err)
 	sched.EnableAssertions()
@@ -1911,6 +2194,7 @@ func TestScheduler_NonLeaderAdvancesCursors(t *testing.T) {
 		&testQueueCache{},
 		schedulerconfig.RetryPolicyConfig{},
 		retry.NoopPolicyCache{},
+		false,
 	)
 	require.NoError(t, err)
 	sched.clock = testClock
@@ -2000,6 +2284,7 @@ func TestScheduler_AsyncRunner(t *testing.T) {
 				&testQueueCache{},
 				schedulerconfig.RetryPolicyConfig{},
 				retry.NoopPolicyCache{},
+				false,
 			)
 			require.NoError(t, err)
 			sched.clock = testClock
@@ -2123,6 +2408,8 @@ func RunIdFromEvent(event *armadaevents.EventSequence_Event) (string, error) {
 		return e.JobRunPreempted.PreemptedRunId, nil
 	case *armadaevents.EventSequence_Event_JobRunCancelled:
 		return e.JobRunCancelled.RunId, nil
+	case *armadaevents.EventSequence_Event_JobRunStopRequested:
+		return e.JobRunStopRequested.RunId, nil
 	default:
 		err := errors.WithStack(&armadaerrors.ErrInvalidArgument{
 			Name:    "event.Event",
@@ -2165,6 +2452,7 @@ func TestRun(t *testing.T) {
 		&testQueueCache{},
 		schedulerconfig.RetryPolicyConfig{},
 		retry.NoopPolicyCache{},
+		false,
 	)
 	require.NoError(t, err)
 	sched.EnableAssertions()
@@ -2278,6 +2566,7 @@ func TestRun_AsyncRunnerResetOnLeadershipChange(t *testing.T) {
 		&testQueueCache{},
 		schedulerconfig.RetryPolicyConfig{},
 		retry.NoopPolicyCache{},
+		false,
 	)
 	require.NoError(t, err)
 	sched.clock = testClock
@@ -2458,6 +2747,7 @@ func TestJobPriceUpdates(t *testing.T) {
 				&testQueueCache{},
 				schedulerconfig.RetryPolicyConfig{},
 				retry.NoopPolicyCache{},
+				false,
 			)
 			require.NoError(t, err)
 
@@ -2663,6 +2953,7 @@ func TestScheduler_TestSyncInitialState(t *testing.T) {
 				&testQueueCache{},
 				schedulerconfig.RetryPolicyConfig{},
 				retry.NoopPolicyCache{},
+				false,
 			)
 			require.NoError(t, err)
 			sched.EnableAssertions()
@@ -2882,6 +3173,7 @@ func TestScheduler_TestSyncState(t *testing.T) {
 				&testQueueCache{},
 				schedulerconfig.RetryPolicyConfig{},
 				retry.NoopPolicyCache{},
+				false,
 			)
 			require.NoError(t, err)
 			sched.EnableAssertions()
@@ -3039,6 +3331,8 @@ type testSchedulingAlgo struct {
 	jobsToFailDueToReconciliation    []string
 	jobsToPreemptDueToReconciliation []string
 	err                              error
+	// If true, preempted jobs get a stop request on their latest run instead of failing.
+	awaitPodTermination bool
 	// Set to true to indicate that preemption/scheduling/failure decisions have been persisted.
 	// Until persisted is set to true, the same jobs are preempted/scheduled/failed on every call.
 	persisted bool
@@ -3068,12 +3362,15 @@ func (t *testSchedulingAlgo) Schedule(_ *armadacontext.Context, txn *jobdb.Txn) 
 		if job.Queued() {
 			return nil, errors.Errorf("was asked to preempt job %s but job is still queued", job.Id())
 		}
-		if run := job.LatestRun(); run != nil {
-			job = job.WithUpdatedRun(run.WithRunning(false).WithFailed(true))
-		} else {
+		run := job.LatestRun()
+		if run == nil {
 			return nil, errors.Errorf("attempting to preempt job %s with no associated runs", job.Id())
 		}
-		job = job.WithQueued(false).WithFailed(true)
+		if t.awaitPodTermination {
+			job = job.WithUpdatedRun(run.WithStopRequest(preemptionStopRequest))
+		} else {
+			job = job.WithUpdatedRun(run.WithRunning(false).WithFailed(true)).WithQueued(false).WithFailed(true)
+		}
 		preemptedJobs = append(preemptedJobs, job)
 	}
 	if err := txn.Upsert(preemptedJobs); err != nil {
@@ -3135,12 +3432,15 @@ func (t *testSchedulingAlgo) Schedule(_ *armadacontext.Context, txn *jobdb.Txn) 
 		if job.Queued() {
 			return nil, errors.Errorf("was asked to preempt job %s but job is still queued", job.Id())
 		}
-		if run := job.LatestRun(); run != nil {
-			job = job.WithUpdatedRun(run.WithRunning(false).WithFailed(true))
-		} else {
+		run := job.LatestRun()
+		if run == nil {
 			return nil, errors.Errorf("attempting to preempt job %s with no associated runs", job.Id())
 		}
-		job = job.WithQueued(false).WithFailed(true)
+		if t.awaitPodTermination {
+			job = job.WithUpdatedRun(run.WithStopRequest(reconciliationStopRequest))
+		} else {
+			job = job.WithUpdatedRun(run.WithRunning(false).WithFailed(true)).WithQueued(false).WithFailed(true)
+		}
 		preemptedDueToReconciliation = append(preemptedDueToReconciliation, job)
 	}
 	if err := txn.Upsert(preemptedDueToReconciliation); err != nil {
@@ -3514,6 +3814,18 @@ func jobDbJobFromDbJob(resourceListFactory *internaltypes.ResourceListFactory, j
 // TODO(albin): Test lease expiry.
 func TestCycleConsistency(t *testing.T) {
 	resourceListFactory := testfixtures.MakeTestResourceListFactory()
+	stopRequestedSequences := func(stopRequest *jobdb.StopRequest, userId string) []*armadaevents.EventSequence {
+		return []*armadaevents.EventSequence{
+			{
+				Queue:      queuedJobA.Queue,
+				JobSetName: queuedJobA.JobSet,
+				UserId:     userId,
+				Events: []*armadaevents.EventSequence_Event{
+					createEventForStopRequest(queuedJobA.JobID, testfixtures.UUIDFromInt(1).String(), stopRequest, time.Unix(0, 0)),
+				},
+			},
+		}
+	}
 	type schedulerDbUpdate struct {
 		jobUpdates   []*database.Job              // Job updates from the database.
 		runUpdates   []*database.Run              // Run updates from the database.
@@ -3543,6 +3855,9 @@ func TestCycleConsistency(t *testing.T) {
 
 		// If true then will jobs will fail submit check
 		failSubmitCheck bool
+
+		// If true then the scheduler requests the stop of the run of a preempted or cancelled job.
+		awaitPodTermination bool
 	}{
 		"Load a queued job": {
 			firstSchedulerDbUpdate: schedulerDbUpdate{
@@ -4117,6 +4432,112 @@ func TestCycleConsistency(t *testing.T) {
 				},
 			},
 		},
+		"Running job is preempted with the setting on": {
+			firstSchedulerDbUpdate: schedulerDbUpdate{
+				jobUpdates: []*database.Job{
+					runningJobA,
+				},
+				runUpdates: []*database.Run{
+					newRunA,
+				},
+			},
+			idsOfJobsToPreempt:               []string{queuedJobA.JobID},
+			awaitPodTermination:              true,
+			expectedEventSequencesCycleOne:   stopRequestedSequences(preemptionStopRequest, preemptionStopRequest.Requestor),
+			expectedEventSequencesCycleThree: stopRequestedSequences(preemptionStopRequest, preemptionStopRequest.Requestor),
+		},
+		"Running job that is preempted with the setting on ends after its run stops": {
+			firstSchedulerDbUpdate: schedulerDbUpdate{
+				jobUpdates: []*database.Job{
+					runningJobA,
+				},
+				runUpdates: []*database.Run{
+					newRunA,
+				},
+			},
+			secondSchedulerDbUpdate: schedulerDbUpdate{
+				runUpdates: []*database.Run{
+					func() *database.Run {
+						run := *newRunA
+						stopTime := time.Unix(0, 0).UTC()
+						run.TerminatedTimestamp = &stopTime
+						return &run
+					}(),
+				},
+			},
+			idsOfJobsToPreempt:      []string{queuedJobA.JobID},
+			awaitPodTermination:     true,
+			expectedJobDbCycleThree: []*jobdb.Job{},
+			expectedEventSequencesCycleThree: append(
+				stopRequestedSequences(preemptionStopRequest, preemptionStopRequest.Requestor),
+				&armadaevents.EventSequence{
+					Queue:      queuedJobA.Queue,
+					JobSetName: queuedJobA.JobSet,
+					UserId:     preemptionStopRequest.Requestor,
+					Events: createEventsForPreemptedJob(
+						queuedJobA.JobID,
+						testfixtures.UUIDFromInt(1).String(),
+						preemptionStopRequest.PreemptingJobId,
+						preemptionStopRequest.Reason,
+						preemptionStopRequest.Requestor,
+						schedulercontext.PreemptionType(preemptionStopRequest.PreemptionType),
+						time.Unix(0, 0),
+						time.Unix(0, 0),
+					),
+				},
+			),
+		},
+		"Running job is cancelled with the setting on": {
+			firstSchedulerDbUpdate: schedulerDbUpdate{
+				jobUpdates: []*database.Job{
+					runningJobA,
+				},
+				runUpdates: []*database.Run{
+					newRunA,
+				},
+			},
+			secondSchedulerDbUpdate: schedulerDbUpdate{
+				jobUpdates: []*database.Job{
+					runningCancelRequestedJobA,
+				},
+			},
+			awaitPodTermination:              true,
+			expectedEventSequencesCycleThree: stopRequestedSequences(&jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION, Requestor: "cancel-user-a"}, ""),
+		},
+		"Running job is cancelled by job set with the setting on": {
+			firstSchedulerDbUpdate: schedulerDbUpdate{
+				jobUpdates: []*database.Job{
+					runningJobA,
+				},
+				runUpdates: []*database.Run{
+					newRunA,
+				},
+			},
+			secondSchedulerDbUpdate: schedulerDbUpdate{
+				jobUpdates: []*database.Job{
+					runningCancelByJobSetRequestedJobA,
+				},
+			},
+			awaitPodTermination: true,
+			expectedEventSequencesCycleThree: []*armadaevents.EventSequence{
+				{
+					Queue:      queuedJobA.Queue,
+					JobSetName: queuedJobA.JobSet,
+					Events: []*armadaevents.EventSequence_Event{
+						{
+							Created: &types.Timestamp{},
+							Event: &armadaevents.EventSequence_Event_CancelJob{
+								CancelJob: &armadaevents.CancelJob{
+									JobId:     queuedJobA.JobID,
+									Requestor: "cancel-user-a",
+								},
+							},
+						},
+						createEventForStopRequest(queuedJobA.JobID, testfixtures.UUIDFromInt(1).String(), &jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION, Requestor: "cancel-user-a"}, time.Unix(0, 0)),
+					},
+				},
+			},
+		},
 		"Queued job is re-prioritised": {
 			firstSchedulerDbUpdate: schedulerDbUpdate{
 				jobUpdates: []*database.Job{
@@ -4187,6 +4608,7 @@ func TestCycleConsistency(t *testing.T) {
 					&testQueueCache{},
 					schedulerconfig.RetryPolicyConfig{},
 					retry.NoopPolicyCache{},
+					tc.awaitPodTermination,
 				)
 				require.NoError(t, err)
 				scheduler.clock = testClock
@@ -4214,8 +4636,9 @@ func TestCycleConsistency(t *testing.T) {
 				// instance per scenario keeps the algo's `persisted` latch from leaking
 				// decisions across scenarios.
 				testAlgo = &testSchedulingAlgo{
-					jobsToSchedule: tc.idsOfJobsToSchedule,
-					jobsToPreempt:  tc.idsOfJobsToPreempt,
+					jobsToSchedule:      tc.idsOfJobsToSchedule,
+					jobsToPreempt:       tc.idsOfJobsToPreempt,
+					awaitPodTermination: tc.awaitPodTermination,
 				}
 				sharedRunner = runner.NewSyncSchedulingRunner(testAlgo)
 
@@ -4794,5 +5217,44 @@ func assertInternalFailureCategories(t *testing.T, sequences []*armadaevents.Eve
 			assert.Equal(t, errormatch.CategoryInternal, runError.GetFailureCategory())
 			assert.Equal(t, wantSubcategory, runError.GetFailureSubcategory())
 		}
+	}
+}
+
+func TestScheduler_ReportPreemptedStateTransitions(t *testing.T) {
+	preemptedTime := time.Now()
+	endedJob := preemptibleLeasedJob.WithUpdatedRun(preemptibleLeasedJob.LatestRun().WithFailed(true).WithPreemptedTime(&preemptedTime))
+	stoppingJob := preemptibleLeasedJob.WithUpdatedRun(preemptibleLeasedJob.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION}))
+	inRound := func(job *jobdb.Job) *scheduling.PoolSchedulingResult {
+		return &scheduling.PoolSchedulingResult{SchedulingResult: &scheduling.SchedulingResult{
+			PreemptedJobs: []*schedulercontext.JobSchedulingContext{schedulercontext.JobSchedulingContextFromJob(job)},
+		}}
+	}
+	byReconciler := func(job *jobdb.Job) *scheduling.PoolSchedulingResult {
+		return &scheduling.PoolSchedulingResult{ReconciliationResult: &scheduling.ReconciliationResult{
+			PreemptedJobs: []*scheduling.FailedReconciliationResult{{Job: job}},
+		}}
+	}
+	tests := map[string]struct {
+		poolResult       *scheduling.PoolSchedulingResult
+		expectedReported int
+	}{
+		"a job that the round preempted and ended reports its transition":      {poolResult: inRound(endedJob), expectedReported: 1},
+		"a job that the round preempted with a stop request reports nothing":   {poolResult: inRound(stoppingJob), expectedReported: 0},
+		"a job that the reconciler preempted and ended reports its transition": {poolResult: byReconciler(endedJob), expectedReported: 1},
+		"a job that the reconciler preempted with a stop request reports nothing": {
+			poolResult:       byReconciler(stoppingJob),
+			expectedReported: 0,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			m := metrics.New(nil, []time.Duration{}, 12*time.Hour, pulsarutils.NoOpPublisher[*metricevents.Event]{}, "")
+			m.EnableLeaderMetrics()
+			sched := &Scheduler{metrics: m}
+
+			sched.reportPreemptedStateTransitions(&scheduling.SchedulerResult{PoolResults: []*scheduling.PoolSchedulingResult{tc.poolResult}})
+
+			assert.Equal(t, tc.expectedReported, testutil.CollectAndCount(m, metrics.ArmadaSchedulerMetricsPrefix+"job_state_counter_by_queue"))
+		})
 	}
 }

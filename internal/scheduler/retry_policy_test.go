@@ -84,6 +84,7 @@ func makeRetryTestSchedulerWithGlobalMax(t *testing.T, ffEnabled bool, policyCac
 		queueCache,
 		schedulerconfig.RetryPolicyConfig{Enabled: ffEnabled, GlobalMaxRetries: globalMaxRetries},
 		policyCache,
+		false,
 	)
 	require.NoError(t, err)
 	sched.clock = clock.NewFakeClock(time.Now())
