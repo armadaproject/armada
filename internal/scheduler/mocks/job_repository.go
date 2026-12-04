@@ -122,17 +122,17 @@ func (mr *MockJobRepositoryMockRecorder) FetchJobUpdates(ctx, jobSerial, jobRunS
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FetchJobUpdates", reflect.TypeOf((*MockJobRepository)(nil).FetchJobUpdates), ctx, jobSerial, jobRunSerial)
 }
 
-// FindInactiveRuns mocks base method.
-func (m *MockJobRepository) FindInactiveRuns(ctx *armadacontext.Context, runIds []string) ([]string, error) {
+// CheckExecutorRuns mocks base method.
+func (m *MockJobRepository) CheckExecutorRuns(ctx *armadacontext.Context, executor string, runIds []string) (*database.ExecutorRunCheck, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "FindInactiveRuns", ctx, runIds)
-	ret0, _ := ret[0].([]string)
+	ret := m.ctrl.Call(m, "CheckExecutorRuns", ctx, executor, runIds)
+	ret0, _ := ret[0].(*database.ExecutorRunCheck)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
-// FindInactiveRuns indicates an expected call of FindInactiveRuns.
-func (mr *MockJobRepositoryMockRecorder) FindInactiveRuns(ctx, runIds any) *gomock.Call {
+// CheckExecutorRuns indicates an expected call of CheckExecutorRuns.
+func (mr *MockJobRepositoryMockRecorder) CheckExecutorRuns(ctx, executor, runIds any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FindInactiveRuns", reflect.TypeOf((*MockJobRepository)(nil).FindInactiveRuns), ctx, runIds)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CheckExecutorRuns", reflect.TypeOf((*MockJobRepository)(nil).CheckExecutorRuns), ctx, executor, runIds)
 }
