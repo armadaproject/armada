@@ -38,7 +38,7 @@ jobs:
   # Python 3.12 here rather than repeated across every version in the
   # python-client-tox matrix.
   python-client-lint:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -69,7 +69,7 @@ jobs:
         working-directory: client/python
 
   python-client-tox:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -102,7 +102,7 @@ jobs:
     if: github.repository_owner == 'armadaproject'
     # As of December 2022, using 8vcpu runners is slower overall,
     # due to longer queue times.
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     env:
       # This variable is picked up by the goreleaser config.
       DOCKER_BUILDX_BUILDER: "builder"
