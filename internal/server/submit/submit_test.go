@@ -1,10 +1,12 @@
 package submit
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"go.uber.org/mock/gomock"
 	"google.golang.org/grpc/codes"
@@ -16,6 +18,7 @@ import (
 	"github.com/armadaproject/armada/internal/common/armadacontext"
 	"github.com/armadaproject/armada/internal/common/armadaerrors"
 	"github.com/armadaproject/armada/internal/common/auth/permission"
+	log "github.com/armadaproject/armada/internal/common/logging"
 	commonMocks "github.com/armadaproject/armada/internal/common/mocks"
 	"github.com/armadaproject/armada/internal/common/util"
 	"github.com/armadaproject/armada/internal/server/mocks"
@@ -263,6 +266,35 @@ func TestCancelJobs(t *testing.T) {
 			cancel()
 		})
 	}
+}
+
+// A job set id with a newline must not start a line of its own in the log, where it could pass
+// for a separate log entry.
+func TestCancelJobs_RequestFieldsLoggedOnOneLine(t *testing.T) {
+	var buf bytes.Buffer
+	previous := log.StdLogger()
+	log.ReplaceStdLogger(log.FromZerolog(zerolog.New(zerolog.ConsoleWriter{Out: &buf, NoColor: true})))
+	defer log.ReplaceStdLogger(previous)
+
+	ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 5*time.Second)
+	defer cancel()
+	ctx = armadacontext.WithValue(ctx, "principal", testfixtures.DefaultPrincipal)
+	server, mockedObjects := createTestServer(t)
+	mockedObjects.queueRepo.EXPECT().GetQueue(ctx, gomock.Any()).Return(testfixtures.DefaultQueue, nil).AnyTimes()
+	mockedObjects.authorizer.EXPECT().AuthorizeQueueAction(ctx, gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	mockedObjects.publisher.EXPECT().PublishMessages(ctx, gomock.Any()).AnyTimes()
+
+	jobSet := "set\nWRN forged entry"
+	_, _ = server.CancelJobs(ctx, &api.JobCancelRequest{Queue: testfixtures.DefaultQueue.Name, JobSetId: jobSet})
+
+	var cancelLines []string
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		if strings.Contains(line, "CancelJobs called") || strings.Contains(line, "forged entry") {
+			cancelLines = append(cancelLines, line)
+		}
+	}
+	assert.Len(t, cancelLines, 1, "log:\n%s", buf.String())
+	assert.Contains(t, buf.String(), `jobset="set\nWRN forged entry"`)
 }
 
 func TestCancelJobs_FailedValidation(t *testing.T) {
