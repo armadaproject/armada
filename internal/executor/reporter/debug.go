@@ -14,6 +14,7 @@ import (
 
 	log "github.com/armadaproject/armada/internal/common/logging"
 	"github.com/armadaproject/armada/internal/executor/configuration"
+	"github.com/armadaproject/armada/internal/executor/util"
 )
 
 // debugSchemaVersion is carried in every payload so readers can tell which fields to expect.
@@ -37,6 +38,7 @@ const (
 	TriggerUndeletable            DebugTrigger = "undeletable"
 	TriggerExternallyDeleted      DebugTrigger = "externallyDeleted"
 	TriggerActiveDeadlineExceeded DebugTrigger = "activeDeadlineExceeded"
+	TriggerStopRequested          DebugTrigger = "stopRequested"
 )
 
 // Implemented by executor context.ClusterContext.
@@ -66,6 +68,11 @@ type PodInfo struct {
 	DeletionTimestamp string   `json:"deletionTimestamp,omitempty"`
 	ForceTerminated   *bool    `json:"forceTerminated,omitempty"`
 	Finalizers        []string `json:"finalizers,omitempty"`
+	// GracePeriodSeconds is the termination grace period of the pod spec.
+	GracePeriodSeconds *int64 `json:"gracePeriodSeconds,omitempty"`
+	// ShutdownSeconds is the time from the delete request to the end of the last app container. Only
+	// the stopRequested trigger sets it, and only when every app container has ended.
+	ShutdownSeconds *int64 `json:"shutdownSeconds,omitempty"`
 
 	InitContainers []ContainerInfo `json:"initContainers,omitempty"`
 	Containers     []ContainerInfo `json:"containers,omitempty"`
@@ -99,7 +106,9 @@ type ContainerInfo struct {
 	State         string `json:"state"`
 	ExitCode      *int32 `json:"exitCode,omitempty"`
 	Reason        string `json:"reason,omitempty"`
+	Message       string `json:"message,omitempty"`
 	RunSeconds    *int64 `json:"runSeconds,omitempty"`
+	FinishedAt    string `json:"finishedAt,omitempty"`
 }
 
 type ConditionInfo struct {
@@ -135,7 +144,27 @@ func (r *DebugMessageRenderer) Render(pod *v1.Pod, podEvents []*v1.Event, trigge
 	if !r.config.Enabled {
 		return ""
 	}
-	info := r.describe(pod, podEvents, trigger)
+	return r.serialize(pod, r.describe(pod, podEvents, trigger))
+}
+
+// RenderStopped returns the payload of a pod that the executor deleted for a cancel request.
+// The pod state of the delete notice holds the deletion fields of the final delete, so the
+// payload omits DeletionTimestamp and ForceTerminated. The caller takes requestTime from an
+// earlier pod state. A zero requestTime gives no ShutdownSeconds.
+func (r *DebugMessageRenderer) RenderStopped(pod *v1.Pod, podEvents []*v1.Event, requestTime time.Time) string {
+	if !r.config.Enabled {
+		return ""
+	}
+	info := r.describe(pod, podEvents, TriggerStopRequested)
+	info.Pod.DeletionTimestamp = ""
+	info.Pod.ForceTerminated = nil
+	if shutdown, ok := util.ShutdownDuration(pod, requestTime); ok {
+		info.Pod.ShutdownSeconds = pointer.Int64(int64(shutdown.Seconds()))
+	}
+	return r.serialize(pod, info)
+}
+
+func (r *DebugMessageRenderer) serialize(pod *v1.Pod, info *PodDebugInfo) string {
 	// A pod that reported no state at all and was never scheduled leaves nothing to diagnose, so say
 	// nothing rather than record the trigger alone.
 	if info.Node == nil && info.Pod.isEmpty() {
@@ -178,6 +207,7 @@ func (r *DebugMessageRenderer) describePod(pod *v1.Pod, podEvents []*v1.Event) P
 	info.DeletionTimestamp = pod.DeletionTimestamp.UTC().Format(time.RFC3339)
 	info.ForceTerminated = pointer.Bool(pod.DeletionGracePeriodSeconds != nil && *pod.DeletionGracePeriodSeconds == 0)
 	info.Finalizers = limitEntries(pod.Finalizers)
+	info.GracePeriodSeconds = pod.Spec.TerminationGracePeriodSeconds
 	return info
 }
 
@@ -246,8 +276,12 @@ func describeContainers(statuses []v1.ContainerStatus, restartPolicies map[strin
 		if terminated := status.State.Terminated; terminated != nil {
 			container.ExitCode = pointer.Int32(terminated.ExitCode)
 			container.Reason = keepHeadWithinSize(terminated.Reason, maxRenderedFieldSize)
+			container.Message = keepHeadWithinSize(strings.TrimSpace(terminated.Message), maxRenderedFieldSize)
 			if !terminated.StartedAt.IsZero() && !terminated.FinishedAt.IsZero() {
 				container.RunSeconds = pointer.Int64(int64(terminated.FinishedAt.Sub(terminated.StartedAt.Time).Seconds()))
+			}
+			if !terminated.FinishedAt.IsZero() {
+				container.FinishedAt = terminated.FinishedAt.UTC().Format(time.RFC3339)
 			}
 		}
 		if waiting := status.State.Waiting; waiting != nil {

@@ -144,6 +144,7 @@ func TestRender_DescribesPodAndContainers(t *testing.T) {
 				{Name: "main", State: v1.ContainerState{Terminated: &v1.ContainerStateTerminated{
 					ExitCode:   137,
 					Reason:     "OOMKilled",
+					Message:    " " + strings.Repeat("m", 300) + "\n",
 					StartedAt:  metav1.NewTime(startedAt),
 					FinishedAt: metav1.NewTime(renderTime),
 				}}},
@@ -172,6 +173,7 @@ func TestRender_DescribesPodAndContainers(t *testing.T) {
 		ExitCode:   pointer.Int32(0),
 		Reason:     "Completed",
 		RunSeconds: pointer.Int64(10),
+		FinishedAt: "2026-08-11T11:00:10Z",
 	}, info.Pod.InitContainers[0])
 	assert.Equal(t, ContainerInfo{Name: "sidecar", RestartPolicy: "Always", State: "running"}, info.Pod.InitContainers[1])
 
@@ -181,14 +183,21 @@ func TestRender_DescribesPodAndContainers(t *testing.T) {
 		State:      "terminated",
 		ExitCode:   pointer.Int32(137),
 		Reason:     "OOMKilled",
+		Message:    strings.Repeat("m", maxRenderedFieldSize) + "...[truncated]",
 		RunSeconds: pointer.Int64(3600),
+		FinishedAt: "2026-08-11T12:00:00Z",
 	}, info.Pod.Containers[0])
 }
 
 func TestRender_OmitsTerminationFieldsWhenPodIsNotBeingDeleted(t *testing.T) {
-	info := render(t, rendererWithNodes(), &v1.Pod{Status: v1.PodStatus{Phase: v1.PodRunning}}, nil)
+	pod := &v1.Pod{
+		Spec:   v1.PodSpec{TerminationGracePeriodSeconds: pointer.Int64(30)},
+		Status: v1.PodStatus{Phase: v1.PodRunning},
+	}
+	info := render(t, rendererWithNodes(), pod, nil)
 
 	assert.Nil(t, info.Pod.ForceTerminated)
+	assert.Nil(t, info.Pod.GracePeriodSeconds)
 	assert.Empty(t, info.Pod.DeletionTimestamp)
 	assert.Empty(t, info.Pod.Finalizers)
 }
@@ -209,6 +218,57 @@ func TestRender_DescribesTermination(t *testing.T) {
 	assert.Equal(t, "2026-08-11T11:58:30Z", info.Pod.DeletionTimestamp)
 	assert.False(t, *info.Pod.ForceTerminated)
 	assert.Equal(t, []string{"example.com/cleanup"}, info.Pod.Finalizers)
+	assert.Equal(t, pointer.Int64(30), info.Pod.GracePeriodSeconds)
+	assert.Nil(t, info.Pod.ShutdownSeconds)
+}
+
+func TestRenderStopped(t *testing.T) {
+	requestTime := renderTime.Add(-time.Minute)
+	endedAt := func(offset time.Duration) v1.ContainerStatus {
+		return v1.ContainerStatus{Name: "main", State: v1.ContainerState{Terminated: &v1.ContainerStateTerminated{
+			ExitCode:   143,
+			FinishedAt: metav1.NewTime(requestTime.Add(offset)),
+		}}}
+	}
+	running := v1.ContainerStatus{Name: "main", State: v1.ContainerState{Running: &v1.ContainerStateRunning{}}}
+
+	tests := map[string]struct {
+		statuses                []v1.ContainerStatus
+		requestTime             time.Time
+		expectedShutdownSeconds *int64
+	}{
+		"the shutdown runs from the request time to the end of the last app container": {
+			statuses:                []v1.ContainerStatus{endedAt(4 * time.Second), endedAt(12 * time.Second)},
+			requestTime:             requestTime,
+			expectedShutdownSeconds: pointer.Int64(12),
+		},
+		"an app container that still runs gives no shutdown": {
+			statuses:    []v1.ContainerStatus{endedAt(4 * time.Second), running},
+			requestTime: requestTime,
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			pod := &v1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					DeletionTimestamp:          &metav1.Time{Time: renderTime},
+					DeletionGracePeriodSeconds: pointer.Int64(0),
+				},
+				Status: v1.PodStatus{ContainerStatuses: tc.statuses},
+			}
+
+			payload := rendererWithNodes().RenderStopped(pod, nil, tc.requestTime)
+			info := &PodDebugInfo{}
+			require.NoError(t, json.Unmarshal([]byte(payload), info))
+
+			assert.Equal(t, 1, info.SchemaVersion)
+			assert.Equal(t, TriggerStopRequested, info.Trigger)
+			assert.Equal(t, tc.expectedShutdownSeconds, info.Pod.ShutdownSeconds)
+			assert.Empty(t, info.Pod.DeletionTimestamp)
+			assert.Nil(t, info.Pod.ForceTerminated)
+		})
+	}
 }
 
 // DeletionGracePeriodSeconds may only be shortened, so zero is the API's record of a force delete.

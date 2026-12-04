@@ -3,6 +3,7 @@ package processors
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -33,6 +34,9 @@ func TestRun_RemoveRunProcessor(t *testing.T) {
 	terminalPodWithStatusReported.Annotations[string(v1.PodFailed)] = "value"
 	terminalPodWithStatusReported.Status.Phase = v1.PodFailed
 
+	terminatingPod := pod.DeepCopy()
+	terminatingPod.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+
 	runMeta, err := job.ExtractJobRunMeta(pod)
 	require.NoError(t, err)
 
@@ -52,21 +56,30 @@ func TestRun_RemoveRunProcessor(t *testing.T) {
 		initialRunState    *job.RunState
 		expectPodDeleted   bool
 		expectedRunDeleted bool
+		expectStopRecorded bool
+		expectRunForgotten bool
 	}{
 		"Delete pod if run cancelled": {
-			initialPod:       pod,
-			initialRunState:  cancelledJobRun,
-			expectPodDeleted: true,
+			initialPod:         pod,
+			initialRunState:    cancelledJobRun,
+			expectPodDeleted:   true,
+			expectStopRecorded: true,
 		},
-		"Delete pod if run cancelled - terminal pod": {
+		"Deletes pod but records no stop if pod already ended": {
 			initialPod:       terminalPod,
 			initialRunState:  cancelledJobRun,
 			expectPodDeleted: true,
 		},
-		"Deletes run if run cancelled and no pod exists": {
+		"Deletes pod but records no stop if pod is already terminating": {
+			initialPod:       terminatingPod,
+			initialRunState:  cancelledJobRun,
+			expectPodDeleted: true,
+		},
+		"Deletes run and forgets its stop record if run cancelled and no pod exists": {
 			initialPod:         nil,
 			initialRunState:    cancelledJobRun,
 			expectedRunDeleted: true,
+			expectRunForgotten: true,
 		},
 		"Deletes run but leaves pod if pod is terminal and reported": {
 			initialPod:         terminalPodWithStatusReported,
@@ -81,7 +94,7 @@ func TestRun_RemoveRunProcessor(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			runProcessor, executorContext, jobRunState, _ := setupRemoveRunProcessorTest(t, tc.initialPod, tc.initialRunState)
+			runProcessor, executorContext, jobRunState, _, recorder := setupRemoveRunProcessorTest(t, tc.initialPod, tc.initialRunState)
 			runProcessor.Run()
 
 			if tc.expectPodDeleted {
@@ -93,6 +106,15 @@ func TestRun_RemoveRunProcessor(t *testing.T) {
 			} else {
 				assert.Equal(t, len(jobRunState.GetAll()), 1)
 			}
+
+			_, forgotten := recorder.forgottenRunIds[tc.initialRunState.Meta.RunId]
+			assert.Equal(t, tc.expectRunForgotten, forgotten)
+
+			podPresent, recorded := recorder.podPresentAtRecord[tc.initialRunState.Meta.RunId]
+			assert.Equal(t, tc.expectStopRecorded, recorded)
+			if tc.expectStopRecorded {
+				assert.True(t, podPresent, "the record must come before the delete call")
+			}
 		})
 	}
 }
@@ -103,7 +125,7 @@ func TestRun_RemoveRunProcessor_ReportsDebugWhenMainContainerNeverStarted(t *tes
 	require.NoError(t, err)
 	cancelledJobRun := &job.RunState{Meta: runMeta, Phase: job.Active, CancelRequested: true}
 
-	runProcessor, executorContext, _, eventReporter := setupRemoveRunProcessorTest(t, pod, cancelledJobRun)
+	runProcessor, executorContext, _, eventReporter, _ := setupRemoveRunProcessorTest(t, pod, cancelledJobRun)
 	executorContext.Events[util.ExtractJobId(pod)] = []*v1.Event{{Message: "0/8 nodes are available", Type: "Warning"}}
 
 	runProcessor.Run()
@@ -122,7 +144,7 @@ func TestRun_RemoveRunProcessor_NoDebugWhenNoPodEvents(t *testing.T) {
 	require.NoError(t, err)
 	cancelledJobRun := &job.RunState{Meta: runMeta, Phase: job.Active, CancelRequested: true}
 
-	runProcessor, executorContext, _, eventReporter := setupRemoveRunProcessorTest(t, pod, cancelledJobRun)
+	runProcessor, executorContext, _, eventReporter, _ := setupRemoveRunProcessorTest(t, pod, cancelledJobRun)
 	// No events seeded for this pod
 
 	runProcessor.Run()
@@ -140,7 +162,7 @@ func TestRun_RemoveRunProcessor_NoDebugWhenMainContainerStarted(t *testing.T) {
 	require.NoError(t, err)
 	cancelledJobRun := &job.RunState{Meta: runMeta, Phase: job.Active, CancelRequested: true}
 
-	runProcessor, executorContext, _, eventReporter := setupRemoveRunProcessorTest(t, pod, cancelledJobRun)
+	runProcessor, executorContext, _, eventReporter, _ := setupRemoveRunProcessorTest(t, pod, cancelledJobRun)
 	executorContext.Events[util.ExtractJobId(pod)] = []*v1.Event{{Message: "0/8 nodes are available", Type: "Warning"}}
 
 	runProcessor.Run()
@@ -157,7 +179,7 @@ func TestRun_RemoveRunProcessor_ReportsDebugOncePerRun(t *testing.T) {
 	require.NoError(t, err)
 	cancelledJobRun := &job.RunState{Meta: runMeta, Phase: job.Active, CancelRequested: true}
 
-	runProcessor, executorContext, _, eventReporter := setupRemoveRunProcessorTest(t, pod, cancelledJobRun)
+	runProcessor, executorContext, _, eventReporter, _ := setupRemoveRunProcessorTest(t, pod, cancelledJobRun)
 	executorContext.Events[util.ExtractJobId(pod)] = []*v1.Event{{Message: "0/8 nodes are available", Type: "Warning"}}
 
 	runProcessor.Run()
@@ -167,6 +189,20 @@ func TestRun_RemoveRunProcessor_ReportsDebugOncePerRun(t *testing.T) {
 	runProcessor.Run()
 
 	assert.Len(t, eventReporter.ReceivedEvents, 1, "a terminating cancelled pod must not report a debug event every tick")
+}
+
+func TestRun_RemoveRunProcessor_NoDebugWhenAnotherTriggerClaimedTheRun(t *testing.T) {
+	pod := createPod()
+	runMeta, err := job.ExtractJobRunMeta(pod)
+	require.NoError(t, err)
+	cancelledJobRun := &job.RunState{Meta: runMeta, Phase: job.Active, CancelRequested: true}
+	runProcessor, executorContext, _, eventReporter, recorder := setupRemoveRunProcessorTest(t, pod, cancelledJobRun)
+	executorContext.Events[util.ExtractJobId(pod)] = []*v1.Event{{Message: "0/8 nodes are available", Type: "Warning"}}
+	recorder.ClaimTerminationDebug(runMeta.RunId)
+
+	runProcessor.Run()
+
+	assert.Empty(t, eventReporter.ReceivedEvents)
 }
 
 func TestRun_RemoveRunProcessor_NoDebugWhenDisabled(t *testing.T) {
@@ -185,6 +221,7 @@ func TestRun_RemoveRunProcessor_NoDebugWhenDisabled(t *testing.T) {
 		job.NewJobRunStateStoreWithInitialState([]*job.RunState{cancelledJobRun}),
 		eventReporter,
 		reporter.NewDebugMessageRenderer(executorContext, disabledDebugConfig()),
+		newFakeStopRecorder(executorContext),
 	)
 
 	runProcessor.Run()
@@ -197,7 +234,7 @@ func setupRemoveRunProcessorTest(
 	t *testing.T,
 	existingPod *v1.Pod,
 	existingJobRuns *job.RunState,
-) (*RemoveRunProcessor, *fakecontext.SyncFakeClusterContext, *job.JobRunStateStore, *mocks.FakeEventReporter) {
+) (*RemoveRunProcessor, *fakecontext.SyncFakeClusterContext, *job.JobRunStateStore, *mocks.FakeEventReporter, *fakeStopRecorder) {
 	executorContext := fakecontext.NewSyncFakeClusterContext()
 	jobRunState := job.NewJobRunStateStoreWithInitialState([]*job.RunState{existingJobRuns})
 	if existingPod != nil {
@@ -206,8 +243,49 @@ func setupRemoveRunProcessorTest(
 	}
 
 	eventReporter := mocks.NewFakeEventReporter()
-	removeRunProcessor := NewRemoveRunProcessor(executorContext, jobRunState, eventReporter, reporter.NewDebugMessageRenderer(executorContext, testDebugConfig()))
-	return removeRunProcessor, executorContext, jobRunState, eventReporter
+	recorder := newFakeStopRecorder(executorContext)
+	removeRunProcessor := NewRemoveRunProcessor(executorContext, jobRunState, eventReporter, reporter.NewDebugMessageRenderer(executorContext, testDebugConfig()), recorder)
+	return removeRunProcessor, executorContext, jobRunState, eventReporter, recorder
+}
+
+// fakeStopRecorder records whether the pod of a run was still in the cluster when the processor
+// recorded the run, so a test can check that the record comes before the delete call.
+type fakeStopRecorder struct {
+	clusterContext     *fakecontext.SyncFakeClusterContext
+	podPresentAtRecord map[string]bool
+	claimedRunIds      map[string]struct{}
+	forgottenRunIds    map[string]struct{}
+}
+
+func newFakeStopRecorder(clusterContext *fakecontext.SyncFakeClusterContext) *fakeStopRecorder {
+	return &fakeStopRecorder{
+		clusterContext:     clusterContext,
+		podPresentAtRecord: map[string]bool{},
+		claimedRunIds:      map[string]struct{}{},
+		forgottenRunIds:    map[string]struct{}{},
+	}
+}
+
+func (r *fakeStopRecorder) RecordStopRequested(pod *v1.Pod) {
+	_, present := r.clusterContext.Pods[util.ExtractJobId(pod)]
+	r.podPresentAtRecord[util.ExtractJobRunId(pod)] = present
+}
+
+func (r *fakeStopRecorder) ClaimTerminationDebug(runId string) bool {
+	if _, claimed := r.claimedRunIds[runId]; claimed {
+		return false
+	}
+	r.claimedRunIds[runId] = struct{}{}
+	return true
+}
+
+func (r *fakeStopRecorder) ForgetRun(runId string) {
+	r.forgottenRunIds[runId] = struct{}{}
+}
+
+func (r *fakeStopRecorder) HasTerminationDebugClaim(runId string) bool {
+	_, claimed := r.claimedRunIds[runId]
+	return claimed
 }
 
 func testDebugConfig() configuration.DebugEventsConfig {
@@ -270,7 +348,7 @@ func TestRun_RemoveRunProcessor_KeepsACancelledRunWhoseSubmissionEndsDuringThePo
 		require.NoError(t, err)
 		jobRunState.ReportSuccessfulSubmission(runMeta.RunId)
 	}
-	processor := NewRemoveRunProcessor(clusterContext, jobRunState, mocks.NewFakeEventReporter(), reporter.NewDebugMessageRenderer(clusterContext, testDebugConfig()))
+	processor := NewRemoveRunProcessor(clusterContext, jobRunState, mocks.NewFakeEventReporter(), reporter.NewDebugMessageRenderer(clusterContext, testDebugConfig()), newFakeStopRecorder(clusterContext.SyncFakeClusterContext))
 
 	processor.Run()
 

@@ -290,6 +290,61 @@ func LongestAppContainerRunDuration(pod *v1.Pod) time.Duration {
 	return longest
 }
 
+// DeleteRequestTime returns the time of the delete request of the pod. The API server sets the
+// deletion timestamp to the request time plus the grace period of the request. At the final delete,
+// the API server sets the grace period to 0. From Kubernetes 1.33, it also sets the deletion timestamp
+// to the time of that delete. So the result is the request time only for a state from before the final delete.
+func DeleteRequestTime(pod *v1.Pod) (time.Time, bool) {
+	if pod.DeletionTimestamp == nil {
+		return time.Time{}, false
+	}
+	gracePeriod := time.Duration(0)
+	if pod.DeletionGracePeriodSeconds != nil {
+		gracePeriod = time.Duration(*pod.DeletionGracePeriodSeconds) * time.Second
+	}
+	return pod.DeletionTimestamp.Add(-gracePeriod), true
+}
+
+// ShutdownDuration returns the time from the delete request to the end of the last app container.
+// It returns false when the request time is zero or an app container has not ended. An app container
+// that ended before the request gives 0, so the result is never negative.
+func ShutdownDuration(pod *v1.Pod, requestTime time.Time) (time.Duration, bool) {
+	if requestTime.IsZero() || len(pod.Status.ContainerStatuses) == 0 {
+		return 0, false
+	}
+	lastFinishedAt := time.Time{}
+	for _, container := range pod.Status.ContainerStatuses {
+		terminated := container.State.Terminated
+		if terminated == nil || terminated.FinishedAt.IsZero() {
+			return 0, false
+		}
+		if terminated.FinishedAt.After(lastFinishedAt) {
+			lastFinishedAt = terminated.FinishedAt.Time
+		}
+	}
+	return max(lastFinishedAt.Sub(requestTime), 0), true
+}
+
+// sigtermExitCode is the exit code of a container whose process SIGTERM ended: 128 plus the signal number.
+const sigtermExitCode = 128 + 15
+
+// IsShutdownClean returns true when every app container ended with exit code 0 or sigtermExitCode,
+// and no app container ran out of memory. SIGTERM is the normal end of a stop request, so its exit
+// code is clean. A container that still runs, or that SIGKILL ended at the deadline, makes the
+// shutdown not clean.
+func IsShutdownClean(pod *v1.Pod) bool {
+	if len(pod.Status.ContainerStatuses) == 0 {
+		return false
+	}
+	for _, container := range pod.Status.ContainerStatuses {
+		terminated := container.State.Terminated
+		if terminated == nil || (terminated.ExitCode != 0 && terminated.ExitCode != sigtermExitCode) || isOom(container) {
+			return false
+		}
+	}
+	return true
+}
+
 func IsMarkedForDeletion(pod *v1.Pod) bool {
 	_, exists := pod.Annotations[domain.MarkedForDeletion]
 	return exists

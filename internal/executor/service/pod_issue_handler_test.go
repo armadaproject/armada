@@ -16,7 +16,9 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	realclock "k8s.io/utils/clock"
 	clock "k8s.io/utils/clock/testing"
+	"k8s.io/utils/pointer"
 
+	"github.com/armadaproject/armada/internal/common/constants"
 	"github.com/armadaproject/armada/internal/common/errormatch"
 	commonutil "github.com/armadaproject/armada/internal/common/util"
 	"github.com/armadaproject/armada/internal/executor/categorizer"
@@ -766,6 +768,169 @@ func terminationOverdueObservations(t *testing.T) uint64 {
 		return total
 	}
 	return 0
+}
+
+func TestPodIssueService_ReportsHowAPodStoppedAfterAStopRequest(t *testing.T) {
+	requestTime := time.Now().Add(-time.Minute).Truncate(time.Second)
+	exited := func(exitCode int32, reason string, finishedAfterRequest time.Duration) v1.ContainerStatus {
+		return v1.ContainerStatus{Name: "main", State: v1.ContainerState{Terminated: &v1.ContainerStateTerminated{
+			ExitCode:   exitCode,
+			Reason:     reason,
+			FinishedAt: metav1.NewTime(requestTime.Add(finishedAfterRequest)),
+		}}}
+	}
+	running := v1.ContainerStatus{Name: "main", State: v1.ContainerState{Running: &v1.ContainerStateRunning{}}}
+
+	tests := map[string]struct {
+		statuses []v1.ContainerStatus
+		// updateWithFinalDelete delivers the state of the final delete as an update before the delete
+		// notice, as for a pod with a finalizer.
+		updateWithFinalDelete   bool
+		notRecorded             bool
+		withoutUid              bool
+		forgottenBeforeNotice   bool
+		claimedBefore           bool
+		tombstone               bool
+		expectPayload           bool
+		expectedShutdownSeconds *int64
+	}{
+		"a clean shutdown records the shutdown and sends no payload": {
+			statuses:                []v1.ContainerStatus{exited(0, "Completed", 12*time.Second)},
+			expectedShutdownSeconds: pointer.Int64(12),
+		},
+		"a container that SIGTERM ended records the shutdown and sends no payload": {
+			statuses:                []v1.ContainerStatus{exited(143, "Error", 12*time.Second)},
+			expectedShutdownSeconds: pointer.Int64(12),
+		},
+		"a container that SIGKILL ended at the deadline sends the payload": {
+			statuses:                []v1.ContainerStatus{exited(137, "Error", 12*time.Second)},
+			expectPayload:           true,
+			expectedShutdownSeconds: pointer.Int64(12),
+		},
+		"a container that still runs sends the payload with no shutdown": {
+			statuses:      []v1.ContainerStatus{running},
+			expectPayload: true,
+		},
+		"an update with the final delete keeps the first request time": {
+			statuses:                []v1.ContainerStatus{exited(137, "Error", 12*time.Second)},
+			updateWithFinalDelete:   true,
+			expectPayload:           true,
+			expectedShutdownSeconds: pointer.Int64(12),
+		},
+		"a run that an earlier trigger claimed sends no payload": {
+			statuses:                []v1.ContainerStatus{exited(137, "Error", 12*time.Second)},
+			claimedBefore:           true,
+			expectedShutdownSeconds: pointer.Int64(12),
+		},
+		"a pod that was not recorded sends nothing": {
+			statuses:    []v1.ContainerStatus{exited(137, "Error", 12*time.Second)},
+			notRecorded: true,
+		},
+		"a pod without a UID is not recorded": {
+			statuses:   []v1.ContainerStatus{exited(137, "Error", 12*time.Second)},
+			withoutUid: true,
+		},
+		"a run that the run remover forgets before the delete notice keeps its record": {
+			statuses:                []v1.ContainerStatus{exited(137, "Error", 12*time.Second)},
+			forgottenBeforeNotice:   true,
+			expectPayload:           true,
+			expectedShutdownSeconds: pointer.Int64(12),
+		},
+		"a tombstone of a recorded pod sends the payload": {
+			statuses:                []v1.ContainerStatus{exited(137, "Error", 12*time.Second)},
+			tombstone:               true,
+			expectPayload:           true,
+			expectedShutdownSeconds: pointer.Int64(12),
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			podIssueService, _, fakeClusterContext, eventsReporter, err := setupTestComponents([]*job.RunState{})
+			require.NoError(t, err)
+			pool := uuid.New().String()
+
+			runningPod := makeRunningPod()
+			runningPod.Annotations[constants.PoolAnnotation] = pool
+			runningPod.Annotations[domain.MarkedForDeletion] = requestTime.String()
+			runningPod.Spec.TerminationGracePeriodSeconds = pointer.Int64(30)
+			runningPod.Status.ContainerStatuses = []v1.ContainerStatus{running}
+			terminatingPod := runningPod.DeepCopy()
+			terminatingPod.DeletionTimestamp = &metav1.Time{Time: requestTime.Add(30 * time.Second)}
+			terminatingPod.DeletionGracePeriodSeconds = pointer.Int64(30)
+			// From Kubernetes 1.33, the API server sets the deletion timestamp of the final delete to the time of that delete.
+			stoppedPod := terminatingPod.DeepCopy()
+			stoppedPod.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+			stoppedPod.DeletionGracePeriodSeconds = pointer.Int64(0)
+			stoppedPod.Status.ContainerStatuses = tc.statuses
+			runId := util.ExtractJobRunId(runningPod)
+
+			if tc.withoutUid {
+				recordedPod := runningPod.DeepCopy()
+				recordedPod.UID = ""
+				podIssueService.RecordStopRequested(recordedPod)
+			} else if !tc.notRecorded {
+				podIssueService.RecordStopRequested(runningPod)
+			}
+			fakeClusterContext.SimulateUpdateAddEvent(runningPod, terminatingPod)
+			if tc.updateWithFinalDelete {
+				fakeClusterContext.SimulateUpdateAddEvent(terminatingPod, stoppedPod)
+			}
+			if tc.claimedBefore {
+				podIssueService.ClaimTerminationDebug(runId)
+			}
+			if tc.forgottenBeforeNotice {
+				podIssueService.ForgetRun(runId)
+			}
+			if tc.tombstone {
+				fakeClusterContext.SimulateTombstoneDeletionEvent(stoppedPod)
+			} else {
+				fakeClusterContext.SimulateDeletionEvent(stoppedPod)
+			}
+			assert.False(t, podIssueService.HasTerminationDebugClaim(runId), "the delete notice must forget the debug claim")
+
+			sampleCount, sampleSum := shutdownObservations(t, pool)
+			if tc.expectedShutdownSeconds != nil {
+				assert.Equal(t, uint64(1), sampleCount)
+				assert.Equal(t, float64(*tc.expectedShutdownSeconds), sampleSum)
+			} else {
+				assert.Equal(t, uint64(0), sampleCount)
+			}
+
+			if !tc.expectPayload {
+				assert.Empty(t, eventsReporter.ReceivedEvents)
+				return
+			}
+			require.Len(t, eventsReporter.ReceivedEvents, 1)
+			assert.Equal(t, runId, eventsReporter.ReceivedEvents[0].JobRunId)
+			debugInfo, ok := eventsReporter.ReceivedEvents[0].Event.Events[0].Event.(*armadaevents.EventSequence_Event_JobRunTerminatedDebugInfo)
+			require.True(t, ok, "expected a JobRunTerminatedDebugInfo event")
+			payload := &reporter.PodDebugInfo{}
+			require.NoError(t, json.Unmarshal([]byte(debugInfo.JobRunTerminatedDebugInfo.DebugMessage), payload))
+			assert.Equal(t, reporter.TriggerStopRequested, payload.Trigger)
+			assert.Equal(t, tc.expectedShutdownSeconds, payload.Pod.ShutdownSeconds)
+		})
+	}
+}
+
+func shutdownObservations(t *testing.T, pool string) (uint64, float64) {
+	t.Helper()
+	families, err := prometheus.DefaultGatherer.Gather()
+	require.NoError(t, err)
+
+	for _, family := range families {
+		if family.GetName() != "armada_executor_pod_shutdown_seconds" {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			for _, label := range metric.GetLabel() {
+				if label.GetName() == "pool" && label.GetValue() == pool {
+					return metric.GetHistogram().GetSampleCount(), metric.GetHistogram().GetSampleSum()
+				}
+			}
+		}
+	}
+	return 0, 0
 }
 
 func TestPodIssueService_ReportsFailed_IfPodOfActiveRunGoesMissing(t *testing.T) {

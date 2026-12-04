@@ -1,8 +1,6 @@
 package processors
 
 import (
-	"sync"
-
 	v1 "k8s.io/api/core/v1"
 
 	"github.com/armadaproject/armada/internal/common/armadacontext"
@@ -13,17 +11,21 @@ import (
 	"github.com/armadaproject/armada/internal/executor/util"
 )
 
+// stopRecorder records the pods that the processor deletes and holds the one termination debug claim
+// of each run. service.PodIssueHandler implements it and reports how a recorded pod stopped.
+type stopRecorder interface {
+	RecordStopRequested(pod *v1.Pod)
+	ClaimTerminationDebug(runId string) bool
+	HasTerminationDebugClaim(runId string) bool
+	ForgetRun(runId string)
+}
+
 type RemoveRunProcessor struct {
 	clusterContext   executorContext.ClusterContext
 	jobRunStateStore job.RunStateStore
 	eventReporter    reporter.EventReporter
 	debugRenderer    *reporter.DebugMessageRenderer
-
-	// Run ids a debug event has already been reported for. A cancelled pod that is still
-	// terminating stays in the cancel-requested set across ticks, and Run is called every
-	// stateProcessorInterval. The event is diagnostic, so losing this across a restart is fine.
-	reportedRunIds   map[string]struct{}
-	reportedRunsLock sync.Mutex
+	stopRecorder     stopRecorder
 }
 
 func NewRemoveRunProcessor(
@@ -31,13 +33,14 @@ func NewRemoveRunProcessor(
 	jobRunStateStore job.RunStateStore,
 	eventReporter reporter.EventReporter,
 	debugRenderer *reporter.DebugMessageRenderer,
+	stopRecorder stopRecorder,
 ) *RemoveRunProcessor {
 	return &RemoveRunProcessor{
 		clusterContext:   clusterContext,
 		jobRunStateStore: jobRunStateStore,
 		eventReporter:    eventReporter,
 		debugRenderer:    debugRenderer,
-		reportedRunIds:   map[string]struct{}{},
+		stopRecorder:     stopRecorder,
 	}
 }
 
@@ -64,7 +67,8 @@ func (j *RemoveRunProcessor) Run() {
 					return
 				}
 				j.jobRunStateStore.Delete(runInfo.Run.Meta.RunId)
-				j.forgetReportedRun(runInfo.Run.Meta.RunId)
+				// A run without a pod gets no delete notice, so the recorder forgets its debug claim here.
+				j.stopRecorder.ForgetRun(runInfo.Run.Meta.RunId)
 				return
 			}
 
@@ -72,13 +76,20 @@ func (j *RemoveRunProcessor) Run() {
 				// Just delete it from internal state
 				// Don't delete it from k8s as users may want to view the pod state
 				j.jobRunStateStore.Delete(runInfo.Run.Meta.RunId)
-				j.forgetReportedRun(runInfo.Run.Meta.RunId)
 			} else {
 				// This path should only happen during cancellation, so delete the pod
 				// If the pod is being cancelled before its main container ever started, record the
 				// k8s events as debug data first - otherwise the reason the workload never ran is lost
 				// (e.g. a gang member that never got scheduled while the rest of the gang timed out).
-				j.reportDebugIfMainContainerNeverStarted(runInfo.Run, pod)
+				// A pod with a deletion timestamp can reach its delete notice before these calls. A record
+				// or a claim after that notice stays for ever.
+				if pod.DeletionTimestamp == nil {
+					j.reportDebugIfMainContainerNeverStarted(runInfo.Run, pod)
+					// A pod that already ended stopped on its own and not for this request.
+					if !util.IsInTerminalState(pod) {
+						j.stopRecorder.RecordStopRequested(pod)
+					}
+				}
 				j.clusterContext.DeletePods([]*v1.Pod{pod})
 			}
 		},
@@ -95,7 +106,7 @@ func (j *RemoveRunProcessor) reportDebugIfMainContainerNeverStarted(run *job.Run
 	if util.HasAppContainerStarted(pod) {
 		return
 	}
-	if run.Meta.RunId == "" || j.hasReported(run.Meta.RunId) {
+	if run.Meta.RunId == "" || j.stopRecorder.HasTerminationDebugClaim(run.Meta.RunId) {
 		return
 	}
 
@@ -116,7 +127,7 @@ func (j *RemoveRunProcessor) reportDebugIfMainContainerNeverStarted(run *job.Run
 		log.Errorf("Failed creating debug event for cancelled pod %s: %v", pod.Name, err)
 		return
 	}
-	if !j.claimRunForReporting(run.Meta.RunId) {
+	if !j.stopRecorder.ClaimTerminationDebug(run.Meta.RunId) {
 		return
 	}
 
@@ -124,31 +135,4 @@ func (j *RemoveRunProcessor) reportDebugIfMainContainerNeverStarted(run *job.Run
 	if err != nil {
 		log.Errorf("Failed reporting debug event for cancelled pod %s: %v", pod.Name, err)
 	}
-}
-
-func (j *RemoveRunProcessor) hasReported(runId string) bool {
-	j.reportedRunsLock.Lock()
-	defer j.reportedRunsLock.Unlock()
-
-	_, reported := j.reportedRunIds[runId]
-	return reported
-}
-
-// Returns true the first time it is called for a run id, so a pod that stays in the cancel-requested
-// set across ticks produces exactly one debug event.
-func (j *RemoveRunProcessor) claimRunForReporting(runId string) bool {
-	j.reportedRunsLock.Lock()
-	defer j.reportedRunsLock.Unlock()
-
-	if _, reported := j.reportedRunIds[runId]; reported {
-		return false
-	}
-	j.reportedRunIds[runId] = struct{}{}
-	return true
-}
-
-func (j *RemoveRunProcessor) forgetReportedRun(runId string) {
-	j.reportedRunsLock.Lock()
-	defer j.reportedRunsLock.Unlock()
-	delete(j.reportedRunIds, runId)
 }

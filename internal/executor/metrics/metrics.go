@@ -63,6 +63,17 @@ var podTerminationOverdueSeconds = promauto.NewHistogramVec(
 	[]string{poolLabel},
 )
 
+// The buckets cover the grace periods of batch jobs, from a few seconds up to many minutes.
+var podShutdownSeconds = promauto.NewHistogramVec(
+	prometheus.HistogramOpts{
+		Name: ArmadaExecutorMetricsPrefix + "pod_shutdown_seconds",
+		Help: "Time from the delete request to the end of the last app container, for pods that the " +
+			"executor deleted for a cancel request, by pool.",
+		Buckets: []float64{1, 5, 10, 30, 60, 120, 300, 600, 1800},
+	},
+	[]string{poolLabel},
+)
+
 var podTerminatedWithinGracePeriodTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
 		Name: ArmadaExecutorMetricsPrefix + "pod_terminated_within_grace_period_total",
@@ -87,6 +98,10 @@ func RecordPodTerminationOverdue(pool string, overdue time.Duration) {
 		return
 	}
 	podTerminationOverdueSeconds.WithLabelValues(pool).Observe(overdue.Seconds())
+}
+
+func RecordPodShutdown(pool string, shutdown time.Duration) {
+	podShutdownSeconds.WithLabelValues(pool).Observe(shutdown.Seconds())
 }
 
 // RecordJobFailure increments the per-category failure counter. Should be

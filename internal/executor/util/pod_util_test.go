@@ -862,3 +862,145 @@ func TestLongestAppContainerRunDuration(t *testing.T) {
 		})
 	}
 }
+
+func TestDeleteRequestTime(t *testing.T) {
+	requestTime := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	deletingPod := func(deadline time.Time, gracePeriodSeconds *int64) *v1.Pod {
+		return &v1.Pod{ObjectMeta: metav1.ObjectMeta{
+			DeletionTimestamp:          &metav1.Time{Time: deadline},
+			DeletionGracePeriodSeconds: gracePeriodSeconds,
+		}}
+	}
+	thirtySeconds := int64(30)
+	zeroSeconds := int64(0)
+
+	tests := map[string]struct {
+		pod           *v1.Pod
+		expectedTime  time.Time
+		expectedFound bool
+	}{
+		"a pod with no deletion timestamp has no request time": {
+			pod: &v1.Pod{},
+		},
+		"the request time is the deadline minus the grace period": {
+			pod:           deletingPod(requestTime.Add(30*time.Second), &thirtySeconds),
+			expectedTime:  requestTime,
+			expectedFound: true,
+		},
+		"a delete with grace period 0 has the deadline as the request time": {
+			pod:           deletingPod(requestTime, &zeroSeconds),
+			expectedTime:  requestTime,
+			expectedFound: true,
+		},
+		"a missing grace period counts as 0": {
+			pod:           deletingPod(requestTime, nil),
+			expectedTime:  requestTime,
+			expectedFound: true,
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, found := DeleteRequestTime(tc.pod)
+			assert.Equal(t, tc.expectedFound, found)
+			assert.Equal(t, tc.expectedTime, got)
+		})
+	}
+}
+
+func TestShutdownDuration(t *testing.T) {
+	requestTime := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	endedAt := func(offset time.Duration) v1.ContainerStatus {
+		return v1.ContainerStatus{State: v1.ContainerState{Terminated: &v1.ContainerStateTerminated{
+			FinishedAt: metav1.NewTime(requestTime.Add(offset)),
+		}}}
+	}
+	running := v1.ContainerStatus{State: v1.ContainerState{Running: &v1.ContainerStateRunning{}}}
+	podWith := func(statuses ...v1.ContainerStatus) *v1.Pod {
+		return &v1.Pod{Status: v1.PodStatus{ContainerStatuses: statuses}}
+	}
+
+	tests := map[string]struct {
+		pod              *v1.Pod
+		requestTime      time.Time
+		expectedDuration time.Duration
+		expectedFound    bool
+	}{
+		"the shutdown ends with the last app container": {
+			pod:              podWith(endedAt(5*time.Second), endedAt(20*time.Second)),
+			requestTime:      requestTime,
+			expectedDuration: 20 * time.Second,
+			expectedFound:    true,
+		},
+		"an app container that ended before the request gives 0": {
+			pod:              podWith(endedAt(-10 * time.Second)),
+			requestTime:      requestTime,
+			expectedDuration: 0,
+			expectedFound:    true,
+		},
+		"an app container that still runs gives no shutdown": {
+			pod:         podWith(endedAt(5*time.Second), running),
+			requestTime: requestTime,
+		},
+		"an app container with no end time gives no shutdown": {
+			pod:         podWith(v1.ContainerStatus{State: v1.ContainerState{Terminated: &v1.ContainerStateTerminated{ExitCode: 137}}}),
+			requestTime: requestTime,
+		},
+		"a pod with no app container status gives no shutdown": {
+			pod:         podWith(),
+			requestTime: requestTime,
+		},
+		"an unknown request time gives no shutdown": {
+			pod: podWith(endedAt(5 * time.Second)),
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			duration, found := ShutdownDuration(tc.pod, tc.requestTime)
+			assert.Equal(t, tc.expectedFound, found)
+			assert.Equal(t, tc.expectedDuration, duration)
+		})
+	}
+}
+
+func TestIsShutdownClean(t *testing.T) {
+	exited := func(exitCode int32, reason string) v1.ContainerStatus {
+		return v1.ContainerStatus{State: v1.ContainerState{Terminated: &v1.ContainerStateTerminated{ExitCode: exitCode, Reason: reason}}}
+	}
+	running := v1.ContainerStatus{State: v1.ContainerState{Running: &v1.ContainerStateRunning{}}}
+
+	tests := map[string]struct {
+		statuses []v1.ContainerStatus
+		expected bool
+	}{
+		"a pod whose app containers exited with code 0 is clean": {
+			statuses: []v1.ContainerStatus{exited(0, "Completed"), exited(0, "Completed")},
+			expected: true,
+		},
+		"an app container that SIGTERM ended is clean": {
+			statuses: []v1.ContainerStatus{exited(0, "Completed"), exited(143, "Error")},
+			expected: true,
+		},
+		"an app container that SIGKILL ended at the deadline is not clean": {
+			statuses: []v1.ContainerStatus{exited(0, "Completed"), exited(137, "Error")},
+		},
+		"an app container that exited with another code is not clean": {
+			statuses: []v1.ContainerStatus{exited(0, "Completed"), exited(1, "Error")},
+		},
+		"an app container that was OOM killed is not clean": {
+			statuses: []v1.ContainerStatus{exited(0, "OOMKilled")},
+		},
+		"an app container that still runs is not clean": {
+			statuses: []v1.ContainerStatus{exited(0, "Completed"), running},
+		},
+		"a pod with no app container status is not clean": {},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			pod := &v1.Pod{Status: v1.PodStatus{ContainerStatuses: tc.statuses}}
+			assert.Equal(t, tc.expected, IsShutdownClean(pod))
+		})
+	}
+}
