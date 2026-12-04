@@ -1341,10 +1341,10 @@ func TestValidateResources_PodLevelKubernetesParity(t *testing.T) {
 			expectSuccess:   false,
 			expectErrSubstr: "unsupported request ephemeral-storage",
 		},
-		"hugepages-only block accepted by the current Kubernetes dependency": {
+		"hugepages accepted at the pod level": {
 			req: req(&v1.ResourceRequirements{
-				Requests: rl("hugepages-2Mi", "80Mi"),
-				Limits:   rl("hugepages-2Mi", "80Mi"),
+				Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("1"), "hugepages-2Mi": resource.MustParse("80Mi")},
+				Limits:   v1.ResourceList{v1.ResourceCPU: resource.MustParse("1"), "hugepages-2Mi": resource.MustParse("80Mi")},
 			}, emptyContainer, nil),
 			expectSuccess: true,
 		},
@@ -1461,6 +1461,74 @@ func TestValidateResources_PodLevelKubernetesParity(t *testing.T) {
 				assert.ErrorContains(t, err, tc.expectErrSubstr)
 			}
 		})
+	}
+}
+
+func TestValidateResources_HugePages(t *testing.T) {
+	rl := func(kv ...string) v1.ResourceList {
+		list := v1.ResourceList{}
+		for i := 0; i < len(kv); i += 2 {
+			list[v1.ResourceName(kv[i])] = resource.MustParse(kv[i+1])
+		}
+		return list
+	}
+	same := func(kv ...string) v1.ResourceRequirements {
+		return v1.ResourceRequirements{Requests: rl(kv...), Limits: rl(kv...)}
+	}
+
+	tests := map[string]struct {
+		resources       v1.ResourceRequirements
+		expectErrSubstr string
+	}{
+		"hugepages with cpu accepted": {
+			resources: same("cpu", "1", "hugepages-2Mi", "1Gi"),
+		},
+		"hugepages with memory accepted": {
+			resources: same("memory", "1Gi", "hugepages-1Gi", "2Gi"),
+		},
+		"zero hugepages accepted": {
+			resources: same("cpu", "1", "hugepages-2Mi", "0"),
+		},
+		"hugepages without cpu or memory rejected": {
+			resources:       same("hugepages-2Mi", "1Gi"),
+			expectErrSubstr: "hugepages without cpu or memory",
+		},
+		"value that is not a multiple of the page size rejected": {
+			resources:       same("cpu", "1", "hugepages-2Mi", "3Mi"),
+			expectErrSubstr: "hugepages-2Mi (3Mi) that is not a multiple of the page size",
+		},
+		"page size that is not a quantity rejected": {
+			resources:       same("cpu", "1", "hugepages-large", "2Mi"),
+			expectErrSubstr: "hugepages-large (2Mi) that is not a multiple of the page size",
+		},
+		"limit above the request rejected when the config allows oversubscription": {
+			resources: v1.ResourceRequirements{
+				Requests: rl("cpu", "1", "hugepages-2Mi", "1Gi"),
+				Limits:   rl("cpu", "1", "hugepages-2Mi", "2Gi"),
+			},
+			expectErrSubstr: "hugepages-2Mi with a request (1Gi) that is not equal to the limit (2Gi)",
+		},
+	}
+
+	for name, tc := range tests {
+		cfg := configuration.SubmissionConfig{
+			PodLevelResources:                    true,
+			MaxOversubscriptionByResourceRequest: map[string]float64{"hugepages-2Mi": 2},
+		}
+		for block, spec := range map[string]*v1.PodSpec{
+			"container":      {Containers: []v1.Container{{Name: "main", Resources: tc.resources}}},
+			"init container": {InitContainers: []v1.Container{{Name: "init", Resources: tc.resources}}},
+			"pod level":      {Containers: []v1.Container{{Name: "main"}}, Resources: &tc.resources},
+		} {
+			t.Run(name+" - "+block, func(t *testing.T) {
+				err := validateResources(&api.JobSubmitRequestItem{PodSpec: spec}, cfg)
+				if tc.expectErrSubstr == "" {
+					assert.NoError(t, err)
+				} else {
+					assert.ErrorContains(t, err, tc.expectErrSubstr)
+				}
+			})
+		}
 	}
 }
 
