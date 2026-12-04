@@ -1,14 +1,54 @@
 package client
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 	v1 "k8s.io/api/core/v1"
 
 	"github.com/armadaproject/armada/pkg/api"
 )
+
+type recordingSubmitClient struct {
+	api.SubmitClient
+	attempts [][]string
+}
+
+func (c *recordingSubmitClient) SubmitJobs(_ context.Context, request *api.JobSubmitRequest, _ ...grpc.CallOption) (*api.JobSubmitResponse, error) {
+	var ids []string
+	for _, item := range request.JobRequestItems {
+		ids = append(ids, item.ClientId)
+	}
+	c.attempts = append(c.attempts, ids)
+	if len(c.attempts) == 1 {
+		return nil, context.DeadlineExceeded
+	}
+	return &api.JobSubmitResponse{}, nil
+}
+
+func TestSubmitJobsPreservesClientIdsOnRetry(t *testing.T) {
+	const suppliedID = "caller-supplied"
+	request := &api.JobSubmitRequest{
+		JobRequestItems: []*api.JobSubmitRequestItem{{ClientId: suppliedID}, {}},
+	}
+	client := &recordingSubmitClient{}
+
+	_, err := SubmitJobs(client, request)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	_, err = SubmitJobs(client, request)
+	require.NoError(t, err)
+
+	require.Len(t, client.attempts, 2)
+	first, retry := client.attempts[0], client.attempts[1]
+	require.Len(t, first, 2)
+	assert.Equal(t, suppliedID, first[0])
+	assert.NotEmpty(t, first[1])
+	assert.Equal(t, []string{suppliedID, first[1]}, retry)
+}
 
 func TestCreateChunkedSubmitRequests(t *testing.T) {
 	requestItems := createJobRequestItems(MaxJobsPerRequest + 1)
