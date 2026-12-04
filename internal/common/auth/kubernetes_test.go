@@ -12,9 +12,11 @@ import (
 	grpc_metadata "github.com/grpc-ecosystem/go-grpc-middleware/v2/metadata"
 	"github.com/patrickmn/go-cache"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	authv1 "k8s.io/api/authentication/v1"
 	clock "k8s.io/utils/clock/testing"
 
+	"github.com/armadaproject/armada/internal/common/armadaerrors"
 	"github.com/armadaproject/armada/internal/common/auth/configuration"
 )
 
@@ -96,9 +98,13 @@ func TestGetClusterURL(t *testing.T) {
 type MockTokenReviewer struct {
 	Authenticated bool
 	Username      string
+	Err           error
 }
 
 func (reviewer *MockTokenReviewer) ReviewToken(ctx context.Context, clusterUrl string, token string, ca []byte) (*authv1.TokenReview, error) {
+	if reviewer.Err != nil {
+		return nil, reviewer.Err
+	}
 	return &authv1.TokenReview{
 		Status: authv1.TokenReviewStatus{
 			Authenticated: reviewer.Authenticated,
@@ -162,4 +168,58 @@ func TestAuthenticateKubernetes(t *testing.T) {
 	expected := NewStaticPrincipal(testName, KubernetesAuthServiceName, []string{testName})
 	assert.NoError(t, err)
 	assert.Equal(t, expected, principal)
+}
+
+func authenticateWithError(t *testing.T, authService KubernetesNativeAuthService, token string) *armadaerrors.ErrInvalidCredentials {
+	t.Helper()
+	payload := createKubernetesAuthPayload(token, testCA)
+	principal, err := authService.Authenticate(context.Background(), payload)
+	assert.Nil(t, principal)
+	var invalidCredentials *armadaerrors.ErrInvalidCredentials
+	if !assert.ErrorAs(t, err, &invalidCredentials) {
+		t.FailNow()
+	}
+	return invalidCredentials
+}
+
+func TestAuthenticateKubernetes_DoesNotLeakInternalErrorsToCaller(t *testing.T) {
+	kidMappingDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(kidMappingDir, testKid), []byte(testUrl), 0o600))
+
+	t.Run("token without expiry", func(t *testing.T) {
+		authService := createTestAuthService(kidMappingDir+"/", true, testName, testTokenIss)
+		err := authenticateWithError(t, authService, testTokenNoExp)
+		assert.Equal(t, invalidTokenMessage, err.Message)
+	})
+
+	t.Run("token that is not a JWT", func(t *testing.T) {
+		authService := createTestAuthService(kidMappingDir+"/", true, testName, testTokenIss)
+		err := authenticateWithError(t, authService, "not-a-jwt")
+		assert.Equal(t, invalidTokenMessage, err.Message)
+	})
+
+	t.Run("kid without a mapping file", func(t *testing.T) {
+		emptyDir := t.TempDir()
+		authService := createTestAuthService(emptyDir+"/", true, testName, testTokenIss)
+		err := authenticateWithError(t, authService, testToken)
+		assert.Equal(t, invalidTokenMessage, err.Message)
+		assert.NotContains(t, err.Error(), emptyDir)
+	})
+
+	t.Run("token review request fails", func(t *testing.T) {
+		authService := createTestAuthService(kidMappingDir+"/", true, testName, testTokenIss)
+		authService.TokenReviewer = &MockTokenReviewer{
+			Err: fmt.Errorf("Post %q: dial tcp 10.1.2.3:443: connect: connection refused", testUrl),
+		}
+		err := authenticateWithError(t, authService, testToken)
+		assert.Equal(t, invalidTokenMessage, err.Message)
+		assert.NotContains(t, err.Error(), testUrl)
+		assert.NotContains(t, err.Error(), "10.1.2.3")
+	})
+
+	t.Run("token rejected by token review", func(t *testing.T) {
+		authService := createTestAuthService(kidMappingDir+"/", false, testName, testTokenIss)
+		err := authenticateWithError(t, authService, testToken)
+		assert.Equal(t, invalidTokenMessage, err.Message)
+	})
 }
