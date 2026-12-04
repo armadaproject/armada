@@ -498,6 +498,8 @@ func (l *LookoutDb) UpdateJobsBatch(ctx *armadacontext.Context, instructions []*
 					cancel_reason                varchar(512),
 					cancel_user                  varchar(512),
 					preempt_user                 varchar(512),
+					preempt_queue                varchar(512),
+					preempt_jobset               varchar(1024),
 					reprioritize_user            varchar(512)
 				) ON COMMIT DROP;`, tmpTable))
 			if err != nil {
@@ -522,9 +524,12 @@ func (l *LookoutDb) UpdateJobsBatch(ctx *armadacontext.Context, instructions []*
 					"cancel_reason",
 					"cancel_user",
 					"preempt_user",
+					"preempt_queue",
+					"preempt_jobset",
 					"reprioritize_user",
 				},
 				pgx.CopyFromSlice(len(instructions), func(i int) ([]interface{}, error) {
+					preemptQueue, preemptJobSet := preemptScopeArgs(instructions[i].PreemptScope)
 					return []interface{}{
 						instructions[i].JobId,
 						instructions[i].Priority,
@@ -537,6 +542,8 @@ func (l *LookoutDb) UpdateJobsBatch(ctx *armadacontext.Context, instructions []*
 						instructions[i].CancelReason,
 						instructions[i].CancelUser,
 						instructions[i].PreemptUser,
+						preemptQueue,
+						preemptJobSet,
 						instructions[i].ReprioritizeUser,
 					}, nil
 				}),
@@ -558,7 +565,7 @@ func (l *LookoutDb) UpdateJobsBatch(ctx *armadacontext.Context, instructions []*
 						latest_run_id                = coalesce(tmp.latest_run_id, job.latest_run_id),
 						cancel_reason                = coalesce(job.cancel_reason, tmp.cancel_reason),
 						cancel_user                  = coalesce(job.cancel_user, tmp.cancel_user),
-						preempt_user                 = coalesce(job.preempt_user, tmp.preempt_user),
+						preempt_user                 = coalesce(job.preempt_user, CASE WHEN tmp.preempt_queue IS NULL OR (tmp.preempt_queue = job.queue AND tmp.preempt_jobset = job.jobset) THEN tmp.preempt_user END),
 						reprioritize_user            = coalesce(tmp.reprioritize_user, job.reprioritize_user)
 					FROM %s as tmp WHERE tmp.job_id = job.job_id`, tmpTable),
 			)
@@ -570,6 +577,15 @@ func (l *LookoutDb) UpdateJobsBatch(ctx *armadacontext.Context, instructions []*
 
 		return batchInsert(ctx, l.db, createTmp, insertTmp, copyToDest)
 	})
+}
+
+// preemptScopeArgs returns the queue and job set that a preempt user is restricted to,
+// or nils when it is not restricted.
+func preemptScopeArgs(scope *model.JobScope) (*string, *string) {
+	if scope == nil {
+		return nil, nil
+	}
+	return &scope.Queue, &scope.JobSet
 }
 
 func (l *LookoutDb) UpdateJobsScalar(ctx *armadacontext.Context, instructions []*model.UpdateJobInstruction) error {
@@ -584,7 +600,7 @@ func (l *LookoutDb) UpdateJobsScalar(ctx *armadacontext.Context, instructions []
 			latest_run_id                = coalesce($8, job.latest_run_id),
 			cancel_reason                = coalesce(job.cancel_reason, $9),
 			cancel_user                  = coalesce(job.cancel_user, $10),
-			preempt_user                 = coalesce(job.preempt_user, $11),
+			preempt_user                 = coalesce(job.preempt_user, CASE WHEN $13::text IS NULL OR ($13 = job.queue AND $14 = job.jobset) THEN $11 END),
 			reprioritize_user            = coalesce($12, job.reprioritize_user)
 		WHERE job_id = $1`
 	for _, i := range instructions {
@@ -592,6 +608,7 @@ func (l *LookoutDb) UpdateJobsScalar(ctx *armadacontext.Context, instructions []
 			return ctx.Err()
 		}
 		err := l.withDatabaseRetryInsert(ctx, func() error {
+			preemptQueue, preemptJobSet := preemptScopeArgs(i.PreemptScope)
 			_, err := l.db.Exec(ctx, sqlStatement,
 				i.JobId,
 				i.Priority,
@@ -604,7 +621,9 @@ func (l *LookoutDb) UpdateJobsScalar(ctx *armadacontext.Context, instructions []
 				i.CancelReason,
 				i.CancelUser,
 				i.PreemptUser,
-				i.ReprioritizeUser)
+				i.ReprioritizeUser,
+				preemptQueue,
+				preemptJobSet)
 			if err != nil {
 				l.metrics.RecordDBError(commonmetrics.DBOperationUpdate)
 			}
@@ -1221,6 +1240,7 @@ func conflateJobUpdates(updates []*model.UpdateJobInstruction) []*model.UpdateJo
 		}
 		if update.PreemptUser != nil {
 			existing.PreemptUser = update.PreemptUser
+			existing.PreemptScope = update.PreemptScope
 		}
 		if update.ReprioritizeUser != nil {
 			existing.ReprioritizeUser = update.ReprioritizeUser
@@ -1400,8 +1420,9 @@ func (l *LookoutDb) filterEventsForTerminalJobs(
 				for _, instruction := range updateInstructions.instructions {
 					if instruction.PreemptUser != nil {
 						filtered = append(filtered, &model.UpdateJobInstruction{
-							JobId:       instruction.JobId,
-							PreemptUser: instruction.PreemptUser,
+							JobId:        instruction.JobId,
+							PreemptUser:  instruction.PreemptUser,
+							PreemptScope: instruction.PreemptScope,
 						})
 					}
 				}
