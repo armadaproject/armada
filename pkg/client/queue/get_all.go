@@ -32,46 +32,51 @@ func GetAll(getConnectionDetails client.ConnectionDetails) GetAllAPI {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
-		allQueues := make([]*api.Queue, 0)
 		queueStream, err := client.GetQueues(ctx, &api.StreamingQueueGetRequest{})
 		if err != nil {
 			log.Error(err.Error())
 			return nil, err
 		}
 
-		for {
+		return readAllQueues(queueStream)
+	}
+}
 
-			msg, e := queueStream.Recv()
-			if e != nil {
-				if err, ok := status.FromError(e); ok {
-					switch err.Code() {
-					case codes.NotFound:
-						log.Error(err.Message())
-						return nil, e
-					case codes.PermissionDenied:
-						log.Error(err.Message())
-						return nil, e
-					}
-				}
-				if e == io.EOF {
+type queueStream interface {
+	Recv() (*api.StreamingQueueMessage, error)
+}
+
+func readAllQueues(queueStream queueStream) ([]*api.Queue, error) {
+	allQueues := make([]*api.Queue, 0)
+	for {
+		msg, e := queueStream.Recv()
+		if e != nil {
+			if err, ok := status.FromError(e); ok {
+				switch err.Code() {
+				case codes.NotFound:
+					log.Error(err.Message())
+					return nil, e
+				case codes.PermissionDenied:
+					log.Error(err.Message())
 					return nil, e
 				}
-				if !isTransportClosingError(e) {
-					log.Error(e.Error())
-				}
-				break
 			}
-
-			event := msg.Event
-			switch event.(type) {
-			case *api.StreamingQueueMessage_Queue:
-				allQueues = append(allQueues, event.(*api.StreamingQueueMessage_Queue).Queue)
-			case *api.StreamingQueueMessage_End:
-				return allQueues, nil
+			if e == io.EOF {
+				return nil, e
 			}
+			if !isTransportClosingError(e) {
+				log.Error(e.Error())
+			}
+			return nil, e
 		}
 
-		return allQueues, nil
+		event := msg.Event
+		switch event := event.(type) {
+		case *api.StreamingQueueMessage_Queue:
+			allQueues = append(allQueues, event.Queue)
+		case *api.StreamingQueueMessage_End:
+			return allQueues, nil
+		}
 	}
 }
 
