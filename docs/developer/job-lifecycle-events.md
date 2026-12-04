@@ -28,6 +28,7 @@
     - [Run reconciliation](#run-reconciliation)
   - [Job cancelled](#job-cancelled)
     - [Job-set and control-plane cancellation](#job-set-and-control-plane-cancellation)
+  - [End after the pod stops](#end-after-the-pod-stops)
   - [Job reprioritised](#job-reprioritised)
   - [Job rejected](#job-rejected)
   - [Delivery, retries, and duplicates](#delivery-retries-and-duplicates)
@@ -291,6 +292,8 @@ Run-level events describe what happened to one run.
 | `JobRunErrors`              | executor or scheduler | one or more [`Error` values](#error-values)                              |
 | `JobRunPreempted`           | scheduler             | preempted run ID, preempted job ID, preempting job ID, reason, requestor |
 | `JobRunCancelled`           | scheduler             | run ID, job ID, cancel reason, requestor                                 |
+| `JobRunStopRequested`       | scheduler             | run ID, job ID, cause, reason, requestor, preemption type, preempting job ID |
+| `JobRunStopped`             | scheduler (lease API) | run ID, job ID                                                           |
 | `JobRunTerminatedDebugInfo` | executor              | run ID, job ID, debug message                                            |
 | `StandaloneIngressInfo`     | executor              | pod identity, ingress addresses                                          |
 | `ResourceUtilisation`       | executor              | pod identity, resource usage                                             |
@@ -504,7 +507,7 @@ If the executor connects again, the scheduler tells it to cancel the run.
 
 ## Job preempted
 
-Three mechanisms preempt a job: a scheduling round, a request through the API or the control plane, and run reconciliation. All three emit the same events through `createEventsForPreemptedJob`:
+Three mechanisms preempt a job: a scheduling round, a request through the API or the control plane, and run reconciliation. All three end the job with the same events through `createEventsForPreemptedJob`. When the scheduler setting `scheduling.awaitPodTermination` is true, the scheduler first requests the stop of the run, and emits these events after the pod stops. See [End after the pod stops](#end-after-the-pod-stops).
 
 | Event             | Payload                                                                  |
 | ----------------- | ------------------------------------------------------------------------ |
@@ -540,11 +543,13 @@ sequenceDiagram
 
 The scheduler ingester marks the run failed, so the database column `runs.terminated` becomes true. On the next `LeaseRequest`, the scheduler sends the runs that the executor has and that are terminated in the database. The executor then deletes the pods of those runs. See [Pod deletion and debug events](#pod-deletion-and-debug-events).
 
+When `awaitPodTermination` is true, the scheduling round emits `JobRunStopRequested` with the cause `preemption` in place of the three events. The scheduler emits the three events in the cycle after the pod stops.
+
 ### Preemption on request
 
 A user requests preemption through `PreemptJobs`. An operator requests it for all jobs on an executor, a node, or a queue through `PreemptOnExecutor`, `PreemptOnNode`, or `PreemptOnQueue`. `PreemptJobs` publishes `JobPreemptionRequested`. The operator calls publish control-plane events, which the scheduler ingester reads from a separate Pulsar topic. Each request sets `preempt_requested` on the runs of the job that are not terminated.
 
-On the next cycle, the scheduler preempts each preemptible job with a requested preemption and an active run. It uses the preemption type `api`. The pod deletion then follows [Preemption by the scheduler](#preemption-by-the-scheduler).
+On the next cycle, the scheduler preempts each preemptible job with a requested preemption and an active run. It uses the preemption type `api`. The pod deletion then follows [Preemption by the scheduler](#preemption-by-the-scheduler). When `awaitPodTermination` is true, the scheduler emits `JobRunStopRequested` with the cause `preemption` and the type `api`, and ends the job after the pod stops.
 
 ```mermaid
 sequenceDiagram
@@ -626,11 +631,63 @@ The scheduler checks cancel requests before run outcomes in the same cycle. A jo
 
 The cancel reason is on the `CancelJob` from the server, on `CancelJobSet`, and on `JobRunCancelled`. Lookout stores it on the run. The executor deletes the pod as described in [Pod deletion and debug events](#pod-deletion-and-debug-events).
 
+When `awaitPodTermination` is true and the latest run of the job is active, the scheduler emits `JobRunStopRequested` with the cause `cancellation` in place of `JobRunCancelled` and `CancelledJob`. The scheduler emits `JobRunCancelled` and `CancelledJob` in the cycle after the pod stops. See [End after the pod stops](#end-after-the-pod-stops). A job without an active run, for example a queued job, ends at once.
+
 ### Job-set and control-plane cancellation
 
-A user cancels a job set through `CancelJobSet`, optionally only for jobs in given states. The server publishes `CancelJobSet`, and the scheduler ingester sets `cancel_by_jobset_requested` on the matching jobs. For each job, the scheduler then emits `CancelJob`, `JobRunCancelled` if the job has a run, and `CancelledJob`. The `CancelJob` gives watchers a `JobCancellingEvent` for each job.
+A user cancels a job set through `CancelJobSet`, optionally only for jobs in given states. The server publishes `CancelJobSet`, and the scheduler ingester sets `cancel_by_jobset_requested` on the matching jobs. For each job, the scheduler then emits `CancelJob`, `JobRunCancelled` if the job has a run, and `CancelledJob`. The `CancelJob` gives watchers a `JobCancellingEvent` for each job. When `awaitPodTermination` is true, `JobRunStopRequested` replaces `JobRunCancelled` and `CancelledJob` for a job with an active run, as for a single job.
 
 An operator cancels all jobs on an executor, a node, or a queue through `CancelOnExecutor`, `CancelOnNode`, or `CancelOnQueue`. These control-plane events set `cancel_requested` on the matching jobs. The flow then continues as for a single job.
+
+## End after the pod stops
+
+When the scheduler setting `scheduling.awaitPodTermination` is true, a preempted or cancelled job with an active run ends only after its pod stops. A cancelled job holds its resources until the pod stops. A preempted job gives its resources to the preempting job at the decision. The terminal event comes after the `SIGTERM` handler of the pod ends. The flow has three steps: the stop request, the stop detection, and the end of the job.
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant S as Server
+    participant P as Pulsar
+    participant Pg as Scheduler DB
+    participant Sc as Scheduler
+    participant E as Executor
+    participant K as Kubernetes
+    U->>S: CancelJobs or PreemptJobs
+    S->>P: CancelJob or JobPreemptionRequested
+    P-->>Pg: ingester sets the request
+    Pg-->>Sc: cycle sees the request
+    Sc->>P: JobRunStopRequested
+    P-->>Pg: ingester sets runs.stop_request
+    E->>Sc: LeaseRequest (lists the run)
+    Sc->>E: cancel the run
+    E->>K: marks the pod for deletion, deletes it
+    K-->>E: SIGTERM, then the pod stops
+    Note over E: the executor removes the run
+    E->>Sc: LeaseRequest (does not list the run)
+    Sc->>P: JobRunStopped
+    P-->>Pg: ingester sets runs.terminated_timestamp
+    Pg-->>Sc: cycle sees the stop time
+    Sc->>P: preemption or cancellation events
+```
+
+**Stop request.** The scheduler emits `JobRunStopRequested` on the latest run of the job. The event carries the cause (`preemption` or `cancellation`), the reason, the requestor, and for a preemption the preemption type and the preempting job ID. The scheduler ingester stores the event in `runs.stop_request`. The job is now in `Stopping`: it is not queued, not terminal, and its latest run has a stop request. The scheduler makes no other decision about a job in `Stopping`. It does not reprioritise, cancel, or preempt the job again. A job that stops for a cancellation holds its resources on the node at every priority until the pod stops. A job that stops for a preemption gives its resources to the preempting job at the decision.
+
+**Stop detection.** On each `LeaseRequest`, the lease API tells the executor to cancel each listed run that has a stop request. The executor deletes the pod, and Kubernetes sends `SIGTERM` and waits for up to `terminationGracePeriodSeconds`. When the pod is gone, the executor removes the run from its state, so the next `LeaseRequest` does not list it. The lease API finds the runs of the executor that have a stop request, have no end time, and are not in the request. After it sends the response, it publishes `JobRunStopped` for each of these runs. A publish error does not fail the request, and the next request publishes the run again. The scheduler ingester writes the `Created` time of `JobRunStopped` to `runs.terminated_timestamp` when the run has no end time yet.
+
+**End.** On the next cycle, the scheduler ends each job in `Stopping` whose run has a stop time or is terminal. The job ends with the cause of the stop request, also when the executor reported a success or a failure of the run. The retry policies do not apply.
+
+| Cause          | Events                                                  | Watchers receive     |
+| -------------- | ------------------------------------------------------- | -------------------- |
+| `preemption`   | `JobRunPreempted`, `JobRunErrors`, `JobErrors`          | `JobPreemptedEvent`  |
+| `cancellation` | `JobRunCancelled`, `CancelledJob`                       | `JobCancelledEvent`  |
+
+The run-level events carry the stored end time of the run. The job-level events carry the time of the cycle.
+
+When the executor of the run is stale, or has no row in the executors table, the scheduler ends the job at once with the cause of the stop request. A run without a stored end time ends at the time of the cycle.
+
+Watchers receive no event for `JobRunStopRequested` and `JobRunStopped`. A request through the API gives `JobPreemptingEvent` or `JobCancellingEvent` when the server publishes the request. The terminal event comes after the pod stops. Lookout ignores both stop events, so the job keeps its state, for example `Running`, until the scheduler ends it.
+
+The gauge `armada_scheduler_stopping_jobs`, with the labels `pool` and `cause`, counts the jobs in `Stopping`.
 
 ## Job reprioritised
 

@@ -1,0 +1,37 @@
+numBatches: 1
+batchSize: 1
+queue: e2e-basic
+jobs:
+  - priority: 0
+    namespace: personal-anonymous
+    podSpec:
+      terminationGracePeriodSeconds: 60
+      restartPolicy: Never
+      containers:
+        - name: cancel-graceful-failure
+          imagePullPolicy: IfNotPresent
+          image: alpine:3.20.0
+          command:
+            - sh
+          args:
+            - -c
+            # The TERM handler fails, so the run fails while it stops. The job still ends as cancelled.
+            - 'trap "sleep 15; exit 1" TERM; sleep 600 & wait'
+          resources:
+            limits:
+              memory: 25Mi
+              cpu: 100m
+            requests:
+              memory: 25Mi
+              cpu: 100m
+---
+triggerEvent: running
+cancel:
+  request:
+timeout: "180s"
+expectedEvents:
+  - submitted:
+  - running:
+  - cancelling:
+  - cancelled:
+    minSecondsAfterPrevious: 15
