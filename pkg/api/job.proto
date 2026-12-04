@@ -18,6 +18,10 @@ enum JobRunState {
   RUN_STATE_CANCELLED = 7;
   RUN_STATE_LEASE_EXPIRED = 8;
   RUNS_STATE_LEASE_RETURNED = 9;
+  // The rest are states that Lookout records for a run, and that a run could not be told from UNKNOWN by.
+  RUN_STATE_TERMINATED = 10;
+  RUN_STATE_UNABLE_TO_SCHEDULE = 11;
+  RUN_STATE_MAX_RUNS_EXCEEDED = 12;
 }
 
 message JobRunDetails {
@@ -33,6 +37,23 @@ message JobRunDetails {
   map<int32, string> ingress_addresses = 11;
   // pod_name is the name of the pod of the run, as the executor reports it. It is empty while the run has no pod.
   string pod_name = 12;
+  // The pool the run was in.
+  string pool = 13;
+  // The exit code of the run. It is not set when there is none, which is not the same as an exit code of 0.
+  google.protobuf.Int32Value exit_code = 14;
+  string failure_category = 15;
+  string failure_subcategory = 16;
+  // The fields below are only filled in when expand_diagnostics is true in the request, as they can be large. They are
+  // empty for a run that has nothing recorded.
+  //
+  // error is why the run failed, as the executor reported it, such as the exit code of a container.
+  string error = 17;
+  // debug_message is what the executor captured about the run when it ended, exactly as it was stored: this is
+  // JSON for a pod that was torn down.
+  string debug_message = 18;
+  // scheduler_termination_reason is why the scheduler ended the run, as the JSON that it was stored as: for example
+  // that it was cancelled, or preempted by whom.
+  string scheduler_termination_reason = 19;
 }
 
 
@@ -50,12 +71,18 @@ message JobDetails {
   Job job_spec = 11; // Only filled in if expand_job_spec is true
   repeated JobRunDetails job_runs = 12; // Only filled in if expand_job_run is true;
   string cancel_user = 13;
+  // rejection_reason is why the job was rejected, which is the only error that is recorded for a job itself: any other
+  // failure is recorded for a run, in the diagnostics of its JobRunDetails. It is only filled in when
+  // expand_diagnostics is true in the request, and only for a job in the state REJECTED.
+  string rejection_reason = 14;
 }
 
 message JobDetailsRequest {
   repeated string job_ids = 1;
   bool expand_job_spec = 2;
   bool expand_job_run = 3;
+  // Fill in the diagnostics of the runs, if expand_job_run is true, and the rejection reason of the jobs.
+  bool expand_diagnostics = 4;
 }
 
 message JobDetailsResponse {
@@ -68,6 +95,8 @@ message JobRunDetailsResponse {
 
 message JobRunDetailsRequest {
   repeated string run_ids = 1;
+  // Fill in the diagnostics of the runs: their error, debug message and scheduler termination reason.
+  bool expand_diagnostics = 2;
 }
 
 message JobErrorsRequest {

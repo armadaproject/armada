@@ -1337,6 +1337,10 @@
         "queue": {
           "type": "string"
         },
+        "rejectionReason": {
+          "description": "rejection_reason is why the job was rejected, which is the only error that is recorded for a job itself: any other\nfailure is recorded for a run, in the diagnostics of its JobRunDetails. It is only filled in when\nexpand_diagnostics is true in the request, and only for a job in the state REJECTED.",
+          "type": "string"
+        },
         "state": {
           "$ref": "#/definitions/apiJobState"
         },
@@ -1349,6 +1353,10 @@
     "apiJobDetailsRequest": {
       "type": "object",
       "properties": {
+        "expandDiagnostics": {
+          "description": "Fill in the diagnostics of the runs, if expand_job_run is true, and the rejection reason of the jobs.",
+          "type": "boolean"
+        },
         "expandJobRun": {
           "type": "boolean"
         },
@@ -1879,6 +1887,25 @@
         "cluster": {
           "type": "string"
         },
+        "debugMessage": {
+          "description": "debug_message is what the executor captured about the run when it ended, exactly as it was stored: this is\nJSON for a pod that was torn down.",
+          "type": "string"
+        },
+        "error": {
+          "description": "The fields below are only filled in when expand_diagnostics is true in the request, as they can be large. They are\nempty for a run that has nothing recorded.\n\nerror is why the run failed, as the executor reported it, such as the exit code of a container.",
+          "type": "string"
+        },
+        "exitCode": {
+          "description": "The exit code of the run. It is not set when there is none, which is not the same as an exit code of 0.",
+          "type": "integer",
+          "format": "int32"
+        },
+        "failureCategory": {
+          "type": "string"
+        },
+        "failureSubcategory": {
+          "type": "string"
+        },
         "finishedTs": {
           "type": "string",
           "format": "date-time"
@@ -1907,7 +1934,15 @@
           "description": "pod_name is the name of the pod of the run, as the executor reports it. It is empty while the run has no pod.",
           "type": "string"
         },
+        "pool": {
+          "description": "The pool the run was in.",
+          "type": "string"
+        },
         "runId": {
+          "type": "string"
+        },
+        "schedulerTerminationReason": {
+          "description": "scheduler_termination_reason is why the scheduler ended the run, as the JSON that it was stored as: for example\nthat it was cancelled, or preempted by whom.",
           "type": "string"
         },
         "startedTs": {
@@ -1922,6 +1957,10 @@
     "apiJobRunDetailsRequest": {
       "type": "object",
       "properties": {
+        "expandDiagnostics": {
+          "description": "Fill in the diagnostics of the runs: their error, debug message and scheduler termination reason.",
+          "type": "boolean"
+        },
         "runIds": {
           "type": "array",
           "items": {
@@ -1942,6 +1981,7 @@
       }
     },
     "apiJobRunState": {
+      "description": " - RUN_STATE_TERMINATED: The rest are states that Lookout records for a run, and that a run could not be told from UNKNOWN by.",
       "type": "string",
       "default": "RUN_STATE_UNKNOWN",
       "enum": [
@@ -1954,7 +1994,10 @@
         "RUN_STATE_PREEMPTED",
         "RUN_STATE_CANCELLED",
         "RUN_STATE_LEASE_EXPIRED",
-        "RUNS_STATE_LEASE_RETURNED"
+        "RUNS_STATE_LEASE_RETURNED",
+        "RUN_STATE_TERMINATED",
+        "RUN_STATE_UNABLE_TO_SCHEDULE",
+        "RUN_STATE_MAX_RUNS_EXCEEDED"
       ]
     },
     "apiJobRunSummary": {

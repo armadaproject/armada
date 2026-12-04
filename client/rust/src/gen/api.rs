@@ -2316,6 +2316,30 @@ pub struct JobRunDetails {
     /// pod_name is the name of the pod of the run, as the executor reports it. It is empty while the run has no pod.
     #[prost(string, tag = "12")]
     pub pod_name: ::prost::alloc::string::String,
+    /// The pool the run was in.
+    #[prost(string, tag = "13")]
+    pub pool: ::prost::alloc::string::String,
+    /// The exit code of the run. It is not set when there is none, which is not the same as an exit code of 0.
+    #[prost(message, optional, tag = "14")]
+    pub exit_code: ::core::option::Option<i32>,
+    #[prost(string, tag = "15")]
+    pub failure_category: ::prost::alloc::string::String,
+    #[prost(string, tag = "16")]
+    pub failure_subcategory: ::prost::alloc::string::String,
+    /// The fields below are only filled in when expand_diagnostics is true in the request, as they can be large. They are
+    /// empty for a run that has nothing recorded.
+    ///
+    /// error is why the run failed, as the executor reported it, such as the exit code of a container.
+    #[prost(string, tag = "17")]
+    pub error: ::prost::alloc::string::String,
+    /// debug_message is what the executor captured about the run when it ended, exactly as it was stored: this is
+    /// JSON for a pod that was torn down.
+    #[prost(string, tag = "18")]
+    pub debug_message: ::prost::alloc::string::String,
+    /// scheduler_termination_reason is why the scheduler ended the run, as the JSON that it was stored as: for example
+    /// that it was cancelled, or preempted by whom.
+    #[prost(string, tag = "19")]
+    pub scheduler_termination_reason: ::prost::alloc::string::String,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct JobDetails {
@@ -2347,6 +2371,11 @@ pub struct JobDetails {
     pub job_runs: ::prost::alloc::vec::Vec<JobRunDetails>,
     #[prost(string, tag = "13")]
     pub cancel_user: ::prost::alloc::string::String,
+    /// rejection_reason is why the job was rejected, which is the only error that is recorded for a job itself: any other
+    /// failure is recorded for a run, in the diagnostics of its JobRunDetails. It is only filled in when
+    /// expand_diagnostics is true in the request, and only for a job in the state REJECTED.
+    #[prost(string, tag = "14")]
+    pub rejection_reason: ::prost::alloc::string::String,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct JobDetailsRequest {
@@ -2356,6 +2385,9 @@ pub struct JobDetailsRequest {
     pub expand_job_spec: bool,
     #[prost(bool, tag = "3")]
     pub expand_job_run: bool,
+    /// Fill in the diagnostics of the runs, if expand_job_run is true, and the rejection reason of the jobs.
+    #[prost(bool, tag = "4")]
+    pub expand_diagnostics: bool,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct JobDetailsResponse {
@@ -2377,6 +2409,9 @@ pub struct JobRunDetailsResponse {
 pub struct JobRunDetailsRequest {
     #[prost(string, repeated, tag = "1")]
     pub run_ids: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// Fill in the diagnostics of the runs: their error, debug message and scheduler termination reason.
+    #[prost(bool, tag = "2")]
+    pub expand_diagnostics: bool,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct JobErrorsRequest {
@@ -2609,6 +2644,10 @@ pub enum JobRunState {
     RunStateCancelled = 7,
     RunStateLeaseExpired = 8,
     RunsStateLeaseReturned = 9,
+    /// The rest are states that Lookout records for a run, and that a run could not be told from UNKNOWN by.
+    RunStateTerminated = 10,
+    RunStateUnableToSchedule = 11,
+    RunStateMaxRunsExceeded = 12,
 }
 impl JobRunState {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -2627,6 +2666,9 @@ impl JobRunState {
             Self::RunStateCancelled => "RUN_STATE_CANCELLED",
             Self::RunStateLeaseExpired => "RUN_STATE_LEASE_EXPIRED",
             Self::RunsStateLeaseReturned => "RUNS_STATE_LEASE_RETURNED",
+            Self::RunStateTerminated => "RUN_STATE_TERMINATED",
+            Self::RunStateUnableToSchedule => "RUN_STATE_UNABLE_TO_SCHEDULE",
+            Self::RunStateMaxRunsExceeded => "RUN_STATE_MAX_RUNS_EXCEEDED",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -2642,6 +2684,9 @@ impl JobRunState {
             "RUN_STATE_CANCELLED" => Some(Self::RunStateCancelled),
             "RUN_STATE_LEASE_EXPIRED" => Some(Self::RunStateLeaseExpired),
             "RUNS_STATE_LEASE_RETURNED" => Some(Self::RunsStateLeaseReturned),
+            "RUN_STATE_TERMINATED" => Some(Self::RunStateTerminated),
+            "RUN_STATE_UNABLE_TO_SCHEDULE" => Some(Self::RunStateUnableToSchedule),
+            "RUN_STATE_MAX_RUNS_EXCEEDED" => Some(Self::RunStateMaxRunsExceeded),
             _ => None,
         }
     }
