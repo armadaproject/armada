@@ -76,7 +76,11 @@ def watch_job_set(client: ArmadaClient, queue: str, job_set_id, no_of_jobs):
 
                 print(f"Job {event.message.job_id} - {event.type}")
 
-                if event.type in [EventType.succeeded, EventType.cancelled]:
+                if event.type in [
+                    EventType.succeeded,
+                    EventType.cancelled,
+                    EventType.preempted,
+                ]:
                     print(f"Job {event.message.job_id} Terminated")
                     total_succeeded += 1
 
