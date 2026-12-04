@@ -26,6 +26,7 @@ import (
 	"github.com/armadaproject/armada/internal/scheduler/schedulerobjects"
 	"github.com/armadaproject/armada/internal/scheduler/testfixtures"
 	"github.com/armadaproject/armada/pkg/api"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
 func TestMetricsCollector_TestCollect_QueueMetrics(t *testing.T) {
@@ -941,4 +942,63 @@ func createNode(nodeType string, reservation string) *schedulerobjects.Node {
 	node.StateByJobRunId = map[string]schedulerobjects.JobRunState{}
 	node.ResourceUsageByQueueAndPool = []*schedulerobjects.PoolQueueResource{}
 	return node
+}
+
+func TestMetricsCollector_StoppingJobs(t *testing.T) {
+	stoppingJob := func(pool string, cause armadaevents.StopCause) *jobdb.Job {
+		job := testfixtures.TestRunningJobDbJob(testfixtures.BaseTime.UnixNano())
+		return job.WithUpdatedRun(job.LatestRun().WithPool(pool).WithStopRequest(&jobdb.StopRequest{Cause: cause}))
+	}
+	initialJobs := []*jobdb.Job{
+		stoppingJob(testfixtures.TestPool, armadaevents.StopCause_STOP_CAUSE_PREEMPTION),
+		stoppingJob(testfixtures.TestPool, armadaevents.StopCause_STOP_CAUSE_PREEMPTION),
+		stoppingJob(testfixtures.TestPool, armadaevents.StopCause_STOP_CAUSE_CANCELLATION),
+		stoppingJob(testfixtures.TestPool2, armadaevents.StopCause_STOP_CAUSE_PREEMPTION),
+		testfixtures.TestRunningJobDbJob(testfixtures.BaseTime.UnixNano()),
+	}
+	expected := []prometheus.Metric{
+		commonmetrics.NewStoppingJobsMetric(2, testfixtures.TestPool, "preemption"),
+		commonmetrics.NewStoppingJobsMetric(1, testfixtures.TestPool, "cancellation"),
+		commonmetrics.NewStoppingJobsMetric(1, testfixtures.TestPool2, "preemption"),
+	}
+
+	ctrl := gomock.NewController(t)
+	ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+
+	jobDb := testfixtures.NewJobDb(testfixtures.TestResourceListFactory)
+	txn := jobDb.WriteTxn()
+	require.NoError(t, txn.Upsert(initialJobs))
+	txn.Commit()
+
+	queueCache := schedulermocks.NewMockQueueCache(ctrl)
+	queueCache.EXPECT().GetAll(ctx).Return([]*api.Queue{testfixtures.MakeTestQueue()}, nil).Times(1)
+	executorRepository := schedulermocks.NewMockExecutorRepository(ctrl)
+	executorRepository.EXPECT().GetExecutors(ctx).Return([]*schedulerobjects.Executor{}, nil)
+	executorRepository.EXPECT().GetExecutorSettings(ctx).Return([]*schedulerobjects.ExecutorSettings{}, nil)
+
+	collector := NewMetricsCollector(
+		jobDb,
+		queueCache,
+		pricing.NoopBidPriceProvider{},
+		executorRepository,
+		testfixtures.TestSchedulingConfig().Pools,
+		[]string{testfixtures.TestPool},
+		2*time.Second,
+		testfixtures.TestEmptyFloatingResources,
+		"",
+	)
+	collector.clock = clock.NewFakeClock(testfixtures.BaseTime)
+	require.NoError(t, collector.refresh(ctx))
+
+	metricChan := make(chan prometheus.Metric, 1000)
+	collector.Collect(metricChan)
+	close(metricChan)
+	var actual []prometheus.Metric
+	for m := range metricChan {
+		if m.Desc() == commonmetrics.StoppingJobsDesc {
+			actual = append(actual, m)
+		}
+	}
+	assert.ElementsMatch(t, expected, actual)
 }
