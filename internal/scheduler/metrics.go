@@ -24,6 +24,7 @@ import (
 	"github.com/armadaproject/armada/internal/scheduler/queue"
 	"github.com/armadaproject/armada/internal/scheduler/schedulerobjects"
 	"github.com/armadaproject/armada/pkg/api"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
 // Metrics Recorders associated with a queue
@@ -179,6 +180,7 @@ func (c *MetricsCollector) updateQueueMetrics(ctx *armadacontext.Context) ([]pro
 	provider := metricProvider{queueStates: make(map[string]*queueState, len(queues))}
 	queuedJobsCount := make(map[string]commonmetrics.QueueSizeCounts, len(queues))
 	schedulingKeysByQueue := make(map[string]map[internaltypes.SchedulingKey]bool, len(queues))
+	stoppingJobsCount := map[stoppingJobsKey]int{}
 
 	for _, queue := range queues {
 		provider.queueStates[queue.Name] = &queueState{
@@ -195,6 +197,10 @@ func (c *MetricsCollector) updateQueueMetrics(ctx *armadacontext.Context) ([]pro
 		// Don't calculate metrics for dead jobs
 		if job.InTerminalState() {
 			continue
+		}
+		if job.Stopping() {
+			run := job.LatestRun()
+			stoppingJobsCount[stoppingJobsKey{pool: run.Pool(), cause: stopCauseLabel(run.StopRequest().Cause)}]++
 		}
 		qs, ok := provider.queueStates[job.Queue()]
 		if !ok {
@@ -277,7 +283,23 @@ func (c *MetricsCollector) updateQueueMetrics(ctx *armadacontext.Context) ([]pro
 	if !bidPrices.Timestamp.IsZero() {
 		queueMetrics = append(queueMetrics, commonmetrics.NewBidPriceCacheLastRefreshMetric(bidPrices.Timestamp))
 	}
+	for key, count := range stoppingJobsCount {
+		queueMetrics = append(queueMetrics, commonmetrics.NewStoppingJobsMetric(count, key.pool, key.cause))
+	}
 	return queueMetrics, nil
+}
+
+type stoppingJobsKey struct {
+	pool  string
+	cause string
+}
+
+// stopCauseLabel returns the cause label of the stopping jobs gauge.
+func stopCauseLabel(cause armadaevents.StopCause) string {
+	if cause == armadaevents.StopCause_STOP_CAUSE_PREEMPTION {
+		return "preemption"
+	}
+	return "cancellation"
 }
 
 func (c *MetricsCollector) calculateQueuedJobPrimaryPool(job *jobdb.Job) string {

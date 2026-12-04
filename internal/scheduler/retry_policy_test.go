@@ -835,6 +835,7 @@ func TestRetryPolicy_FFOff_ApiPreemptionIdentity(t *testing.T) {
 		requestor,
 		schedulercontext.PreemptedViaApi,
 		sched.clock.Now(),
+		sched.clock.Now(),
 	)
 	assert.Equal(t, expected, events.Events)
 
