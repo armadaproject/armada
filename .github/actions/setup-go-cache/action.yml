@@ -33,26 +33,51 @@ runs:
         check-latest: true
         cache: false
 
-    - id: cache-info
+    - name: Compute build cache info
+      id: cache-info
       shell: bash
-      run: echo path=$(go env GOCACHE) >> $GITHUB_OUTPUT
+      env:
+        CACHE_KEY: ${{ inputs.cache-prefix }}-go-${{ steps.setup-go.outputs.go-version }}-mod-${{ hashFiles('go.sum') }}
+        CAN_WRITE: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+      run: |
+        echo "path=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+        echo "key=$CACHE_KEY" >> "$GITHUB_OUTPUT"
+        echo "write=$CAN_WRITE" >> "$GITHUB_OUTPUT"
 
-    - if: inputs.cache-build == 'true'
+    - name: Restore and save Go build cache
+      if: inputs.cache-build == 'true' && steps.cache-info.outputs.write == 'true'
       uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
       with:
         path: ${{ steps.cache-info.outputs.path }}
-        key: ${{ inputs.cache-prefix }}-go-${{ steps.setup-go.outputs.go-version }}-mod-${{ hashFiles('go.sum') }}
+        key: ${{ steps.cache-info.outputs.key }}
+
+    - name: Restore Go build cache
+      if: inputs.cache-build == 'true' && steps.cache-info.outputs.write != 'true'
+      uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+      with:
+        path: ${{ steps.cache-info.outputs.path }}
+        key: ${{ steps.cache-info.outputs.key }}
 
     - name: Compute tools cache info
-      if: ${{ inputs.cache-tools == 'true' }}
+      if: inputs.cache-tools == 'true'
       id: tools-cache-info
-      run: echo path=$(go env GOPATH)/bin >> $GITHUB_OUTPUT
       shell: bash
+      env:
+        CACHE_KEY: tools-go-${{ steps.setup-go.outputs.go-version }}-tools-${{ hashFiles('tools.yaml') }}
+      run: |
+        echo "path=$(go env GOPATH)/bin" >> "$GITHUB_OUTPUT"
+        echo "key=$CACHE_KEY" >> "$GITHUB_OUTPUT"
 
-    - name: Setup tools cache
-      if: ${{ inputs.cache-tools == 'true' }}
+    - name: Restore and save Go tools cache
+      if: inputs.cache-tools == 'true' && steps.cache-info.outputs.write == 'true'
       uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
-      id: tools-cache
       with:
         path: ${{ steps.tools-cache-info.outputs.path }}
-        key: tools-go-${{ steps.setup-go.outputs.go-version }}-tools-${{ hashFiles('tools.yaml') }}
+        key: ${{ steps.tools-cache-info.outputs.key }}
+
+    - name: Restore Go tools cache
+      if: inputs.cache-tools == 'true' && steps.cache-info.outputs.write != 'true'
+      uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+      with:
+        path: ${{ steps.tools-cache-info.outputs.path }}
+        key: ${{ steps.tools-cache-info.outputs.key }}
