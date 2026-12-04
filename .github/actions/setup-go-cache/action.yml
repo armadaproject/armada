@@ -23,6 +23,9 @@ outputs:
   build-cache-path:
     description: "The Go build cache directory (GOCACHE)"
     value: ${{ steps.cache-info.outputs.path }}
+  module-cache-path:
+    description: "The Go module cache directory (GOMODCACHE)"
+    value: ${{ steps.cache-info.outputs.modules }}
 runs:
   using: "composite"
   steps:
@@ -41,6 +44,7 @@ runs:
         CAN_WRITE: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
       run: |
         echo "path=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+        echo "modules=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
         echo "key=$CACHE_KEY" >> "$GITHUB_OUTPUT"
         echo "write=$CAN_WRITE" >> "$GITHUB_OUTPUT"
 

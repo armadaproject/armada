@@ -43,6 +43,9 @@ jobs:
       - sqlc-up-to-date
     runs-on: ubuntu-24.04
 
+    outputs:
+      build-seed: ${{ steps.upload-build-seed.outputs.artifact-id }}
+
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -52,35 +55,27 @@ jobs:
         uses: ./.github/actions/setup-go-cache
         with:
           cache-prefix: go-unit-tests
+          go-version: ${{ needs.go-mod-up-to-date.outputs.go-version }}
           cache-build: "false"
 
-      - name: Compute unit Go build cache keys
-        id: unit-cache-key
-        shell: bash
-        env:
-          GO_VERSION: ${{ steps.setup-go.outputs.go-version }}
-          GO_SUM_HASH: ${{ hashFiles('go.sum') }}
-        run: |
-          : "${GO_VERSION:?}" "${GO_SUM_HASH:?}"
-          day=$((24 * 60 * 60))
-          period=$((3 * day))
-          now=$(date -u +%s)
-          bucket=$((now / period))
-          prefix="go-unit-tests-refresh-v1-${RUNNER_OS}-${RUNNER_ARCH}-go-${GO_VERSION}-mod-${GO_SUM_HASH}"
-          echo "current=${prefix}-utc3d-${bucket}-cache" >> "$GITHUB_OUTPUT"
-          # Keep a previous bucket eligible for at most five days from its start.
-          if (( now % period < 2 * day )); then
-            echo "previous=${prefix}-utc3d-$((bucket - 1))-cache" >> "$GITHUB_OUTPUT"
-          fi
+      - name: Restore shared Go module cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        with:
+          path: ${{ steps.setup-go.outputs.module-cache-path }}
+          key: ${{ needs.go-mod-up-to-date.outputs.module-key }}
+          restore-keys: ${{ needs.go-mod-up-to-date.outputs.module-prefix }}
 
-      - name: Restore unit Go build cache
-        id: unit-cache
+      - name: Restore shared Go build cache
+        id: build-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
         with:
           path: ${{ steps.setup-go.outputs.build-cache-path }}
-          key: ${{ steps.unit-cache-key.outputs.current }}
-          # Seed each bucket on master with fresh build entries.
-          restore-keys: ${{ github.event_name == 'pull_request' && steps.unit-cache-key.outputs.previous || '' }}
+          key: ${{ needs.go-mod-up-to-date.outputs.build-key }}
+          # PRs can reuse the previous bucket. The old per-job archives bridge the first shared seed.
+          restore-keys: |
+            ${{ github.event_name == 'pull_request' && needs.go-mod-up-to-date.outputs.build-previous || '' }}
+            ${{ github.event_name == 'pull_request' && needs.go-mod-up-to-date.outputs.unit-legacy || '' }}
+            ${{ github.event_name == 'pull_request' && needs.go-mod-up-to-date.outputs.unit-legacy-previous || '' }}
 
       - name: Unit Tests
         id: unit_test
@@ -94,17 +89,25 @@ jobs:
           path: test-reports/
           if-no-files-found: error
 
-      - name: Save unit Go build cache
-        if: >-
-          success() && github.repository == 'armadaproject/armada' &&
-          github.ref == 'refs/heads/master' &&
-          (github.event_name == 'push' || github.event_name == 'schedule') &&
-          steps.unit-cache.outputs.cache-hit != 'true'
+      - name: Archive the unit Go build cache for the shared seed
+        id: archive-build-seed
+        if: needs.go-mod-up-to-date.outputs.publish-cache == 'true' && steps.build-cache.outputs.cache-hit != 'true'
         continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        env:
+          BUILD_CACHE: ${{ steps.setup-go.outputs.build-cache-path }}
+        run: tar --zstd -cf "$RUNNER_TEMP/unit-go-build.tar.zst" -C "$BUILD_CACHE" .
+
+      - name: Upload unit Go build seed
+        id: upload-build-seed
+        if: steps.archive-build-seed.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: ${{ steps.setup-go.outputs.build-cache-path }}
-          key: ${{ steps.unit-cache-key.outputs.current }}
+          name: unit-go-build-seed-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/unit-go-build.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
 
   executor-service-race-tests:
     name: Executor Service Race Tests
@@ -190,6 +193,9 @@ jobs:
       # This variable is picked up by the goreleaser config.
       DOCKER_BUILDX_BUILDER: "builder"
 
+    outputs:
+      build-seed: ${{ steps.upload-build-seed.outputs.artifact-id }}
+
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -232,82 +238,51 @@ jobs:
         with:
           # Required by the action but unused here: the build cache is handled below.
           cache-prefix: go-integration-tests
+          go-version: ${{ needs.go-mod-up-to-date.outputs.go-version }}
           cache-tools: true
           cache-build: "false"
 
-      - name: Locate Go module cache
-        id: module-cache-path
-        shell: bash
-        run: echo "path=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
-
-      - name: Restore integration Go module cache
-        id: module-cache
+      - name: Restore shared Go module cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
         with:
-          path: ${{ steps.module-cache-path.outputs.path }}
-          key: go-integration-modules-v1-${{ runner.os }}-${{ runner.arch }}-go-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}
+          path: ${{ steps.setup-go.outputs.module-cache-path }}
+          key: ${{ needs.go-mod-up-to-date.outputs.module-key }}
+          restore-keys: ${{ needs.go-mod-up-to-date.outputs.module-prefix }}
 
-      - name: Compute Go build cache keys
-        id: build-cache-key
-        shell: bash
-        env:
-          GO_VERSION: ${{ steps.setup-go.outputs.go-version }}
-          GO_SUM_HASH: ${{ hashFiles('go.sum') }}
-          RUNNER_IMAGE: ubuntu-24.04
-        run: |
-          : "${GO_VERSION:?}" "${GO_SUM_HASH:?}"
-          day=$((24 * 60 * 60))
-          period=$((3 * day))
-          now=$(date -u +%s)
-          bucket=$((now / period))
-          suffix="${RUNNER_OS}-${RUNNER_ARCH}-go-${GO_VERSION}-mod-${GO_SUM_HASH}"
-          prefix="go-integration-tests-refresh-v2-${RUNNER_IMAGE}-${suffix}"
-          legacy_prefix="go-integration-tests-refresh-v1-${suffix}"
-          echo "current=${prefix}-utc3d-${bucket}-cache" >> "$GITHUB_OUTPUT"
-          echo "legacy=${legacy_prefix}-utc3d-${bucket}-cache" >> "$GITHUB_OUTPUT"
-          # Keep a previous bucket eligible for at most five days from its start.
-          if (( now % period < 2 * day )); then
-            echo "previous=${prefix}-utc3d-$((bucket - 1))-cache" >> "$GITHUB_OUTPUT"
-            echo "legacy-previous=${legacy_prefix}-utc3d-$((bucket - 1))-cache" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Restore integration Go build cache
+      - name: Restore shared Go build cache
         id: build-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
         with:
           path: ${{ steps.setup-go.outputs.build-cache-path }}
-          key: ${{ steps.build-cache-key.outputs.current }}
-          # Master seeds the new cache from scratch to refresh build entry timestamps.
+          key: ${{ needs.go-mod-up-to-date.outputs.build-key }}
+          # PRs can reuse the previous bucket. The old per-job archives bridge the first shared seed.
           restore-keys: |
-            ${{ github.event_name == 'pull_request' && steps.build-cache-key.outputs.previous || '' }}
-            ${{ github.event_name == 'pull_request' && steps.build-cache-key.outputs.legacy || '' }}
-            ${{ github.event_name == 'pull_request' && steps.build-cache-key.outputs.legacy-previous || '' }}
+            ${{ github.event_name == 'pull_request' && needs.go-mod-up-to-date.outputs.build-previous || '' }}
+            ${{ github.event_name == 'pull_request' && needs.go-mod-up-to-date.outputs.integration-legacy || '' }}
+            ${{ github.event_name == 'pull_request' && needs.go-mod-up-to-date.outputs.integration-legacy-previous || '' }}
 
       - name: Setup Integration Tests
         run: go run github.com/magefile/mage@v1.17.2 -v dev:integration
 
-      - name: Save integration Go module cache
-        if: >-
-          success() && github.repository == 'armadaproject/armada' &&
-          github.ref == 'refs/heads/master' &&
-          (github.event_name == 'push' || github.event_name == 'schedule') &&
-          steps.module-cache.outputs.cache-hit != 'true'
+      - name: Archive the integration Go build cache for the shared seed
+        id: archive-build-seed
+        if: needs.go-mod-up-to-date.outputs.publish-cache == 'true' && steps.build-cache.outputs.cache-hit != 'true'
         continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
-        with:
-          path: ${{ steps.module-cache-path.outputs.path }}
-          key: ${{ steps.module-cache.outputs.cache-primary-key }}
+        env:
+          BUILD_CACHE: ${{ steps.setup-go.outputs.build-cache-path }}
+        run: tar --zstd -cf "$RUNNER_TEMP/integration-go-build.tar.zst" -C "$BUILD_CACHE" .
 
-      - name: Save integration Go build cache
-        if: >-
-          success() && github.repository == 'armadaproject/armada' &&
-          github.ref == 'refs/heads/master' &&
-          (github.event_name == 'push' || github.event_name == 'schedule') &&
-          steps.build-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+      - name: Upload integration Go build seed
+        id: upload-build-seed
+        if: steps.archive-build-seed.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: ${{ steps.setup-go.outputs.build-cache-path }}
-          key: ${{ steps.build-cache-key.outputs.current }}
+          name: integration-go-build-seed-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/integration-go-build.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
 
       - name: Run Integration Tests
         run: go run github.com/magefile/mage@v1.17.2 -v dev:integrationTests
@@ -341,18 +316,116 @@ jobs:
           df -h /
           docker system df || true
 
+  save-go-test-build-cache:
+    name: Publish shared Go test build cache
+    needs:
+      - go-mod-up-to-date
+      - go-unit-tests
+      - go-integration-tests
+    if: >-
+      !cancelled() && needs.go-mod-up-to-date.outputs.publish-cache == 'true' &&
+      needs.go-unit-tests.outputs.build-seed != '' &&
+      needs.go-integration-tests.outputs.build-seed != ''
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - name: Setup Go
+        uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6
+        with:
+          go-version: ${{ needs.go-mod-up-to-date.outputs.go-version }}
+          cache: false
+
+      - name: Download both Go build seeds
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          artifact-ids: ${{ needs.go-unit-tests.outputs.build-seed }},${{ needs.go-integration-tests.outputs.build-seed }}
+          path: ${{ runner.temp }}/go-build-seeds
+          merge-multiple: true
+
+      - name: Combine Go build caches
+        id: build-cache
+        shell: bash
+        run: |
+          build_cache=$(go env GOCACHE)
+          mkdir -p "$build_cache"
+          tar --zstd -xf "$RUNNER_TEMP/go-build-seeds/unit-go-build.tar.zst" -C "$build_cache"
+          # Matching entries are content-addressed. Keep the unit copy of overlapping files.
+          tar --zstd --skip-old-files -xf "$RUNNER_TEMP/go-build-seeds/integration-go-build.tar.zst" -C "$build_cache"
+          echo "path=$build_cache" >> "$GITHUB_OUTPUT"
+
+      - name: Save shared Go build cache
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        with:
+          path: ${{ steps.build-cache.outputs.path }}
+          key: ${{ needs.go-mod-up-to-date.outputs.build-key }}
+
   go-mod-up-to-date:
     name: Golang Mod Up To Date
     runs-on: ubuntu-24.04
+
+    outputs:
+      go-version: ${{ steps.setup-go.outputs.go-version }}
+      publish-cache: ${{ steps.cache-keys.outputs.publish }}
+      module-key: ${{ steps.cache-keys.outputs.module-key }}
+      module-prefix: ${{ steps.cache-keys.outputs.module-prefix }}
+      build-key: ${{ steps.cache-keys.outputs.build-key }}
+      build-previous: ${{ steps.cache-keys.outputs.build-previous }}
+      unit-legacy: ${{ steps.cache-keys.outputs.unit-legacy }}
+      unit-legacy-previous: ${{ steps.cache-keys.outputs.unit-legacy-previous }}
+      integration-legacy: ${{ steps.cache-keys.outputs.integration-legacy }}
+      integration-legacy-previous: ${{ steps.cache-keys.outputs.integration-legacy-previous }}
 
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Go
+        id: setup-go
         uses: ./.github/actions/setup-go-cache
         with:
           cache-prefix: go-mod-up-to-date
+
+      - name: Compute shared Go test cache keys
+        id: cache-keys
+        shell: bash
+        env:
+          GO_VERSION: ${{ steps.setup-go.outputs.go-version }}
+          MODULE_HASH: ${{ hashFiles('go.mod', 'go.sum') }}
+          GO_SUM_HASH: ${{ hashFiles('go.sum') }}
+          PUBLISH: ${{ github.repository == 'armadaproject/armada' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+        run: |
+          : "${GO_VERSION:?}" "${MODULE_HASH:?}" "${GO_SUM_HASH:?}"
+          day=$((24 * 60 * 60))
+          period=$((3 * day))
+          now=$(date -u +%s)
+          bucket=$((now / period))
+          platform="$RUNNER_OS-$RUNNER_ARCH-go-$GO_VERSION"
+          module_prefix="go-test-modules-v1-$platform-"
+          build_prefix="go-test-build-v1-ubuntu-24.04-$platform-mod-$GO_SUM_HASH"
+          echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
+          echo "module-prefix=$module_prefix" >> "$GITHUB_OUTPUT"
+          echo "module-key=$module_prefix$MODULE_HASH" >> "$GITHUB_OUTPUT"
+          echo "build-key=$build_prefix-utc3d-$bucket-cache" >> "$GITHUB_OUTPUT"
+          # The previous bucket stays eligible for at most five days from its start.
+          if (( now % period < 2 * day )); then
+            echo "build-previous=$build_prefix-utc3d-$((bucket - 1))-cache" >> "$GITHUB_OUTPUT"
+          fi
+          for suite in unit integration; do
+            legacy="go-$suite-tests-refresh-v1-$platform-mod-$GO_SUM_HASH"
+            echo "$suite-legacy=$legacy-utc3d-$bucket-cache" >> "$GITHUB_OUTPUT"
+            if (( now % period < 2 * day )); then
+              echo "$suite-legacy-previous=$legacy-utc3d-$((bucket - 1))-cache" >> "$GITHUB_OUTPUT"
+            fi
+          done
+
+      - name: Restore shared Go module cache for the next seed
+        id: module-cache
+        if: steps.cache-keys.outputs.publish == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        with:
+          path: ${{ steps.setup-go.outputs.module-cache-path }}
+          key: ${{ steps.cache-keys.outputs.module-key }}
+          restore-keys: ${{ steps.cache-keys.outputs.module-prefix }}
 
       - name: Download all Go modules
         run: go mod download
@@ -382,6 +455,14 @@ jobs:
           fi
 
           exit $changed
+
+      - name: Save shared Go module cache
+        if: steps.cache-keys.outputs.publish == 'true' && steps.module-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        with:
+          path: ${{ steps.setup-go.outputs.module-cache-path }}
+          key: ${{ steps.cache-keys.outputs.module-key }}
 
   proto-up-to-date:
     name: Proto Up To Date
