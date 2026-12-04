@@ -6,6 +6,7 @@ import (
 
 	"github.com/pkg/errors"
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/sets"
 	resourcehelper "k8s.io/component-helpers/resource"
 	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
@@ -328,6 +329,10 @@ func validateResources(j *api.JobSubmitRequestItem, config configuration.Submiss
 			}
 		}
 
+		if err := validateHugePages(fmt.Sprintf("container %v defines", container.Name), container.Resources); err != nil {
+			return err
+		}
+
 		// The pod-level budget can cover a container below the minimum.
 		// validatePodLevelResources checks the effective request instead.
 		if podLevelResourcesEnabled {
@@ -437,6 +442,9 @@ func validatePodLevelResources(
 			return fmt.Errorf("pod-level resources define %s with limits greater than %.2f*requests", resourceName, maxOversubscription)
 		}
 	}
+	if err := validateHugePages("pod-level resources define", *resources); err != nil {
+		return err
+	}
 	// Check only declared resources, as on the container path; defaulting runs after validation.
 	effective := api.SchedulingResourceRequirementsFromPodSpec(spec).Requests
 	for rc, serverRsc := range config.MinJobResources {
@@ -448,6 +456,54 @@ func validatePodLevelResources(
 		}
 	}
 	return nil
+}
+
+// validateHugePages applies the Kubernetes rules for hugepages to one resources block.
+// The subject starts each error message, for example "container main defines".
+// The Kubernetes API server rejects a pod that breaks one of them, so the job would fail after it is leased.
+func validateHugePages(subject string, resources v1.ResourceRequirements) error {
+	hasHugePages := false
+	for _, list := range []v1.ResourceList{resources.Requests, resources.Limits} {
+		for resourceName, quantity := range list {
+			if !isHugePages(resourceName) {
+				continue
+			}
+			hasHugePages = true
+			if !isMultipleOfPageSize(resourceName, quantity) {
+				return fmt.Errorf("%s %s (%s) that is not a multiple of the page size", subject, resourceName, &quantity)
+			}
+		}
+	}
+	if !hasHugePages {
+		return nil
+	}
+	for resourceName, request := range resources.Requests {
+		limit, ok := resources.Limits[resourceName]
+		if isHugePages(resourceName) && ok && request.Cmp(limit) != 0 {
+			return fmt.Errorf("%s %s with a request (%s) that is not equal to the limit (%s)", subject, resourceName, &request, &limit)
+		}
+	}
+	for _, list := range []v1.ResourceList{resources.Requests, resources.Limits} {
+		for _, resourceName := range []v1.ResourceName{v1.ResourceCPU, v1.ResourceMemory} {
+			if _, ok := list[resourceName]; ok {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("%s hugepages without cpu or memory", subject)
+}
+
+func isHugePages(resourceName v1.ResourceName) bool {
+	return strings.HasPrefix(string(resourceName), v1.ResourceHugePagesPrefix)
+}
+
+// isMultipleOfPageSize reads the page size from the resource name, for example 2Mi from hugepages-2Mi.
+func isMultipleOfPageSize(resourceName v1.ResourceName, quantity resource.Quantity) bool {
+	pageSize, err := resource.ParseQuantity(strings.TrimPrefix(string(resourceName), v1.ResourceHugePagesPrefix))
+	if err != nil || pageSize.Sign() <= 0 || pageSize.MilliValue()%1000 != 0 {
+		return false
+	}
+	return quantity.Value()%pageSize.Value() == 0
 }
 
 // jobAdapter turns JobSubmitRequestItem into a MinimalJob
