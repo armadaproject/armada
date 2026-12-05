@@ -1256,6 +1256,7 @@ func TestSchedule(t *testing.T) {
 						if existingJobs.acknowledged {
 							run := job.LatestRun()
 							node.StateByJobRunId[run.Id()] = schedulerobjects.JobRunState_RUNNING
+							job = job.WithUpdatedRun(run.WithRunning(true))
 						}
 						jobsToUpsert = append(jobsToUpsert, job)
 						executorIndexByJobId[job.Id()] = executorIndex
@@ -1316,6 +1317,14 @@ func TestSchedule(t *testing.T) {
 			slices.Sort(actualJobIdsPreemptedDueToReconciliation)
 
 			assert.Equal(t, expectedJobIdsPreemptedDueToReconciliation, actualJobIdsPreemptedDueToReconciliation)
+
+			endedJobs := slices.Clone(preemptedJobs)
+			for _, result := range append(schedulerResult.GetCombinedReconciliationResult().FailedJobs, schedulerResult.GetCombinedReconciliationResult().PreemptedJobs...) {
+				endedJobs = append(endedJobs, result.Job)
+			}
+			for _, job := range endedJobs {
+				assert.False(t, job.LatestRun().Running(), "a preempted or failed run must stop running")
+			}
 
 			if tc.expectGangReconciliationReason {
 				expectedReason := fmt.Sprintf("other jobs in the gang failed reconciliation (%s: reconciling this run with the node failed)", jobIdsToFailReconciliation[0])
