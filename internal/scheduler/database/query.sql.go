@@ -1434,3 +1434,5 @@ func (q *Queries) UpsertExecutorSettings(ctx context.Context, arg UpsertExecutor
 	)
 	return err
 }
+
+// ARM-67 stale generation control

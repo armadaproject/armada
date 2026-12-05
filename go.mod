@@ -42,7 +42,7 @@ require (
 	github.com/oklog/ulid v1.3.1
 	github.com/openconfig/goyang v1.6.3
 	github.com/patrickmn/go-cache v2.1.0+incompatible
-	github.com/pkg/errors v0.9.1 // indirect
+	github.com/pkg/errors v0.9.1
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
 	github.com/prometheus/common v0.72.0
