@@ -177,3 +177,30 @@ func TestReconcileRunDifferences_UndecodableStopRequestIsAnError(t *testing.T) {
 	_, err := NewTestJobDb().reconcileRunDifferences(baseJobRun, dbRun)
 	assert.ErrorContains(t, err, baseJobRun.Id())
 }
+
+func TestReconcileRunDifferences_Running(t *testing.T) {
+	dbRun := func(cancelled, failed bool) *database.Run {
+		return &database.Run{RunID: baseJobRun.Id(), JobID: baseJobRun.JobId(), Running: true, Cancelled: cancelled, Failed: failed}
+	}
+	tests := []struct {
+		name                  string
+		jobRun                *JobRun
+		dbRun                 *database.Run
+		expectedRunning       bool
+		expectedRunTransition bool
+	}{
+		{name: "a run that has not ended becomes running", jobRun: baseJobRun, dbRun: dbRun(false, false), expectedRunning: true, expectedRunTransition: true},
+		{name: "a run that the scheduler cancelled stays not running", jobRun: baseJobRun.WithCancelled(true), dbRun: dbRun(true, false), expectedRunning: false, expectedRunTransition: false},
+		{name: "a run that the scheduler failed stays not running", jobRun: baseJobRun.WithFailed(true), dbRun: dbRun(false, true), expectedRunning: false, expectedRunTransition: false},
+		{name: "a run that runs and fails between two syncs reports both and ends not running", jobRun: baseJobRun, dbRun: dbRun(false, true), expectedRunning: false, expectedRunTransition: true},
+		{name: "a run that ran and failed before the scheduler loaded it loads not running", jobRun: nil, dbRun: dbRun(false, true), expectedRunning: false, expectedRunTransition: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rst, err := NewTestJobDb().reconcileRunDifferences(tc.jobRun, tc.dbRun)
+			require.NoError(t, err)
+			assert.Equal(t, tc.expectedRunning, rst.JobRun.Running())
+			assert.Equal(t, tc.expectedRunTransition, rst.Running)
+		})
+	}
+}
