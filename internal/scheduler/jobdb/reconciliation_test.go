@@ -179,8 +179,9 @@ func TestReconcileRunDifferences_UndecodableStopRequestIsAnError(t *testing.T) {
 }
 
 func TestReconcileRunDifferences_Running(t *testing.T) {
-	dbRun := func(cancelled, failed bool) *database.Run {
-		return &database.Run{RunID: baseJobRun.Id(), JobID: baseJobRun.JobId(), Running: true, Cancelled: cancelled, Failed: failed}
+	dbRun := func(run database.Run) *database.Run {
+		run.RunID, run.JobID, run.Running = baseJobRun.Id(), baseJobRun.JobId(), true
+		return &run
 	}
 	tests := []struct {
 		name                  string
@@ -189,11 +190,13 @@ func TestReconcileRunDifferences_Running(t *testing.T) {
 		expectedRunning       bool
 		expectedRunTransition bool
 	}{
-		{name: "a run that has not ended becomes running", jobRun: baseJobRun, dbRun: dbRun(false, false), expectedRunning: true, expectedRunTransition: true},
-		{name: "a run that the scheduler cancelled stays not running", jobRun: baseJobRun.WithCancelled(true), dbRun: dbRun(true, false), expectedRunning: false, expectedRunTransition: false},
-		{name: "a run that the scheduler failed stays not running", jobRun: baseJobRun.WithFailed(true), dbRun: dbRun(false, true), expectedRunning: false, expectedRunTransition: false},
-		{name: "a run that runs and fails between two syncs reports both and ends not running", jobRun: baseJobRun, dbRun: dbRun(false, true), expectedRunning: false, expectedRunTransition: true},
-		{name: "a run that ran and failed before the scheduler loaded it loads not running", jobRun: nil, dbRun: dbRun(false, true), expectedRunning: false, expectedRunTransition: true},
+		{name: "a run that has not ended becomes running", jobRun: baseJobRun, dbRun: dbRun(database.Run{}), expectedRunning: true, expectedRunTransition: true},
+		{name: "a run that the scheduler cancelled stays not running", jobRun: baseJobRun.WithCancelled(true), dbRun: dbRun(database.Run{Cancelled: true}), expectedRunning: false, expectedRunTransition: false},
+		{name: "a run that the scheduler failed stays not running", jobRun: baseJobRun.WithFailed(true), dbRun: dbRun(database.Run{Failed: true}), expectedRunning: false, expectedRunTransition: false},
+		{name: "a preempted run stays not running when its row syncs again", jobRun: baseJobRun.WithPreempted(true), dbRun: dbRun(database.Run{Preempted: true}), expectedRunning: false, expectedRunTransition: false},
+		{name: "a run that runs and fails between two syncs reports both and ends not running", jobRun: baseJobRun, dbRun: dbRun(database.Run{Failed: true}), expectedRunning: false, expectedRunTransition: true},
+		{name: "a run that ran and failed before the scheduler loaded it loads not running", jobRun: nil, dbRun: dbRun(database.Run{Failed: true}), expectedRunning: false, expectedRunTransition: true},
+		{name: "a run that ran and was returned before the scheduler loaded it loads not running", jobRun: nil, dbRun: dbRun(database.Run{Returned: true}), expectedRunning: false, expectedRunTransition: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
