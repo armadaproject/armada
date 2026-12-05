@@ -38,9 +38,6 @@ jobs:
 
   go-unit-tests:
     name: Golang Unit Tests
-    needs:
-      - go-mod-up-to-date
-      - sqlc-up-to-date
     runs-on: ubuntu-24.04
 
     steps:
@@ -179,9 +176,6 @@ jobs:
 
   go-integration-tests:
     name: Golang Integration Tests
-    needs:
-      - go-mod-up-to-date
-      - sqlc-up-to-date
     runs-on: ubuntu-24.04
 
     env:
@@ -282,6 +276,29 @@ jobs:
             ${{ github.event_name == 'pull_request' && steps.build-cache-key.outputs.previous || '' }}
             ${{ github.event_name == 'pull_request' && steps.build-cache-key.outputs.legacy || '' }}
             ${{ github.event_name == 'pull_request' && steps.build-cache-key.outputs.legacy-previous || '' }}
+
+      # The tools cache may be cold when integration starts alongside SQLC validation.
+      - name: Find GoReleaser version if installation is needed
+        id: goreleaser-version
+        shell: bash
+        run: |
+          if command -v goreleaser >/dev/null; then
+            exit 0
+          fi
+
+          version=$(sed -n 's|^- github[.]com/goreleaser/goreleaser/v2@||p' tools.yaml)
+          if [[ ! "$version" =~ ^v[0-9]+[.][0-9]+[.][0-9]+([-+][a-zA-Z0-9.+-]+)?$ ]]; then
+            echo "::error::Expected one pinned GoReleaser version in tools.yaml"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install GoReleaser
+        if: ${{ steps.goreleaser-version.outputs.version != '' }}
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: ${{ steps.goreleaser-version.outputs.version }}
+          install-only: true
 
       - name: Setup Integration Tests
         run: go run github.com/magefile/mage@v1.17.2 -v dev:integration
