@@ -274,9 +274,9 @@ func (jobDb *JobDb) reconcileRunDifferences(jobRun *JobRun, jobRepoRun *database
 			jobRun = jobRun.WithPending(true).WithPendingTime(jobRepoRun.PendingTimestamp)
 			rst.Pending = true
 		}
-		// The database keeps running = true after a run ends. A run that the scheduler
+		// The database keeps running = true after a run ends. A run that has already
 		// ended in memory must stay not running, or the sync makes it running again.
-		if jobRepoRun.Running && !jobRun.Running() && !jobRun.InTerminalState() {
+		if jobRepoRun.Running && !jobRun.Running() && !jobRun.InTerminalState() && !jobRun.Preempted() {
 			jobRun = jobRun.WithRunning(true).WithRunningTime(jobRepoRun.RunningTimestamp)
 			rst.Running = true
 		}
@@ -330,6 +330,9 @@ func (jobDb *JobDb) enforceTerminalStateExclusivity(jobRun *JobRun, rst *RunStat
 	if jobRun.Preempted() {
 		rst.Cancelled, rst.Failed, rst.Succeeded, rst.Preempted = false, false, false, true
 		return jobRun.WithoutTerminal().WithRunning(false).WithPreempted(true)
+	}
+	if jobRun.Returned() {
+		return jobRun.WithRunning(false)
 	}
 	return jobRun
 }
