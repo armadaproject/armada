@@ -627,6 +627,9 @@ message JobRunPreempted{
     string reason = 7;
     string preempting_job_id = 8;
     string requestor = 9;
+    // Retryable is true when a retry policy retries the job after the preemption, so the job is queued again. The
+    // scheduler sets it with the decision, because the job-level events of the same job can be in another message.
+    bool retryable = 10;
 }
 
 // Message used internally by Armada to see if messages can be propagated through a pulsar partition

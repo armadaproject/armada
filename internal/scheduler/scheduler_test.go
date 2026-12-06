@@ -5220,10 +5220,52 @@ func assertInternalFailureCategories(t *testing.T, sequences []*armadaevents.Eve
 	}
 }
 
+func TestAppendEventSequences_StopRequestOnlyForAStoppingJob(t *testing.T) {
+	stoppingJob := preemptibleLeasedJob.WithUpdatedRun(preemptibleLeasedJob.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION}))
+	endedJob := stoppingJob.WithFailed(true).WithUpdatedRun(stoppingJob.LatestRun().WithFailed(true))
+	fromRound := func(job *jobdb.Job) ([]*armadaevents.EventSequence, error) {
+		return AppendEventSequencesFromPreemptedJobs(nil, []*schedulercontext.JobSchedulingContext{schedulercontext.JobSchedulingContextFromJob(job)}, time.Now())
+	}
+	fromReconciler := func(job *jobdb.Job) ([]*armadaevents.EventSequence, error) {
+		return AppendEventSequencesFromReconciliationFailureJobs(nil, &scheduling.ReconciliationResult{
+			PreemptedJobs: []*scheduling.FailedReconciliationResult{{Job: job}},
+		}, time.Now())
+	}
+	tests := map[string]struct {
+		appendEvents func(job *jobdb.Job) ([]*armadaevents.EventSequence, error)
+		job          *jobdb.Job
+		expectedStop bool
+	}{
+		"round, stopping job":                       {appendEvents: fromRound, job: stoppingJob, expectedStop: true},
+		"round, ended job with a stop request":      {appendEvents: fromRound, job: endedJob},
+		"reconciler, stopping job":                  {appendEvents: fromReconciler, job: stoppingJob, expectedStop: true},
+		"reconciler, ended job with a stop request": {appendEvents: fromReconciler, job: endedJob},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			sequences, err := tc.appendEvents(tc.job)
+			require.NoError(t, err)
+			require.Len(t, sequences, 1)
+
+			events := sequences[0].Events
+			if tc.expectedStop {
+				require.Len(t, events, 1)
+				assert.NotNil(t, events[0].GetJobRunStopRequested())
+				return
+			}
+			require.Len(t, events, 3)
+			assert.NotNil(t, events[0].GetJobRunPreempted())
+			assert.NotNil(t, events[1].GetJobRunErrors())
+			assert.NotNil(t, events[2].GetJobErrors())
+		})
+	}
+}
+
 func TestScheduler_ReportPreemptedStateTransitions(t *testing.T) {
 	preemptedTime := time.Now()
 	endedJob := preemptibleLeasedJob.WithUpdatedRun(preemptibleLeasedJob.LatestRun().WithFailed(true).WithPreemptedTime(&preemptedTime))
 	stoppingJob := preemptibleLeasedJob.WithUpdatedRun(preemptibleLeasedJob.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION}))
+	endedAfterStopRequestJob := stoppingJob.WithFailed(true).WithUpdatedRun(stoppingJob.LatestRun().WithFailed(true).WithPreemptedTime(&preemptedTime))
 	inRound := func(job *jobdb.Job) *scheduling.PoolSchedulingResult {
 		return &scheduling.PoolSchedulingResult{SchedulingResult: &scheduling.SchedulingResult{
 			PreemptedJobs: []*schedulercontext.JobSchedulingContext{schedulercontext.JobSchedulingContextFromJob(job)},
@@ -5244,6 +5286,14 @@ func TestScheduler_ReportPreemptedStateTransitions(t *testing.T) {
 		"a job that the reconciler preempted with a stop request reports nothing": {
 			poolResult:       byReconciler(stoppingJob),
 			expectedReported: 0,
+		},
+		"a job that the round ended reports its transition when its run has an earlier stop request": {
+			poolResult:       inRound(endedAfterStopRequestJob),
+			expectedReported: 1,
+		},
+		"a job that the reconciler ended reports its transition when its run has an earlier stop request": {
+			poolResult:       byReconciler(endedAfterStopRequestJob),
+			expectedReported: 1,
 		},
 	}
 	for name, tc := range tests {
