@@ -42,6 +42,10 @@ jobs:
       - go-mod-up-to-date
       - sqlc-up-to-date
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        package-workers: ${{ github.event_name == 'pull_request' && github.head_ref == 'make-unit-tests-great-again-parallel' && fromJSON('[1,2,4]') || fromJSON('[2]') }}
 
     steps:
       - name: Checkout
@@ -84,13 +88,17 @@ jobs:
 
       - name: Unit Tests
         id: unit_test
+        env:
+          ARMADA_TEST_PACKAGE_PARALLELISM: ${{ matrix.package-workers }}
+          ARMADA_TEST_ACTION_GRAPH: ./test-reports/go-action-graph.json
+          GOMAXPROCS: "4"
         run: go run github.com/magefile/mage@v1.17.2 -v tests
 
       - name: Upload Test Reports Artifacts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: go-unit-test-reports
+          name: ${{ matrix.package-workers == 2 && 'go-unit-test-reports' || format('go-unit-benchmark-p{0}', matrix.package-workers) }}
           path: test-reports/
           if-no-files-found: error
 
