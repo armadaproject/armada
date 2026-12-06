@@ -280,6 +280,11 @@ jobs:
             ${{ github.event_name == 'pull_request' && steps.build-cache-key.outputs.legacy-previous || '' }}
 
       - name: Setup Integration Tests
+        env:
+          ARMADA_TASK_ALLOCATESPARECLUSTERCAPACITYINTERVAL: "1s"
+          ARMADA_TASK_JOBLEASERENEWALINTERVAL: "1s"
+          ARMADA_TASK_MISSINGJOBEVENTRECONCILIATIONINTERVAL: "2s"
+          ARMADA_TASK_PODISSUEHANDLINGINTERVAL: "1s"
         run: go run github.com/magefile/mage@v1.17.2 -v dev:integration
 
       - name: Save integration Go module cache
