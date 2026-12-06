@@ -286,6 +286,20 @@ func validateResources(j *api.JobSubmitRequestItem, config configuration.Submiss
 			return err
 		}
 	}
+	// The server adds the default limits after validation. A container gets a default for a resource that is
+	// absent from the container and from the pod-level block.
+	containerDefaults := sets.New[v1.ResourceName]()
+	for name := range config.DefaultJobLimits {
+		resourceName := v1.ResourceName(name)
+		if podLevelResourcesEnabled {
+			_, podRequest := spec.Resources.Requests[resourceName]
+			_, podLimit := spec.Resources.Limits[resourceName]
+			if podRequest || podLimit {
+				continue
+			}
+		}
+		containerDefaults.Insert(resourceName)
+	}
 	for _, container := range armadaslices.Concatenate(spec.Containers, spec.InitContainers) {
 		if len(container.Resources.Requests) == 0 && len(container.Resources.Limits) == 0 {
 			if podLevelResourcesEnabled {
@@ -331,6 +345,9 @@ func validateResources(j *api.JobSubmitRequestItem, config configuration.Submiss
 
 		if err := validateHugePages(fmt.Sprintf("container %v defines", container.Name), container.Resources); err != nil {
 			return err
+		}
+		if definesHugePages(container.Resources) && !hasCPUOrMemory(container.Resources, containerDefaults) {
+			return fmt.Errorf("container %v defines hugepages without cpu or memory", container.Name)
 		}
 
 		// The pod-level budget can cover a container below the minimum.
@@ -458,24 +475,16 @@ func validatePodLevelResources(
 	return nil
 }
 
-// validateHugePages applies the Kubernetes rules for hugepages to one resources block.
+// validateHugePages checks the hugepages values of one resources block against the Kubernetes rules.
 // The subject starts each error message, for example "container main defines".
 // The Kubernetes API server rejects a pod that breaks one of them, so the job would fail after it is leased.
 func validateHugePages(subject string, resources v1.ResourceRequirements) error {
-	hasHugePages := false
 	for _, list := range []v1.ResourceList{resources.Requests, resources.Limits} {
 		for resourceName, quantity := range list {
-			if !isHugePages(resourceName) {
-				continue
-			}
-			hasHugePages = true
-			if !isMultipleOfPageSize(resourceName, quantity) {
+			if isHugePages(resourceName) && !isMultipleOfPageSize(resourceName, quantity) {
 				return fmt.Errorf("%s %s (%s) that is not a multiple of the page size", subject, resourceName, &quantity)
 			}
 		}
-	}
-	if !hasHugePages {
-		return nil
 	}
 	for resourceName, request := range resources.Requests {
 		limit, ok := resources.Limits[resourceName]
@@ -483,14 +492,30 @@ func validateHugePages(subject string, resources v1.ResourceRequirements) error 
 			return fmt.Errorf("%s %s with a request (%s) that is not equal to the limit (%s)", subject, resourceName, &request, &limit)
 		}
 	}
+	return nil
+}
+
+func definesHugePages(resources v1.ResourceRequirements) bool {
 	for _, list := range []v1.ResourceList{resources.Requests, resources.Limits} {
-		for _, resourceName := range []v1.ResourceName{v1.ResourceCPU, v1.ResourceMemory} {
-			if _, ok := list[resourceName]; ok {
-				return nil
+		for resourceName := range list {
+			if isHugePages(resourceName) {
+				return true
 			}
 		}
 	}
-	return fmt.Errorf("%s hugepages without cpu or memory", subject)
+	return false
+}
+
+// hasCPUOrMemory reports if the block has cpu or memory after the server adds the defaults.
+func hasCPUOrMemory(resources v1.ResourceRequirements, defaults sets.Set[v1.ResourceName]) bool {
+	for _, resourceName := range []v1.ResourceName{v1.ResourceCPU, v1.ResourceMemory} {
+		_, request := resources.Requests[resourceName]
+		_, limit := resources.Limits[resourceName]
+		if request || limit || defaults.Has(resourceName) {
+			return true
+		}
+	}
+	return false
 }
 
 func isHugePages(resourceName v1.ResourceName) bool {
