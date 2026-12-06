@@ -1,0 +1,211 @@
+name: Integration batch benchmark
+
+on:
+  push:
+    branches:
+      - benchmark-integration-isolated-batches
+
+permissions:
+  contents: read
+
+jobs:
+  go-integration-tests:
+    name: Integration batch benchmark (${{ matrix.variant }})
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [control-1, batched-1, control-2, batched-2]
+    runs-on: ubuntu-latest-16-cores
+
+    env:
+      ARMADA_EXECUTOR_INGRESS_URL: "http://localhost"
+      ARMADA_EXECUTOR_INGRESS_PORT: 5001
+      # This variable is picked up by the goreleaser config.
+      DOCKER_BUILDX_BUILDER: "builder"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+
+      - name: Use the existing suite schedule for controls
+        if: startsWith(matrix.variant, 'control-')
+        run: git show HEAD~2:magefiles/ci.go > magefiles/ci.go
+
+      # A warm integration run used just over 18 GiB at its sampled peak.
+      # Use the existing cleanup when the runner lacks 24 GiB of headroom.
+      - name: Check integration disk headroom
+        id: disk
+        shell: bash
+        run: |
+          available=$(df --output=avail -k / | tail -n 1) || available=
+          echo "Available root space (KiB): ${available:-unknown}"
+          if [[ "$available" =~ ^[[:space:]]*[0-9]+$ ]] && (( available >= 24 * 1024 * 1024 )); then
+            exit 0
+          fi
+          echo "fallback=true" >> "$GITHUB_OUTPUT"
+
+      - name: Free Disk Space (Ubuntu)
+        if: steps.disk.outputs.fallback == 'true'
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          tool-cache: false
+          large-packages: false
+          swap-storage: false
+
+      - name: Configure hosted Docker for Kind
+        run: |
+          if [[ $(docker info --format '{{.Driver}}') == overlay2 ]]; then
+            exit 0
+          fi
+
+          # Kind loads fixture images from docker save archives.
+          config=$(mktemp)
+          trap 'rm -f "$config"' EXIT
+          if sudo test -f /etc/docker/daemon.json; then
+            sudo cat /etc/docker/daemon.json | jq '.features["containerd-snapshotter"] = false' > "$config"
+          else
+            jq -n '{features: {"containerd-snapshotter": false}}' > "$config"
+          fi
+          sudo install -m 0644 "$config" /etc/docker/daemon.json
+          sudo systemctl restart docker
+
+          driver=$(docker info --format '{{.Driver}}')
+          if [[ "$driver" != overlay2 ]]; then
+            echo "::error::Kind fixture imports require the classic Docker image store; got $driver"
+            exit 1
+          fi
+
+      - name: Create Docker Buildx Builder
+        run: docker buildx create --name ${DOCKER_BUILDX_BUILDER} --driver docker-container --use
+
+      - name: Install Docker Buildx
+        run: docker buildx install
+
+      - name: Setup Go
+        id: setup-go
+        uses: ./.github/actions/setup-go-cache
+        with:
+          # Required by the action but unused here: the build cache is handled below.
+          cache-prefix: go-integration-tests
+          cache-build: "false"
+
+      - name: Install GoReleaser
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.8.1
+          install-only: true
+
+      - name: Locate Go module cache
+        id: module-cache-path
+        shell: bash
+        run: echo "path=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore integration Go module cache
+        id: module-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        with:
+          path: ${{ steps.module-cache-path.outputs.path }}
+          key: go-integration-modules-v1-${{ runner.os }}-${{ runner.arch }}-go-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}
+
+      - name: Compute Go build cache keys
+        id: build-cache-key
+        shell: bash
+        env:
+          GO_VERSION: ${{ steps.setup-go.outputs.go-version }}
+          GO_SUM_HASH: ${{ hashFiles('go.sum') }}
+          RUNNER_IMAGE: ubuntu-24.04
+        run: |
+          : "${GO_VERSION:?}" "${GO_SUM_HASH:?}"
+          day=$((24 * 60 * 60))
+          period=$((3 * day))
+          now=$(date -u +%s)
+          bucket=$((now / period))
+          suffix="${RUNNER_OS}-${RUNNER_ARCH}-go-${GO_VERSION}-mod-${GO_SUM_HASH}"
+          prefix="go-integration-tests-refresh-v2-${RUNNER_IMAGE}-${suffix}"
+          legacy_prefix="go-integration-tests-refresh-v1-${suffix}"
+          echo "current=${prefix}-utc3d-${bucket}-cache" >> "$GITHUB_OUTPUT"
+          echo "legacy=${legacy_prefix}-utc3d-${bucket}-cache" >> "$GITHUB_OUTPUT"
+          # Keep a previous bucket eligible for at most five days from its start.
+          if (( now % period < 2 * day )); then
+            echo "previous=${prefix}-utc3d-$((bucket - 1))-cache" >> "$GITHUB_OUTPUT"
+            echo "legacy-previous=${legacy_prefix}-utc3d-$((bucket - 1))-cache" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore integration Go build cache
+        id: build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        with:
+          path: ${{ steps.setup-go.outputs.build-cache-path }}
+          key: ${{ steps.build-cache-key.outputs.current }}
+          # Master seeds the new cache from scratch to refresh build entry timestamps.
+          restore-keys: |
+            ${{ steps.build-cache-key.outputs.previous || '' }}
+            ${{ steps.build-cache-key.outputs.legacy || '' }}
+            ${{ steps.build-cache-key.outputs.legacy-previous || '' }}
+
+      - name: Setup Integration Tests
+        env:
+          ARMADA_QUEUECACHEREFRESHPERIOD: "1s"
+          ARMADA_SCHEDULEPERIOD: "2s"
+          ARMADA_TASK_ALLOCATESPARECLUSTERCAPACITYINTERVAL: "1s"
+          ARMADA_TASK_JOBLEASERENEWALINTERVAL: "1s"
+          ARMADA_TASK_MISSINGJOBEVENTRECONCILIATIONINTERVAL: "2s"
+          ARMADA_TASK_PODISSUEHANDLINGINTERVAL: "1s"
+        run: go run github.com/magefile/mage@v1.17.2 -v dev:integration
+
+      - name: Save integration Go module cache
+        if: >-
+          success() && github.repository == 'armadaproject/armada' &&
+          github.ref == 'refs/heads/master' &&
+          (github.event_name == 'push' || github.event_name == 'schedule') &&
+          steps.module-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        with:
+          path: ${{ steps.module-cache-path.outputs.path }}
+          key: ${{ steps.module-cache.outputs.cache-primary-key }}
+
+      - name: Save integration Go build cache
+        if: >-
+          success() && github.repository == 'armadaproject/armada' &&
+          github.ref == 'refs/heads/master' &&
+          (github.event_name == 'push' || github.event_name == 'schedule') &&
+          steps.build-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        with:
+          path: ${{ steps.setup-go.outputs.build-cache-path }}
+          key: ${{ steps.build-cache-key.outputs.current }}
+
+      - name: Run Integration Tests
+        run: go run github.com/magefile/mage@v1.17.2 -v dev:integrationTests
+
+      - name: Upload JUnit Report Artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: go-integration-test-reports-${{ matrix.variant }}
+          path: junit*.xml
+          if-no-files-found: error
+
+      - name: Store Docker Logs
+        if: always()
+        run: |
+          mkdir -p ./logs
+          docker compose -f _local/compose/full.yaml logs --no-color > ./logs/docker-compose.log
+          docker logs pulsar > ./logs/pulsar.log 2>&1
+
+      - name: Upload Docker Compose Logs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: docker-compose-logs-${{ matrix.variant }}
+          path: |
+            ./logs/
+          if-no-files-found: error
+
+      - name: Disk usage report
+        if: always()
+        run: |
+          df -h /
+          docker system df || true
