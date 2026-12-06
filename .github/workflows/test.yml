@@ -178,7 +178,7 @@ jobs:
 
   go-integration-tests:
     name: Golang Integration Tests
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository_owner == 'armadaproject' && 'ubuntu-latest-16-cores' || 'ubuntu-24.04' }}
 
     env:
       ARMADA_EXECUTOR_INGRESS_URL: "http://localhost"
