@@ -93,3 +93,54 @@ jobs:
           path: |
             ./bin/client/DotNet/ArmadaProject.Io.Client.${{ steps.create-release-tag.outputs.release_tag }}.nupkg
 
+
+  go-build-comparison:
+    name: Go compile (${{ matrix.mode }})
+    if: github.event_name == 'pull_request' && github.repository_owner == 'armadaproject'
+    runs-on: ubuntu-latest-16-cores
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: default
+            goflags: ""
+          - mode: p2
+            goflags: "-p=2"
+          - mode: p4
+            goflags: "-p=4"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: ./.github/actions/setup-go-cache
+        with:
+          cache-prefix: prepare
+
+      - name: Set snapshot timestamp
+        run: echo "SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"
+
+      - name: Compile Go binaries
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: v2.8.1
+          args: build --snapshot --clean
+        env:
+          GOFLAGS: ${{ matrix.goflags }}
+          DOCKER_REPO: gresearch
+
+      - name: Record outputs
+        run: |
+          find dist -type f \( -perm /111 -o -name '*.exe' \) -print0 | sort -z | xargs -0r sha256sum > go-binaries.sha256
+          test -s go-binaries.sha256
+          cat go-binaries.sha256
+
+      - name: Upload binary manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: go-build-manifest-${{ matrix.mode }}
+          path: go-binaries.sha256
+          if-no-files-found: error
