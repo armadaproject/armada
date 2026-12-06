@@ -37,18 +37,36 @@ jobs:
         run: bash ../../.github/scripts/lint-typescript.sh
 
   go-lint:
-    name: Lint Go
+    name: Lint Go (${{ matrix.module-cache }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        module-cache: [baseline, restored]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Go
+        id: setup-go
         uses: ./.github/actions/setup-go-cache
         with:
           cache-prefix: go-lint
 
+      - name: Locate Go module cache
+        if: matrix.module-cache == 'restored'
+        id: module-cache
+        run: echo "path=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Go modules
+        if: matrix.module-cache == 'restored'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        with:
+          path: ${{ steps.module-cache.outputs.path }}
+          key: go-integration-modules-v1-${{ runner.os }}-${{ runner.arch }}-go-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}
+
       - name: Lint using golangci-lint
+        id: lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.14.0
@@ -57,18 +75,26 @@ jobs:
           # it can mean releases which do a full lint fail resulting in a failed release.
           # The performance improvement on PR is negligible considering the other much longer checks we run
           only-new-issues: false
-          args: --timeout=10m --issues-exit-code=1 ./...
+          args: >-
+            -v --timeout=10m --issues-exit-code=1
+            --output.text.path=stdout --output.tab.path=lint_results.txt ./...
 
-      - name: Generating Golang lint results as summary
-        if: ${{ always() }}
+      - name: Publish Go lint summary
+        if: always()
+        env:
+          LINT_OUTCOME: ${{ steps.lint.outcome }}
         run: |
-          golangci-lint run > lint_results.txt || true
-          lint_results=$(cat lint_results.txt)
-          echo -e "## 🪧 Go Lint Results\n" >> $GITHUB_STEP_SUMMARY
-          if [ -z "$lint_results" ]; then
-            echo -e "### No Lint Issues found.\n" >> $GITHUB_STEP_SUMMARY
-          else
-              echo -e "###  List of Lint Issues \n" >> $GITHUB_STEP_SUMMARY
-              echo -e "${lint_results}" >> $GITHUB_STEP_SUMMARY
-          fi
+          {
+            echo "## Go lint results"
+            echo
+            if [[ -s lint_results.txt ]]; then
+              echo '~~~text'
+              cat lint_results.txt
+              echo '~~~'
+            elif [[ "$LINT_OUTCOME" == success ]]; then
+              echo "No lint issues found."
+            else
+              echo "No issue report was produced. See the Go lint step."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
         continue-on-error: true
