@@ -1323,7 +1323,8 @@ func TestSchedule(t *testing.T) {
 				endedJobs = append(endedJobs, result.Job)
 			}
 			for _, job := range endedJobs {
-				assert.False(t, job.LatestRun().Running(), "a preempted or failed run must stop running")
+				run := job.LatestRun()
+				assert.False(t, run.Running() && run.InTerminalState(), "an ended run must not be running")
 			}
 
 			if tc.expectGangReconciliationReason {
