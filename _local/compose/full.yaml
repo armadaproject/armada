@@ -161,6 +161,7 @@ services:
       # Refresh the executor list every 1s (default 60s) so newly-started executors are
       # picked up quickly; the integration test readiness check waits on this.
       ARMADA_SCHEDULING_EXECUTORUPDATEFREQUENCY: 1s
+      ARMADA_SCHEDULEPERIOD:
     command: ./scheduler run --config /config/config.yaml
 
   scheduleringester:
@@ -201,6 +202,7 @@ services:
       ARMADA_QUERYAPI_POSTGRES_CONNECTION_HOST: postgres
       ARMADA_PULSAR_URL: pulsar://pulsar:6650
       ARMADA_SCHEDULERAPICONNECTION_ARMADAURL: scheduler:50052
+      ARMADA_QUEUECACHEREFRESHPERIOD:
     command: ./server --config /config/config.yaml
 
   executor:
