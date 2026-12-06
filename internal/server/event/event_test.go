@@ -2,6 +2,7 @@ package event
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -299,31 +300,34 @@ func reportPulsarEvent(ctx *armadacontext.Context, es *armadaevents.EventSequenc
 	}
 
 	client := redis.NewClient(&redis.Options{Addr: "localhost:6379", DB: 11})
-
-	client.XAdd(ctx, &redis.XAddArgs{
+	err = client.XAdd(ctx, &redis.XAddArgs{
 		Stream: constants.EventStreamPrefix + es.Queue + ":" + es.JobSetName,
 		Values: map[string]interface{}{
 			"message": compressed,
 		},
-	})
-	return nil
+	}).Err()
+	return errors.Join(err, client.Close())
 }
 
 func withEventServer(ctx *armadacontext.Context, t *testing.T, action func(s *EventServer)) {
 	t.Helper()
-	_ = lookout.WithLookoutDb(func(db *pgxpool.Pool) error {
+	err := lookout.WithUnpartitionedLookoutDb(func(db *pgxpool.Pool) error {
 		client := redis.NewClient(&redis.Options{Addr: "localhost:6379", DB: 11})
+		defer func() { assert.NoError(t, client.Close()) }()
+		if err := client.FlushDB(ctx).Err(); err != nil {
+			return err
+		}
+		defer func() { assert.NoError(t, client.FlushDB(ctx).Err()) }()
 
 		eventRepo := NewEventRepository(client)
 		queueRepo := armadaqueue.NewPostgresQueueRepository(db)
 		server := NewEventServer(&FakeActionAuthorizer{}, eventRepo, queueRepo)
-		client.FlushDB(ctx)
 
 		action(server)
 
-		client.FlushDB(ctx)
 		return nil
 	})
+	require.NoError(t, err)
 }
 
 type eventStreamMock struct {
