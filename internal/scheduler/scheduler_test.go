@@ -1745,11 +1745,12 @@ func TestRun(t *testing.T) {
 	sched.clock = testClock
 
 	ctx, cancel := armadacontext.WithCancel(armadacontext.Background())
+	defer cancel()
 
 	//nolint:errcheck
 	go sched.Run(ctx)
 
-	time.Sleep(1 * time.Second)
+	require.Eventually(t, testClock.HasWaiters, time.Second, time.Millisecond)
 
 	// Function that runs a cycle and waits until it sees published messages
 	fireCycle := func() {
@@ -1859,7 +1860,7 @@ func TestRun_AsyncRunnerResetOnLeadershipChange(t *testing.T) {
 
 	//nolint:errcheck
 	go sched.Run(ctx)
-	time.Sleep(1 * time.Second)
+	require.Eventually(t, testClock.HasWaiters, time.Second, time.Millisecond)
 
 	fireCycle := func() {
 		wg := sync.WaitGroup{}
@@ -2036,12 +2037,13 @@ func TestJobPriceUpdates(t *testing.T) {
 			sched.clock = testClock
 
 			ctx, cancel := armadacontext.WithCancel(armadacontext.Background())
+			defer cancel()
 			jobRepo.initialJobs = []database.Job{tc.initialJob}
 
 			//nolint:errcheck
 			go sched.Run(ctx)
 
-			time.Sleep(1 * time.Second)
+			require.Eventually(t, testClock.HasWaiters, time.Second, time.Millisecond)
 
 			// Function that runs a cycle and waits until it sees published messages
 			fireCycle := func() {
