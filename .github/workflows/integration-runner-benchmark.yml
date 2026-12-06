@@ -3,7 +3,7 @@ name: Integration runner benchmark
 on:
   push:
     branches:
-      - benchmark-integration-docker-and-scheduler
+      - benchmark-integration-standard-runner
 
 permissions:
   contents: read
@@ -18,19 +18,10 @@ jobs:
           - variant: control
             faster-scheduler: false
             hosted-docker: false
-          - variant: faster-scheduler
-            faster-scheduler: true
-            hosted-docker: false
-          - variant: hosted-docker
-            faster-scheduler: false
-            hosted-docker: true
           - variant: combined
             faster-scheduler: true
             hosted-docker: true
-          - variant: combined-cold
-            faster-scheduler: true
-            hosted-docker: true
-    runs-on: ubuntu-latest-16-cores
+    runs-on: ubuntu-24.04
 
     env:
       ARMADA_EXECUTOR_INGRESS_URL: "http://localhost"
