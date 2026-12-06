@@ -95,14 +95,9 @@ jobs:
 
 
   go-build-comparison:
-    name: Go compile (${{ matrix.mode }})
+    name: Go compile cache comparison
     if: github.event_name == 'pull_request' && github.repository_owner == 'armadaproject'
     runs-on: ubuntu-latest-16-cores
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [default, restored]
-
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -113,18 +108,6 @@ jobs:
         uses: ./.github/actions/setup-go-cache
         with:
           cache-prefix: prepare
-
-      - name: Locate Go module cache
-        if: matrix.mode == 'restored'
-        id: module-cache
-        run: echo "path=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
-
-      - name: Restore Go modules
-        if: matrix.mode == 'restored'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
-        with:
-          path: ${{ steps.module-cache.outputs.path }}
-          key: go-integration-modules-v1-${{ runner.os }}-${{ runner.arch }}-go-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}
 
       - name: Fix timestamps for binary comparison
         run: |
@@ -155,9 +138,21 @@ jobs:
           test -s go-binaries.sha256
           cat go-binaries.sha256
 
-      - name: Upload binary manifest
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+
+      - name: Reset downloaded module files at their original path
+        run: |
+          module_cache=$(go env GOMODCACHE)
+          mv "$module_cache" "$RUNNER_TEMP/first-build-modules"
+          mkdir -p "$module_cache"
+
+      - name: Compile Go binaries again with fresh build cache
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
-          name: go-build-manifest-${{ matrix.mode }}
-          path: go-binaries.sha256
-          if-no-files-found: error
+          distribution: goreleaser
+          version: v2.8.1
+          args: build --snapshot --clean --config ${{ runner.temp }}/bench-goreleaser.yml
+        env:
+          DOCKER_REPO: gresearch
+
+      - name: Verify binary parity
+        run: sha256sum --check go-binaries.sha256
