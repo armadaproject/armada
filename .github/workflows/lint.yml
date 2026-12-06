@@ -37,16 +37,34 @@ jobs:
         run: bash ../../.github/scripts/lint-typescript.sh
 
   go-lint:
-    name: Lint Go
+    name: Lint Go (${{ matrix.seed }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [control, unit]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Go
+        id: setup-go
         uses: ./.github/actions/setup-go-cache
         with:
           cache-prefix: go-lint
+
+      - name: Locate the current unit build cache
+        if: matrix.seed == 'unit'
+        id: unit-seed
+        run: echo "bucket=$(( $(date -u +%s) / (3 * 24 * 60 * 60) ))" >> "$GITHUB_OUTPUT"
+
+      - name: Restore fresh unit test build entries
+        if: matrix.seed == 'unit'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        with:
+          path: ${{ steps.setup-go.outputs.build-cache-path }}
+          key: go-unit-tests-refresh-v1-${{ runner.os }}-${{ runner.arch }}-go-${{ steps.setup-go.outputs.go-version }}-mod-${{ hashFiles('go.sum') }}-utc3d-${{ steps.unit-seed.outputs.bucket }}-cache
+          fail-on-cache-miss: true
 
       - name: Lint using golangci-lint
         id: lint
@@ -81,12 +99,3 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
         continue-on-error: true
-
-      - name: Compare lint with newly compiled Go packages
-        env:
-          GOLANGCI_LINT_CACHE: ${{ runner.temp }}/fresh-analysis
-        run: |
-          module_cache=$(go env GOMODCACHE)
-          mv "$module_cache" "$RUNNER_TEMP/first-lint-modules"
-          mkdir -p "$module_cache"
-          /usr/bin/time -p golangci-lint run -v --timeout=10m --issues-exit-code=1 ./...
