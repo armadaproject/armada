@@ -2,8 +2,6 @@ ARG NODE_BUILD_IMAGE=node:22.12-bullseye
 ARG OPENAPI_BUILD_IMAGE=openapitools/openapi-generator-cli:v5.4.0
 ARG BASE_IMAGE=alpine:3.21.3
 
-FROM scratch AS lookout-yarn-cache
-
 FROM ${OPENAPI_BUILD_IMAGE} AS OPENAPI
 
 COPY internal/lookoutui /project/internal/lookoutui
@@ -16,10 +14,7 @@ RUN ./project/internal/lookoutui/openapi.sh
 FROM ${NODE_BUILD_IMAGE} AS NODE
 COPY --from=OPENAPI /project/internal/lookoutui /lookoutui/
 WORKDIR /lookoutui
-RUN --mount=type=bind,from=lookout-yarn-cache,target=/yarn-seed \
-    --mount=type=cache,target=/yarn-cache,sharing=locked \
-    if [ -f /yarn-seed/packages.tar ]; then tar -xf /yarn-seed/packages.tar -C /yarn-cache; fi && \
-    YARN_CACHE_FOLDER=/yarn-cache yarn install --immutable
+RUN yarn install --immutable
 ARG VITE_APP_VERSION=dev
 ARG VITE_APP_COMMIT=unknown
 ARG VITE_APP_BUILD_TIME=unknown

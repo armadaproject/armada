@@ -5,11 +5,6 @@ on:
 
 jobs:
   prepare:
-    name: Prepare Docker images (${{ matrix.cache }})
-    strategy:
-      fail-fast: false
-      matrix:
-        cache: [cold, archive, fast-export]
     runs-on: ubuntu-latest-16-cores
     if: github.repository_owner == 'armadaproject'
     steps:
@@ -56,141 +51,16 @@ jobs:
           # This GitHub-hosted runner is discarded after the job.
           cleanup: false
 
-      - name: Locate the master Yarn cache
-        id: yarn
-        if: matrix.cache != 'cold'
-        run: |
-          echo "path=$HOME/.cache/yarn/v6" >> "$GITHUB_OUTPUT"
-          echo "architecture=${RUNNER_ARCH,,}" >> "$GITHUB_OUTPUT"
-
-      - name: Restore the Lookout Yarn cache
-        if: matrix.cache != 'cold'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
-        with:
-          path: ${{ steps.yarn.outputs.path }}
-          key: node-cache-${{ runner.os }}-${{ steps.yarn.outputs.architecture }}-yarn-${{ hashFiles('internal/lookoutui/yarn.lock') }}
-          fail-on-cache-miss: true
-
-      - name: Pack the Yarn cache for BuildKit
-        id: yarn-seed
-        if: matrix.cache != 'cold'
-        run: |
-          seed="$RUNNER_TEMP/lookout-yarn-seed"
-          mkdir -p "$seed"
-          tar -cf "$seed/packages.tar" -C "$HOME/.cache/yarn" v6
-          echo "path=$seed" >> "$GITHUB_OUTPUT"
-
-      - name: Record per-image BuildKit output
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/docker-trace" "$RUNNER_TEMP/docker-probe-bin"
-          echo "PROBE_DOCKER=$(command -v docker)" >> "$GITHUB_ENV"
-          echo "$RUNNER_TEMP/docker-probe-bin" >> "$GITHUB_PATH"
-          cat > "$RUNNER_TEMP/docker-probe-bin/docker" <<'BASH'
-          #!/usr/bin/env bash
-          set -o pipefail
-          if [[ ${1:-} == buildx && ${2:-} == build ]]; then
-            args=("$@")
-            for ((i=0; i<${#args[@]}; i++)); do
-              if [[ ${args[i]} == -t ]]; then
-                tag=${args[i+1]##*/}
-                trace="$RUNNER_TEMP/docker-trace/${tag%%:*}.log"
-                date +%s.%N > "$trace.time"
-                if [[ -n ${LOOKOUT_YARN_CACHE_CONTEXT:-} && ( "$tag" == armada-lookout:* || "$tag" == armada-full-bundle:* ) ]]; then
-                  args+=("--build-context=lookout-yarn-cache=$LOOKOUT_YARN_CACHE_CONTEXT")
-                fi
-                if [[ ${PROBE_FAST_EXPORT:-false} == true ]]; then
-                  args+=("--output=type=docker,compression=gzip,compression-level=1")
-                fi
-                BUILDKIT_PROGRESS=plain "$PROBE_DOCKER" "${args[@]}" 2>&1 | tee "$trace"
-                result=$?
-                date +%s.%N >> "$trace.time"
-                exit "$result"
-              fi
-            done
-          fi
-          exec "$PROBE_DOCKER" "$@"
-          BASH
-          chmod +x "$RUNNER_TEMP/docker-probe-bin/docker"
-
-      - name: Fix snapshot timestamps for comparison
-        run: |
-          python3 - <<'PYCODE'
-          import os
-          from pathlib import Path
-          config = Path(".goreleaser.yml").read_text().replace("{{.Date}}", "{{.CommitDate}}").replace("{{ .Date }}", "{{ .CommitDate }}")
-          for entry in ("armada-load-tester", "testsuite", "fakeexecutor"):
-              main = f"    main: ./cmd/{entry}/main.go\n"
-              flags = "    ldflags:\n      - -s -w -X main.version={{.Version}} -X main.commit={{.Commit}} -X main.date={{.CommitDate}} -X main.builtBy=goreleaser\n"
-              assert config.count(main) == 1
-              config = config.replace(main, main + flags)
-          Path(os.environ["RUNNER_TEMP"], "docker-benchmark-goreleaser.yml").write_text(config)
-          PYCODE
-
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
           version: v2.8.1
-          args: release --snapshot --skip=sbom,sign --clean --config ${{ runner.temp }}/docker-benchmark-goreleaser.yml
+          args: release  --snapshot --skip=sbom,sign --clean
         env:
-          LOOKOUT_YARN_CACHE_CONTEXT: "${{ steps.yarn-seed.outputs.path }}"
-          PROBE_FAST_EXPORT: "${{ matrix.cache == 'fast-export' }}"
           DOCKER_REPO: "gresearch"
           GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}"
-          DOCKER_BUILDX_BUILDER: "${{ steps.buildx.outputs.name || 'default' }}"
-
-      - name: Record image contents and runtime configuration
-        run: |
-          python3 - <<'PYCODE'
-          import hashlib
-          import json
-          import os
-          from pathlib import Path
-          import subprocess
-          import tarfile
-
-          def docker(*args):
-              return subprocess.check_output(["docker", *args], text=True)
-
-          artifacts = json.loads(Path("dist/artifacts.json").read_text())
-          reference = [item["name"] for item in artifacts if item["type"] == "Docker Image" and item["name"].endswith(":latest")]
-          assert len(reference) == 15, reference
-          images = {}
-          for tag in sorted(reference):
-              details, = json.loads(docker("image", "inspect", tag))
-              config = details["Config"]
-              labels = dict(config.get("Labels") or {})
-              labels.pop("org.opencontainers.image.created", None)
-              container = docker("create", "--entrypoint", "/bin/true", tag).strip()
-              entries = {}
-              try:
-                  with subprocess.Popen(["docker", "export", container], stdout=subprocess.PIPE) as export:
-                      with tarfile.open(fileobj=export.stdout, mode="r|") as archive:
-                          for member in archive:
-                              if member.name.startswith("app/"):
-                                  member_file = archive.extractfile(member) if member.isfile() else None
-                                  digest = hashlib.file_digest(member_file, "sha256").hexdigest() if member_file else None
-                                  entries[member.name] = [member.type.decode(), member.mode, member.uid, member.gid, member.linkname, digest]
-                      assert export.wait() == 0, tag
-              finally:
-                  docker("rm", container)
-              images[tag] = {
-                  "architecture": details["Architecture"],
-                  "os": details["Os"],
-                  "runtime": {key: config.get(key) for key in ("Entrypoint", "Cmd", "User", "Env", "WorkingDir", "ExposedPorts")},
-                  "labels": labels,
-                  "app": entries,
-              }
-          Path(os.environ["RUNNER_TEMP"], "docker-trace", "image-manifest.json").write_text(json.dumps(images, indent=2, sort_keys=True))
-          PYCODE
-
-      - name: Upload Docker build timings
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: docker-probe-${{ matrix.cache }}
-          path: ${{ runner.temp }}/docker-trace/
-          if-no-files-found: error
+          DOCKER_BUILDX_BUILDER: "${{ steps.buildx.outputs.name }}"
+          DOCKER_FAST_SNAPSHOT_EXPORT: "${{ github.event_name == 'pull_request' && 'true' || '' }}"
 
       - name: Output full commit sha
         if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/patch/v')) }}
