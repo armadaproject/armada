@@ -234,7 +234,8 @@ func isTerminalEvent(msg *api.EventMessage) bool {
 	case *api.EventMessage_Cancelled:
 		return true
 	case *api.EventMessage_Preempted:
-		return true
+		// A retryable preemption is intermediate. The scheduler queues the job again.
+		return !e.Preempted.GetRetryable()
 	}
 
 	return false
@@ -265,6 +266,10 @@ loop:
 				}
 				numActive--
 			case *api.EventMessage_Preempted:
+				// A retryable preemption is intermediate. Skip it so the watcher stays alive past the retry.
+				if e.Preempted.GetRetryable() {
+					continue loop
+				}
 				if _, ok := exitedByJobId[e.Preempted.JobId]; ok {
 					fmt.Fprintf(os.Stderr, "warn: duplicate preempted event for job %s\n", e.Preempted.JobId)
 					continue loop

@@ -1851,6 +1851,10 @@ pub struct JobPreemptedEvent {
     pub preempting_job_id: ::prost::alloc::string::String,
     #[prost(string, tag = "11")]
     pub requestor: ::prost::alloc::string::String,
+    /// Retryable is true when a retry policy retries the job after the preemption, so the
+    /// job is queued again. It is false when the preemption ends the job.
+    #[prost(bool, tag = "12")]
+    pub retryable: bool,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct JobSucceededEvent {
