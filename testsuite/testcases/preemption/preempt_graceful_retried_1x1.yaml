@@ -1,0 +1,44 @@
+numBatches: 1
+batchSize: 1
+queue: e2e-retry-queue
+jobSetId: job-set-preemptible-retried
+jobs:
+  - namespace: default
+    priority: 0
+    podSpec:
+      terminationGracePeriodSeconds: 60
+      restartPolicy: Never
+      priorityClassName: armada-preemptible
+      containers:
+        - name: sleeper
+          imagePullPolicy: IfNotPresent
+          image: alpine:3.20.0
+          command:
+            - sh
+          # The test preempts the first run, which stops 15 seconds after SIGTERM. The retry policy of the queue
+          # retries the preemption, and the second run ends on its own.
+          args:
+            - -c
+            - 'trap "sleep 15; exit 0" TERM; sleep 40 & wait'
+          resources:
+            limits:
+              memory: 25Mi
+              cpu: 100m
+            requests:
+              memory: 25Mi
+              cpu: 100m
+---
+triggerEvent: running
+preempt:
+  request:
+    reason: "Test graceful job preemption with a retry"
+timeout: "240s"
+expectedEvents:
+  - submitted:
+  - running:
+  - preempting:
+  - preempted:
+      retryable: true
+    minSecondsAfterPrevious: 15
+  - running:
+  - succeeded:
