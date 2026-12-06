@@ -3,7 +3,7 @@ name: Integration OOM diagnostics
 on:
   push:
     branches:
-      - diagnose-integration-oom
+      - benchmark-integration-inotify
 
 permissions:
   contents: read
@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [control-1, batched-1]
+        variant: [default, raised-1, raised-2]
     runs-on: ubuntu-latest-16-cores
 
     env:
@@ -29,12 +29,15 @@ jobs:
         with:
           fetch-depth: 3
 
-      - name: Use the existing suite schedule for controls
-        if: startsWith(matrix.variant, 'control-')
-        run: git show HEAD~2:magefiles/ci.go > magefiles/ci.go
+      - name: Record runner inotify limits
+        run: |
+          sysctl fs.inotify.max_user_instances fs.inotify.max_user_watches
+          ulimit -n
 
-      # A warm integration run used just over 18 GiB at its sampled peak.
-      # Use the existing cleanup when the runner lacks 24 GiB of headroom.
+      - name: Raise inotify instance limit
+        if: startsWith(matrix.variant, 'raised-')
+        run: sudo sysctl -w fs.inotify.max_user_instances=1024
+
       - name: Check integration disk headroom
         id: disk
         shell: bash
