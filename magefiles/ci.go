@@ -134,18 +134,11 @@ func runTestSuite(binary string, prefix ...string) error {
 		{
 			label: "regular",
 			pattern: "testsuite/testcases/basic/*," +
+				"testsuite/testcases/categorization/*," +
+				"testsuite/testcases/retry/*," +
 				"testsuite/testcases/preemption/*," +
 				"testsuite/testcases/reprioritization/*," +
 				"testsuite/testcases/queue/*",
-		},
-		// The OOM category assertions require isolated batches.
-		{
-			label:   "categorization",
-			pattern: "testsuite/testcases/categorization/*",
-		},
-		{
-			label:   "retry",
-			pattern: "testsuite/testcases/retry/*",
 		},
 		// The node actions target the same node and queue, so run them separately.
 		{
