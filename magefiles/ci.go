@@ -33,8 +33,9 @@ func prepareIntegrationSuite(armadaCtl string) {
 
 // createRetryPolicyAndQueue creates the retry policy and the queue that uses
 // it. The retry/ testcases submit to this queue. The executor config sets the
-// action Delete on the categories that this policy retries. The executor thus
-// removes the failed pod, and the retry reuses the name of the pod.
+// action Delete on the failure categories that this policy retries. The executor thus
+// removes the failed pod, and the retry reuses the name of the pod. A retried preemption
+// needs no such action, because the scheduler retries it after the pod of the run stops.
 func createRetryPolicyAndQueue(armadaCtl string) error {
 	policyPath, err := writeRetryPolicyFile()
 	if err != nil {
@@ -79,6 +80,8 @@ rules:
       resources:
         memory:
           factor: 2.0
+  - action: Retry
+    onCategory: "preemption"
 `
 	f, err := os.CreateTemp("", "retry-policy-*.yaml")
 	if err != nil {
