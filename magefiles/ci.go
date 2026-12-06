@@ -110,27 +110,36 @@ func runTestSuite(binary string, prefix ...string) error {
 	}
 	timeTakenTestSuite := time.Now()
 
-	suites := []string{
-		"basic", "categorization", "retry", "preemption", "reprioritization", "queue",
-		"testsuite/testcases/node/node_cancel_by_name_1x5.yaml",
-		"testsuite/testcases/node/node_preempt_by_name_1x5.yaml",
+	suites := []struct {
+		label   string
+		pattern string
+	}{
+		{
+			label: "regular",
+			pattern: "testsuite/testcases/basic/*," +
+				"testsuite/testcases/categorization/*," +
+				"testsuite/testcases/retry/*," +
+				"testsuite/testcases/preemption/*," +
+				"testsuite/testcases/reprioritization/*," +
+				"testsuite/testcases/queue/*",
+		},
+		// The node actions target the same node and queue, so run them separately.
+		{
+			label:   "node_cancel_by_name_1x5",
+			pattern: "testsuite/testcases/node/node_cancel_by_name_1x5.yaml",
+		},
+		{
+			label:   "node_preempt_by_name_1x5",
+			pattern: "testsuite/testcases/node/node_preempt_by_name_1x5.yaml",
+		},
 	}
 
 	for i, suite := range suites {
-		var tests []string
-		label := suite
-		if info, err := os.Stat(suite); err == nil && !info.IsDir() {
-			tests = []string{suite}
-			label = strings.TrimSuffix(filepath.Base(suite), filepath.Ext(suite))
-		} else {
-			tests = []string{fmt.Sprintf("testsuite/testcases/%s/*", suite)}
-		}
-
 		timeTaken := time.Now()
 		args := slices.Clone(prefix)
 		args = append(args, "test",
-			"--tests", strings.Join(tests, ","),
-			"--junit", fmt.Sprintf("junit-%s.xml", label),
+			"--tests", suite.pattern,
+			"--junit", fmt.Sprintf("junit-%s.xml", suite.label),
 			"--config", "_local/.armadactl.yaml",
 		)
 		if err := sh.RunV(binary, args...); err != nil {
@@ -140,7 +149,7 @@ func runTestSuite(binary string, prefix ...string) error {
 		if i > 0 {
 			verb = "Additional time"
 		}
-		fmt.Printf("(Real) %s to run %s tests: %s\n\n", verb, suite, time.Since(timeTaken))
+		fmt.Printf("(Real) %s to run %s tests: %s\n\n", verb, suite.label, time.Since(timeTaken))
 	}
 
 	fmt.Printf("(Real) Total time to run all tests: %s\n\n", time.Since(timeTakenTestSuite))
