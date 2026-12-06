@@ -274,7 +274,9 @@ func (jobDb *JobDb) reconcileRunDifferences(jobRun *JobRun, jobRepoRun *database
 			jobRun = jobRun.WithPending(true).WithPendingTime(jobRepoRun.PendingTimestamp)
 			rst.Pending = true
 		}
-		if jobRepoRun.Running && !jobRun.Running() {
+		// The database keeps running = true after a run ends. A run that has already
+		// ended in memory must stay not running, or the sync makes it running again.
+		if jobRepoRun.Running && !jobRun.Running() && !jobRun.InTerminalState() && !jobRun.Preempted() {
 			jobRun = jobRun.WithRunning(true).WithRunningTime(jobRepoRun.RunningTimestamp)
 			rst.Running = true
 		}
@@ -315,19 +317,22 @@ func (jobDb *JobDb) reconcileRunDifferences(jobRun *JobRun, jobRepoRun *database
 func (jobDb *JobDb) enforceTerminalStateExclusivity(jobRun *JobRun, rst *RunStateTransitions) *JobRun {
 	if jobRun.Succeeded() {
 		rst.Preempted, rst.Cancelled, rst.Failed, rst.Succeeded = false, false, false, true
-		return jobRun.WithoutTerminal().WithSucceeded(true)
+		return jobRun.WithoutTerminal().WithRunning(false).WithSucceeded(true)
 	}
 	if jobRun.Failed() {
 		rst.Preempted, rst.Cancelled, rst.Succeeded, rst.Failed = false, false, false, true
-		return jobRun.WithoutTerminal().WithFailed(true)
+		return jobRun.WithoutTerminal().WithRunning(false).WithFailed(true)
 	}
 	if jobRun.Cancelled() {
 		rst.Preempted, rst.Failed, rst.Succeeded, rst.Cancelled = false, false, false, true
-		return jobRun.WithoutTerminal().WithCancelled(true)
+		return jobRun.WithoutTerminal().WithRunning(false).WithCancelled(true)
 	}
 	if jobRun.Preempted() {
 		rst.Cancelled, rst.Failed, rst.Succeeded, rst.Preempted = false, false, false, true
-		return jobRun.WithoutTerminal().WithPreempted(true)
+		return jobRun.WithoutTerminal().WithRunning(false).WithPreempted(true)
+	}
+	if jobRun.Returned() {
+		return jobRun.WithRunning(false)
 	}
 	return jobRun
 }
