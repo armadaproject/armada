@@ -1,9 +1,9 @@
-name: Integration batch benchmark
+name: Integration OOM diagnostics
 
 on:
   push:
     branches:
-      - benchmark-queue-isolated-integration
+      - diagnose-integration-oom
 
 permissions:
   contents: read
@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [control-1, batched-1, batched-2]
+        variant: [control-1, batched-1]
     runs-on: ubuntu-latest-16-cores
 
     env:
@@ -27,11 +27,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 3
 
       - name: Use the existing suite schedule for controls
         if: startsWith(matrix.variant, 'control-')
-        run: git show HEAD~1:magefiles/ci.go > magefiles/ci.go
+        run: git show HEAD~2:magefiles/ci.go > magefiles/ci.go
 
       # A warm integration run used just over 18 GiB at its sampled peak.
       # Use the existing cleanup when the runner lacks 24 GiB of headroom.
@@ -179,7 +179,31 @@ jobs:
           key: ${{ steps.build-cache-key.outputs.current }}
 
       - name: Run Integration Tests
-        run: go run github.com/magefile/mage@v1.17.2 -v dev:integrationTests
+        shell: bash
+        run: |
+          mkdir -p oom-diagnostics
+          kubectl get pods --all-namespaces --watch --output-watch-events -o json |
+            jq --unbuffered -c 'select(any(.object.spec.containers[]?; .name == "oom" or .name == "oom-then-fit"))'             > oom-diagnostics/pods.jsonl &
+          watcher=$!
+          trap 'kill "$watcher" 2>/dev/null || true' EXIT
+          go run github.com/magefile/mage@v1.17.2 -v dev:integrationTests
+
+      - name: Capture OOM diagnostics
+        if: always()
+        run: |
+          kubectl get events --all-namespaces -o json > oom-diagnostics/events.json
+          sudo dmesg --time-format iso > oom-diagnostics/kernel.log
+          for node in $(kind get nodes --name armada-test); do
+            docker exec "$node" journalctl -u kubelet -u containerd --no-pager > "oom-diagnostics/$node.log"
+          done
+
+      - name: Upload OOM diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: oom-diagnostics-${{ matrix.variant }}
+          path: oom-diagnostics/
+          if-no-files-found: error
 
       - name: Upload JUnit Report Artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
