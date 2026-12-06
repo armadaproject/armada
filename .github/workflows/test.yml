@@ -38,9 +38,6 @@ jobs:
 
   go-unit-tests:
     name: Golang Unit Tests
-    needs:
-      - go-mod-up-to-date
-      - sqlc-up-to-date
     runs-on: ubuntu-24.04
 
     steps:
