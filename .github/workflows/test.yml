@@ -178,11 +178,23 @@ jobs:
           if-no-files-found: error
 
   go-integration-tests:
-    name: Golang Integration Tests
+    name: Integration benchmark (${{ matrix.variant }})
     needs:
       - go-mod-up-to-date
       - sqlc-up-to-date
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: baseline
+            runner: ubuntu-24.04
+          - variant: larger-runner
+            runner: ubuntu-latest-16-cores
+          - variant: kind-batch
+            runner: ubuntu-latest-16-cores
+          - variant: kind-batch-and-cadence
+            runner: ubuntu-latest-16-cores
+    runs-on: ${{ matrix.runner }}
 
     env:
       ARMADA_EXECUTOR_INGRESS_URL: "http://localhost"
@@ -283,6 +295,22 @@ jobs:
             ${{ github.event_name == 'pull_request' && steps.build-cache-key.outputs.legacy || '' }}
             ${{ github.event_name == 'pull_request' && steps.build-cache-key.outputs.legacy-previous || '' }}
 
+      - name: Select Kind image import
+        if: startsWith(matrix.variant, 'kind-batch')
+        run: echo "ARMADA_BENCHMARK_KIND_BATCH=true" >> "$GITHUB_ENV"
+
+      - name: Set integration executor cadence
+        if: matrix.variant == 'kind-batch-and-cadence'
+        run: |
+          cat >> _local/executor/config.yaml <<'EOF'
+
+          task:
+            jobLeaseRenewalInterval: 1s
+            allocateSpareClusterCapacityInterval: 1s
+            podIssueHandlingInterval: 1s
+            missingJobEventReconciliationInterval: 2s
+          EOF
+
       - name: Setup Integration Tests
         run: go run github.com/magefile/mage@v1.17.2 -v dev:integration
 
@@ -315,7 +343,7 @@ jobs:
       - name: Upload JUnit Report Artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: go-integration-test-reports
+          name: go-integration-test-reports-${{ matrix.variant }}
           path: junit*.xml
           if-no-files-found: error
 
@@ -330,7 +358,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: docker-compose-logs
+          name: docker-compose-logs-${{ matrix.variant }}
           path: |
             ./logs/
           if-no-files-found: error

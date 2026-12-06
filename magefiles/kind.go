@@ -204,9 +204,16 @@ func kindSetup() error {
 	})
 
 	started := time.Now()
-	for _, image := range uniqueImages {
-		if err := kindRun("load", "docker-image", image, "--name", KIND_NAME); err != nil {
-			return fmt.Errorf("load image %s into Kind: %w", image, err)
+	if os.Getenv("ARMADA_BENCHMARK_KIND_BATCH") == "true" {
+		args := append([]string{"load", "docker-image", "--name", KIND_NAME}, uniqueImages...)
+		if err := kindRun(args...); err != nil {
+			return fmt.Errorf("load images %v into Kind: %w", uniqueImages, err)
+		}
+	} else {
+		for _, image := range uniqueImages {
+			if err := kindRun("load", "docker-image", image, "--name", KIND_NAME); err != nil {
+				return fmt.Errorf("load image %s into Kind: %w", image, err)
+			}
 		}
 	}
 	fmt.Println("Time to load Kind images:", time.Since(started))
