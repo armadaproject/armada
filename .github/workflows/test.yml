@@ -407,8 +407,7 @@ jobs:
       #             since it's possible for this to fail without any go changes being made.
       - name: Validate no changes in generated proto files
         run: |
-          go run github.com/magefile/mage@v1.17.2 -v proto
-          go run github.com/magefile/mage@v1.17.2 -v dotnet
+          go run github.com/magefile/mage@v1.17.2 -v checkProto
 
           changed=$(git status -s -uno | wc -l)
 
