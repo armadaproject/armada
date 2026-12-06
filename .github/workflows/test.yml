@@ -247,8 +247,13 @@ jobs:
         with:
           # Required by the action but unused here: the build cache is handled below.
           cache-prefix: go-integration-tests
-          cache-tools: true
           cache-build: "false"
+
+      - name: Install GoReleaser
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.8.1
+          install-only: true
 
       - name: Locate Go module cache
         id: module-cache-path
