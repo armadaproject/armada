@@ -41,7 +41,7 @@ jobs:
     needs:
       - go-mod-up-to-date
       - sqlc-up-to-date
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest-16-cores
 
     steps:
       - name: Checkout
@@ -85,9 +85,9 @@ jobs:
       - name: Unit Tests
         id: unit_test
         env:
-          ARMADA_TEST_PACKAGE_PARALLELISM: "4"
+          ARMADA_TEST_PACKAGE_PARALLELISM: "12"
           ARMADA_TEST_POSTGRES_TMPFS: "true"
-          GOMAXPROCS: "4"
+          GOMAXPROCS: "8"
         run: go run github.com/magefile/mage@v1.17.2 -v tests
 
       - name: Upload Test Reports Artifacts
