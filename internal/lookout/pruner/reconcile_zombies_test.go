@@ -155,6 +155,7 @@ func TestReconcileZombieJobs(t *testing.T) {
 
 				dbConn, err := db.Acquire(ctx)
 				require.NoError(t, err)
+				defer dbConn.Release()
 
 				repaired, err := ReconcileZombieJobs(ctx, dbConn.Conn(), tc.zombieRepairThreshold, tc.batchSize, clock.NewFakeClock(baseTime))
 				require.NoError(t, err)
@@ -213,6 +214,7 @@ func TestReconcileZombieJobsLeavesNonZombiesAlone(t *testing.T) {
 
 		dbConn, err := db.Acquire(ctx)
 		require.NoError(t, err)
+		defer dbConn.Release()
 
 		repaired, err := ReconcileZombieJobs(ctx, dbConn.Conn(), 1*time.Hour, 10, clock.NewFakeClock(baseTime))
 		require.NoError(t, err)
@@ -254,6 +256,7 @@ func TestReconcileZombieJobsCountsNullFinishedZombies(t *testing.T) {
 
 		dbConn, err := db.Acquire(ctx)
 		require.NoError(t, err)
+		defer dbConn.Release()
 
 		repaired, err := ReconcileZombieJobs(ctx, dbConn.Conn(), 1*time.Hour, 10, clock.NewFakeClock(baseTime))
 		require.NoError(t, err)
@@ -292,6 +295,7 @@ func TestPruneDbRunsZombieReconciliation(t *testing.T) {
 
 		dbConn, err := db.Acquire(ctx)
 		require.NoError(t, err)
+		defer dbConn.Release()
 
 		isHC := isHotColdSchema(ctx, db)
 		err = PruneDb(ctx, dbConn.Conn(), 100*time.Hour, 100*time.Hour, 1*time.Hour, 10, clock.NewFakeClock(baseTime), isHC)
