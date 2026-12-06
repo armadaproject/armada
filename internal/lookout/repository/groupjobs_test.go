@@ -389,49 +389,49 @@ func TestGroupByWithFilters(t *testing.T) {
 
 func TestGroupJobsWithMaxSubmittedTime(t *testing.T) {
 	err := withGroupJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGroupJobsRepository) error {
-		manyJobs(5, &createJobsOpts{
+		manyJobs(1, &createJobsOpts{
 			queue:         queue,
 			jobSet:        "job-set-1",
 			submittedTime: pointer.Time(baseTime.Add(-2 * time.Minute)),
 		}, converter, store)
-		manyJobs(5, &createJobsOpts{
+		manyJobs(2, &createJobsOpts{
 			queue:         queue,
 			jobSet:        "job-set-1",
 			submittedTime: pointer.Time(baseTime.Add(-1 * time.Minute)),
 		}, converter, store)
-		manyJobs(5, &createJobsOpts{
+		manyJobs(1, &createJobsOpts{
 			queue:         queue,
 			jobSet:        "job-set-1",
 			submittedTime: pointer.Time(baseTime),
 		}, converter, store)
 
-		manyJobs(4, &createJobsOpts{
+		manyJobs(1, &createJobsOpts{
 			queue:         queue,
 			jobSet:        "job-set-2",
 			submittedTime: pointer.Time(baseTime.Add(-6 * time.Minute)),
 		}, converter, store)
-		manyJobs(4, &createJobsOpts{
+		manyJobs(1, &createJobsOpts{
 			queue:         queue,
 			jobSet:        "job-set-2",
 			submittedTime: pointer.Time(baseTime.Add(-5 * time.Minute)),
 		}, converter, store)
-		manyJobs(4, &createJobsOpts{
+		manyJobs(1, &createJobsOpts{
 			queue:         queue,
 			jobSet:        "job-set-2",
 			submittedTime: pointer.Time(baseTime.Add(-4 * time.Minute)),
 		}, converter, store)
 
-		manyJobs(6, &createJobsOpts{
+		manyJobs(2, &createJobsOpts{
 			queue:         queue,
 			jobSet:        "job-set-3",
 			submittedTime: pointer.Time(baseTime.Add(-9 * time.Minute)),
 		}, converter, store)
-		manyJobs(6, &createJobsOpts{
+		manyJobs(2, &createJobsOpts{
 			queue:         queue,
 			jobSet:        "job-set-3",
 			submittedTime: pointer.Time(baseTime.Add(-8 * time.Minute)),
 		}, converter, store)
-		manyJobs(6, &createJobsOpts{
+		manyJobs(1, &createJobsOpts{
 			queue:         queue,
 			jobSet:        "job-set-3",
 			submittedTime: pointer.Time(baseTime.Add(-7 * time.Minute)),
@@ -457,21 +457,21 @@ func TestGroupJobsWithMaxSubmittedTime(t *testing.T) {
 		assert.Equal(t, []*model.JobGroup{
 			{
 				Name:  "job-set-1",
-				Count: 15,
+				Count: 4,
 				Aggregates: map[string]interface{}{
 					"submitted": baseTime.Add(-2 * time.Minute).Format(time.RFC3339),
 				},
 			},
 			{
 				Name:  "job-set-2",
-				Count: 12,
+				Count: 3,
 				Aggregates: map[string]interface{}{
 					"submitted": baseTime.Add(-6 * time.Minute).Format(time.RFC3339),
 				},
 			},
 			{
 				Name:  "job-set-3",
-				Count: 18,
+				Count: 5,
 				Aggregates: map[string]interface{}{
 					"submitted": baseTime.Add(-9 * time.Minute).Format(time.RFC3339),
 				},
