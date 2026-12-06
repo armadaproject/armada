@@ -13,6 +13,9 @@ func assertEvent(expected *api.EventMessage, actual *api.EventMessage) error {
 	case *api.EventMessage_Failed:
 		v := actual.Events.(*api.EventMessage_Failed)
 		return assertEventFailed(e, v)
+	case *api.EventMessage_Preempted:
+		v := actual.Events.(*api.EventMessage_Preempted)
+		return assertEventPreempted(e, v)
 	default:
 		return nil
 	}
@@ -52,5 +55,18 @@ func assertEventFailed(expected *api.EventMessage_Failed, actual *api.EventMessa
 			expected.Failed.GetRetryable(), actual.Failed.GetRetryable())
 	}
 
+	return nil
+}
+
+func assertEventPreempted(expected *api.EventMessage_Preempted, actual *api.EventMessage_Preempted) error {
+	if actual == nil {
+		return errors.Errorf("unexpected nil event 'actual'")
+	}
+	// The check compares retryable in every case, so a testcase that expects the preemption to end the job rejects a
+	// preemption that a retry policy retries.
+	if expected.Preempted.GetRetryable() != actual.Preempted.GetRetryable() {
+		return errors.Errorf("expected retryable=%t but got retryable=%t",
+			expected.Preempted.GetRetryable(), actual.Preempted.GetRetryable())
+	}
 	return nil
 }

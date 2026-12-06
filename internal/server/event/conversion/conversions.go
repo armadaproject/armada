@@ -455,6 +455,7 @@ func FromInternalJobRunPreempted(userId string, queueName string, jobSetName str
 		Reason:          e.Reason,
 		PreemptingJobId: e.PreemptingJobId,
 		Requestor:       requestor,
+		Retryable:       e.Retryable,
 	}
 
 	return []*api.EventMessage{
