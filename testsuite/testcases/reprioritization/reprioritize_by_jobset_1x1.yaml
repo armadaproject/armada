@@ -3,7 +3,7 @@
 ## 1x1
 numBatches: 1
 batchSize: 1
-queue: e2e-test-queue
+queue: e2e-reprioritization
 jobs:
   - priority: 0
     namespace: default
