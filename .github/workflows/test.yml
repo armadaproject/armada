@@ -42,10 +42,6 @@ jobs:
       - go-mod-up-to-date
       - sqlc-up-to-date
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        postgres-data: ${{ github.event_name == 'pull_request' && github.head_ref == 'make-unit-tests-great-again-postgres-tmpfs' && fromJSON('["disk","tmpfs"]') || fromJSON('["tmpfs"]') }}
 
     steps:
       - name: Checkout
@@ -90,7 +86,7 @@ jobs:
         id: unit_test
         env:
           ARMADA_TEST_PACKAGE_PARALLELISM: "4"
-          ARMADA_TEST_POSTGRES_TMPFS: ${{ matrix.postgres-data == 'tmpfs' && 'true' || 'false' }}
+          ARMADA_TEST_POSTGRES_TMPFS: "true"
           GOMAXPROCS: "4"
         run: go run github.com/magefile/mage@v1.17.2 -v tests
 
@@ -98,7 +94,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.postgres-data == 'tmpfs' && 'go-unit-test-reports' || 'go-unit-benchmark-disk' }}
+          name: go-unit-test-reports
           path: test-reports/
           if-no-files-found: error
 
