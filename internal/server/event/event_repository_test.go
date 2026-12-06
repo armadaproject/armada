@@ -154,7 +154,7 @@ func TestRead(t *testing.T) {
 
 		// Fetch from offset after
 		offset = events[0].Id
-		events, lastMessageId, err = r.ReadEvents(ctx, testQueue, jobSetName, offset, 500, 1*time.Second)
+		events, lastMessageId, err = r.ReadEvents(ctx, testQueue, jobSetName, offset, 500, 25*time.Millisecond)
 		assert.NoError(t, err)
 		assert.Nil(t, lastMessageId)
 		assert.Equal(t, 0, len(events))
