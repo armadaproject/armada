@@ -16,8 +16,7 @@ RUN ./project/internal/lookoutui/openapi.sh
 FROM ${NODE_BUILD_IMAGE} AS NODE
 COPY --from=OPENAPI /project/internal/lookoutui /lookoutui/
 WORKDIR /lookoutui
-RUN --mount=type=cache,from=lookout-yarn-cache,target=/yarn-cache,sharing=locked \
-    YARN_CACHE_FOLDER=/yarn-cache yarn install --immutable
+RUN --mount=type=bind,from=lookout-yarn-cache,target=/yarn-seed \    --mount=type=cache,target=/yarn-cache,sharing=locked \    if [ -f /yarn-seed/packages.tar ]; then tar -xf /yarn-seed/packages.tar -C /yarn-cache; fi && \    YARN_CACHE_FOLDER=/yarn-cache yarn install --immutable
 ARG VITE_APP_VERSION=dev
 ARG VITE_APP_COMMIT=unknown
 ARG VITE_APP_BUILD_TIME=unknown

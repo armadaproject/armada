@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cache: [cold, yarn]
+        cache: [cold, archive, fast-export]
     runs-on: ubuntu-latest-16-cores
     if: github.repository_owner == 'armadaproject'
     steps:
@@ -58,18 +58,27 @@ jobs:
 
       - name: Locate the master Yarn cache
         id: yarn
-        if: matrix.cache == 'yarn'
+        if: matrix.cache != 'cold'
         run: |
           echo "path=$HOME/.cache/yarn/v6" >> "$GITHUB_OUTPUT"
           echo "architecture=${RUNNER_ARCH,,}" >> "$GITHUB_OUTPUT"
 
       - name: Restore the Lookout Yarn cache
-        if: matrix.cache == 'yarn'
+        if: matrix.cache != 'cold'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
         with:
           path: ${{ steps.yarn.outputs.path }}
           key: node-cache-${{ runner.os }}-${{ steps.yarn.outputs.architecture }}-yarn-${{ hashFiles('internal/lookoutui/yarn.lock') }}
           fail-on-cache-miss: true
+
+      - name: Pack the Yarn cache for BuildKit
+        id: yarn-seed
+        if: matrix.cache != 'cold'
+        run: |
+          seed="$RUNNER_TEMP/lookout-yarn-seed"
+          mkdir -p "$seed"
+          tar -cf "$seed/packages.tar" -C "$HOME/.cache/yarn" v6
+          echo "path=$seed" >> "$GITHUB_OUTPUT"
 
       - name: Record per-image BuildKit output
         shell: bash
@@ -89,6 +98,9 @@ jobs:
                 date +%s.%N > "$trace.time"
                 if [[ -n ${LOOKOUT_YARN_CACHE_CONTEXT:-} && ( "$tag" == armada-lookout:* || "$tag" == armada-full-bundle:* ) ]]; then
                   args+=("--build-context=lookout-yarn-cache=$LOOKOUT_YARN_CACHE_CONTEXT")
+                fi
+                if [[ ${PROBE_FAST_EXPORT:-false} == true ]]; then
+                  args+=("--output=type=docker,compression=gzip,compression-level=1")
                 fi
                 BUILDKIT_PROGRESS=plain "$PROBE_DOCKER" "${args[@]}" 2>&1 | tee "$trace"
                 result=$?
@@ -121,7 +133,8 @@ jobs:
           version: v2.8.1
           args: release --snapshot --skip=sbom,sign --clean --config ${{ runner.temp }}/docker-benchmark-goreleaser.yml
         env:
-          LOOKOUT_YARN_CACHE_CONTEXT: "${{ matrix.cache == 'yarn' && '/home/runner/.cache/yarn' || '' }}"
+          LOOKOUT_YARN_CACHE_CONTEXT: "${{ steps.yarn-seed.outputs.path }}"
+          PROBE_FAST_EXPORT: "${{ matrix.cache == 'fast-export' }}"
           DOCKER_REPO: "gresearch"
           GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}"
           DOCKER_BUILDX_BUILDER: "${{ steps.buildx.outputs.name || 'default' }}"
