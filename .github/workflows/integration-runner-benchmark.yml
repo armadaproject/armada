@@ -3,7 +3,7 @@ name: Integration runner benchmark
 on:
   push:
     branches:
-      - benchmark-integration-docker-and-scheduler
+      - benchmark-integration-cold-cache
 
 permissions:
   contents: read
@@ -15,18 +15,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: control
-            faster-scheduler: false
-            hosted-docker: false
-          - variant: faster-scheduler
-            faster-scheduler: true
-            hosted-docker: false
-          - variant: hosted-docker
-            faster-scheduler: false
-            hosted-docker: true
-          - variant: combined
-            faster-scheduler: true
-            hosted-docker: true
           - variant: combined-cold
             faster-scheduler: true
             hosted-docker: true
@@ -149,6 +137,12 @@ jobs:
             ${{ steps.build-cache-key.outputs.previous || '' }}
             ${{ steps.build-cache-key.outputs.legacy || '' }}
             ${{ steps.build-cache-key.outputs.legacy-previous || '' }}
+
+      - name: Install GoReleaser
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.8.1
+          install-only: true
 
       - name: Setup Integration Tests
         env:
