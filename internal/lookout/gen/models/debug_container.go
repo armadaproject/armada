@@ -22,6 +22,12 @@ type DebugContainer struct {
 	// exit code
 	ExitCode *int32 `json:"exitCode,omitempty"`
 
+	// When the container ended, in RFC 3339 format
+	FinishedAt string `json:"finishedAt,omitempty"`
+
+	// The termination message of the container
+	Message string `json:"message,omitempty"`
+
 	// name
 	// Required: true
 	Name string `json:"name"`

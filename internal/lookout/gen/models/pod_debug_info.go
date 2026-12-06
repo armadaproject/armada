@@ -31,7 +31,7 @@ type PodDebugInfo struct {
 	// Required: true
 	SchemaVersion int32 `json:"schemaVersion"`
 
-	// Why the debug data was captured, e.g. podFailed or cancelledNotStarted
+	// Why the debug data was captured, e.g. podFailed, cancelledNotStarted or stopRequested
 	// Required: true
 	Trigger string `json:"trigger"`
 }

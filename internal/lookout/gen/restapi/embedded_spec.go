@@ -594,6 +594,14 @@ func init() {
           "format": "int32",
           "x-nullable": true
         },
+        "finishedAt": {
+          "description": "When the container ended, in RFC 3339 format",
+          "type": "string"
+        },
+        "message": {
+          "description": "The termination message of the container",
+          "type": "string"
+        },
         "name": {
           "type": "string",
           "x-nullable": false
@@ -699,6 +707,7 @@ func init() {
           "x-omitempty": true
         },
         "deletionTimestamp": {
+          "description": "The deletion timestamp of the pod, in RFC 3339 format. The stopRequested trigger omits it",
           "type": "string"
         },
         "events": {
@@ -716,7 +725,14 @@ func init() {
           "x-omitempty": true
         },
         "forceTerminated": {
+          "description": "True when the deletion grace period of the pod is 0. The stopRequested trigger omits it",
           "type": "boolean",
+          "x-nullable": true
+        },
+        "gracePeriodSeconds": {
+          "description": "The termination grace period of the pod spec, in seconds",
+          "type": "integer",
+          "format": "int64",
           "x-nullable": true
         },
         "initContainers": {
@@ -734,6 +750,12 @@ func init() {
         },
         "restartPolicy": {
           "type": "string"
+        },
+        "shutdownSeconds": {
+          "description": "The time from the delete request to the end of the last app container, in seconds. Only the stopRequested trigger sets it, and only when every app container has ended",
+          "type": "integer",
+          "format": "int64",
+          "x-nullable": true
         }
       }
     },
@@ -1038,7 +1060,7 @@ func init() {
           "x-nullable": false
         },
         "trigger": {
-          "description": "Why the debug data was captured, e.g. podFailed or cancelledNotStarted",
+          "description": "Why the debug data was captured, e.g. podFailed, cancelledNotStarted or stopRequested",
           "type": "string",
           "x-nullable": false
         }
@@ -1789,6 +1811,14 @@ func init() {
           "format": "int32",
           "x-nullable": true
         },
+        "finishedAt": {
+          "description": "When the container ended, in RFC 3339 format",
+          "type": "string"
+        },
+        "message": {
+          "description": "The termination message of the container",
+          "type": "string"
+        },
         "name": {
           "type": "string",
           "x-nullable": false
@@ -1894,6 +1924,7 @@ func init() {
           "x-omitempty": true
         },
         "deletionTimestamp": {
+          "description": "The deletion timestamp of the pod, in RFC 3339 format. The stopRequested trigger omits it",
           "type": "string"
         },
         "events": {
@@ -1911,7 +1942,14 @@ func init() {
           "x-omitempty": true
         },
         "forceTerminated": {
+          "description": "True when the deletion grace period of the pod is 0. The stopRequested trigger omits it",
           "type": "boolean",
+          "x-nullable": true
+        },
+        "gracePeriodSeconds": {
+          "description": "The termination grace period of the pod spec, in seconds",
+          "type": "integer",
+          "format": "int64",
           "x-nullable": true
         },
         "initContainers": {
@@ -1929,6 +1967,12 @@ func init() {
         },
         "restartPolicy": {
           "type": "string"
+        },
+        "shutdownSeconds": {
+          "description": "The time from the delete request to the end of the last app container, in seconds. Only the stopRequested trigger sets it, and only when every app container has ended",
+          "type": "integer",
+          "format": "int64",
+          "x-nullable": true
         }
       }
     },
@@ -2233,7 +2277,7 @@ func init() {
           "x-nullable": false
         },
         "trigger": {
-          "description": "Why the debug data was captured, e.g. podFailed or cancelledNotStarted",
+          "description": "Why the debug data was captured, e.g. podFailed, cancelledNotStarted or stopRequested",
           "type": "string",
           "x-nullable": false
         }

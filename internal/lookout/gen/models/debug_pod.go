@@ -23,7 +23,7 @@ type DebugPod struct {
 	// containers
 	Containers []*DebugContainer `json:"containers,omitempty"`
 
-	// deletion timestamp
+	// The deletion timestamp of the pod, in RFC 3339 format. The stopRequested trigger omits it
 	DeletionTimestamp string `json:"deletionTimestamp,omitempty"`
 
 	// events
@@ -32,8 +32,11 @@ type DebugPod struct {
 	// finalizers
 	Finalizers []string `json:"finalizers,omitempty"`
 
-	// force terminated
+	// True when the deletion grace period of the pod is 0. The stopRequested trigger omits it
 	ForceTerminated *bool `json:"forceTerminated,omitempty"`
+
+	// The termination grace period of the pod spec, in seconds
+	GracePeriodSeconds *int64 `json:"gracePeriodSeconds,omitempty"`
 
 	// init containers
 	InitContainers []*DebugContainer `json:"initContainers,omitempty"`
@@ -46,6 +49,9 @@ type DebugPod struct {
 
 	// restart policy
 	RestartPolicy string `json:"restartPolicy,omitempty"`
+
+	// The time from the delete request to the end of the last app container, in seconds. Only the stopRequested trigger sets it, and only when every app container has ended
+	ShutdownSeconds *int64 `json:"shutdownSeconds,omitempty"`
 }
 
 // Validate validates this debug pod

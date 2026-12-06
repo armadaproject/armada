@@ -131,6 +131,49 @@ describe("DebugInfo", () => {
     within(await findByRole("row", { name: /main/ })).getByText("1d 2h 0m 0s")
   })
 
+  it("shows how a pod stopped after a stop request", async () => {
+    const { getByRole, findByRole } = renderDebugInfo({
+      errorString: "{}",
+      debugInfo: {
+        schemaVersion: 1,
+        trigger: "stopRequested",
+        pod: {
+          gracePeriodSeconds: 30,
+          shutdownSeconds: 12,
+          containers: [
+            {
+              name: "main",
+              state: "terminated",
+              exitCode: 143,
+              runSeconds: 70,
+              finishedAt: "2026-11-03T20:07:12Z",
+              message: "shut down cleanly",
+            },
+          ],
+        },
+      },
+    })
+
+    within(getByRole("group", { name: "Debug summary" })).getByText("stopRequested")
+
+    await userEvent.click(getByRole("button", { name: "Pod" }))
+    within(await findByRole("row", { name: /Grace period/ })).getByText("30s")
+    within(getByRole("row", { name: /Shutdown duration/ })).getByText("12s")
+
+    await userEvent.click(getByRole("button", { name: "Containers" }))
+    const table = await findByRole("table", { name: "Containers" })
+    expect(
+      within(table)
+        .getAllByRole("columnheader")
+        .map((header) => header.textContent),
+    ).toEqual(["Name", "State", "Exit code", "Run time", "Finished at", "Reason", "Message"])
+    expect(
+      within(within(table).getByRole("row", { name: /main/ }))
+        .getAllByRole("cell")
+        .map((cell) => cell.textContent),
+    ).toEqual(["main", "terminated", "143", "1m 10s", "at 2026-11-03T20:07:12Z", "", "shut down cleanly"])
+  })
+
   it("links node annotations whose values are URLs, as job annotations are", async () => {
     const { getByRole, findByRole } = renderDebugInfo({
       errorString: "{}",

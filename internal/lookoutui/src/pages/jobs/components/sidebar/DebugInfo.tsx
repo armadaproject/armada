@@ -108,7 +108,15 @@ const EventsTable = ({
   )
 }
 
-const ContainersTable = ({ label, containers }: { label: string; containers: DebugContainer[] }) => (
+const ContainersTable = ({
+  label,
+  containers,
+  formatIsoTimestamp,
+}: {
+  label: string
+  containers: DebugContainer[]
+  formatIsoTimestamp: FormatIsoTimestamp
+}) => (
   <CompactTable size="small" aria-label={label}>
     <TableHead>
       <TableRow>
@@ -116,7 +124,9 @@ const ContainersTable = ({ label, containers }: { label: string; containers: Deb
         <NoWrapCell>State</NoWrapCell>
         <NoWrapCell>Exit code</NoWrapCell>
         <NoWrapCell>Run time</NoWrapCell>
+        <NoWrapCell>Finished at</NoWrapCell>
         <TableCell>Reason</TableCell>
+        <TableCell>Message</TableCell>
       </TableRow>
     </TableHead>
     <TableBody>
@@ -126,7 +136,9 @@ const ContainersTable = ({ label, containers }: { label: string; containers: Deb
           <NoWrapCell>{container.state}</NoWrapCell>
           <NoWrapCell>{container.exitCode ?? ""}</NoWrapCell>
           <NoWrapCell>{container.runSeconds == null ? "" : formatDuration(container.runSeconds)}</NoWrapCell>
+          <NoWrapCell>{formatIsoTimestamp(container.finishedAt, "compact")}</NoWrapCell>
           <MessageCell>{container.reason}</MessageCell>
+          <MessageCell>{container.message}</MessageCell>
         </TableRow>
       ))}
     </TableBody>
@@ -173,6 +185,8 @@ const podDetails = (debugInfo: PodDebugInfo, pod: DebugPod) =>
     ["Deletion timestamp", pod.deletionTimestamp],
     ["Force terminated", pod.forceTerminated],
     ["Finalizers", pod.finalizers],
+    ["Grace period", pod.gracePeriodSeconds == null ? undefined : formatDuration(pod.gracePeriodSeconds)],
+    ["Shutdown duration", pod.shutdownSeconds == null ? undefined : formatDuration(pod.shutdownSeconds)],
   ])
 
 const nodeDetails = (node: DebugNode) =>
@@ -232,8 +246,16 @@ const StructuredDebugInfo = ({
         </CollapsedAccordion>
         {(initContainers.length > 0 || containers.length > 0) && (
           <CollapsedAccordion title="Containers">
-            {initContainers.length > 0 && <ContainersTable label="Init containers" containers={initContainers} />}
-            {containers.length > 0 && <ContainersTable label="Containers" containers={containers} />}
+            {initContainers.length > 0 && (
+              <ContainersTable
+                label="Init containers"
+                containers={initContainers}
+                formatIsoTimestamp={formatIsoTimestamp}
+              />
+            )}
+            {containers.length > 0 && (
+              <ContainersTable label="Containers" containers={containers} formatIsoTimestamp={formatIsoTimestamp} />
+            )}
           </CollapsedAccordion>
         )}
         {node && (

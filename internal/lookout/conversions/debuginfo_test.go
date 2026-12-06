@@ -49,6 +49,32 @@ func TestParseDebugInfo_ValidPayload(t *testing.T) {
 	assert.Equal(t, "DiskPressure", info.Node.Conditions[0].Type)
 }
 
+func TestParseDebugInfo_StopRequestedPayload(t *testing.T) {
+	info := ParseDebugInfo(`{
+  "schemaVersion": 1,
+  "trigger": "stopRequested",
+  "pod": {
+    "phase": "Running",
+    "gracePeriodSeconds": 30,
+    "shutdownSeconds": 12,
+    "containers": [{"name": "main", "state": "terminated", "exitCode": 143, "message": "shut down cleanly", "runSeconds": 70, "finishedAt": "2026-11-03T20:07:12Z"}]
+  }
+}`)
+
+	require.NotNil(t, info)
+	assert.Equal(t, "stopRequested", info.Trigger)
+	assert.Equal(t, pointer.Int64(30), info.Pod.GracePeriodSeconds)
+	assert.Equal(t, pointer.Int64(12), info.Pod.ShutdownSeconds)
+	assert.Equal(t, []*models.DebugContainer{{
+		Name:       "main",
+		State:      "terminated",
+		ExitCode:   pointer.Int32(143),
+		Message:    "shut down cleanly",
+		RunSeconds: pointer.Int64(70),
+		FinishedAt: "2026-11-03T20:07:12Z",
+	}}, info.Pod.Containers)
+}
+
 func TestParseDebugInfo_ToleratesFieldsFromANewerExecutor(t *testing.T) {
 	info := ParseDebugInfo(`{"schemaVersion": 1, "trigger": "podFailed", "pod": {"phase": "Failed", "somethingNew": 7}, "extra": {}}`)
 
