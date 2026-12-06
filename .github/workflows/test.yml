@@ -179,9 +179,6 @@ jobs:
 
   go-integration-tests:
     name: Golang Integration Tests
-    needs:
-      - go-mod-up-to-date
-      - sqlc-up-to-date
     runs-on: ubuntu-24.04
 
     env:
