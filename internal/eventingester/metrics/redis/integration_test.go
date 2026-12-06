@@ -126,8 +126,13 @@ func TestIntegration_ScanAll_AgeComputation(t *testing.T) {
 	ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 30*time.Second)
 	defer cancel()
 	withRedisClient(ctx, func(client redis.UniversalClient) {
-		streamKey := createTestStream(t, client, ctx, "queue-age", "jobset-age", 5)
-		time.Sleep(2 * time.Second)
+		streamKey := constants.EventStreamPrefix + "queue-age:jobset-age"
+		entryTime := time.Now().Add(-2 * time.Second)
+		require.NoError(t, client.XAdd(ctx, &redis.XAddArgs{
+			Stream: streamKey,
+			ID:     fmt.Sprintf("%d-0", entryTime.UnixMilli()),
+			Values: map[string]interface{}{"message": "age fixture"},
+		}).Err())
 
 		config := configuration.RedisMemoryMetricsConfig{
 			ScanBatchSize:      1000,
@@ -238,7 +243,7 @@ func TestIntegration_EmptyRedis(t *testing.T) {
 	})
 }
 
-func TestIntegration_KeyExpiryMidScan(t *testing.T) {
+func TestIntegration_SkipsExpiredKey(t *testing.T) {
 	ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 30*time.Second)
 	defer cancel()
 	withRedisClient(ctx, func(client redis.UniversalClient) {
@@ -246,11 +251,11 @@ func TestIntegration_KeyExpiryMidScan(t *testing.T) {
 		createTestStream(t, client, ctx, "queue-persist", "jobset-2", 20)
 
 		expiringKey := createTestStream(t, client, ctx, "queue-expiring", "jobset-ttl", 5)
-		err := client.Expire(ctx, expiringKey, 1*time.Second).Err()
+		expired, err := client.PExpireAt(ctx, expiringKey, time.Unix(1, 0)).Result()
 		require.NoError(t, err)
+		require.True(t, expired)
 
 		createTestStream(t, client, ctx, "queue-persist", "jobset-3", 30)
-		time.Sleep(2 * time.Second)
 
 		exists, err := client.Exists(ctx, expiringKey).Result()
 		require.NoError(t, err)
