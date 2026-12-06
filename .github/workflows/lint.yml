@@ -37,33 +37,16 @@ jobs:
         run: bash ../../.github/scripts/lint-typescript.sh
 
   go-lint:
-    name: Lint Go (${{ matrix.module-cache }})
+    name: Lint Go
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        module-cache: [baseline, restored]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Go
-        id: setup-go
         uses: ./.github/actions/setup-go-cache
         with:
           cache-prefix: go-lint
-
-      - name: Locate Go module cache
-        if: matrix.module-cache == 'restored'
-        id: module-cache
-        run: echo "path=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
-
-      - name: Restore Go modules
-        if: matrix.module-cache == 'restored'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
-        with:
-          path: ${{ steps.module-cache.outputs.path }}
-          key: go-integration-modules-v1-${{ runner.os }}-${{ runner.arch }}-go-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}
 
       - name: Lint using golangci-lint
         id: lint
@@ -98,3 +81,10 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
         continue-on-error: true
+
+      - name: Compare lint with newly compiled Go packages
+        env:
+          GOLANGCI_LINT_CACHE: ${{ runner.temp }}/fresh-analysis
+          GOMODCACHE: ${{ runner.temp }}/empty-lint-modules
+        run: |
+          /usr/bin/time -p golangci-lint run -v --timeout=10m --issues-exit-code=1 ./...
