@@ -37,11 +37,15 @@ jobs:
           if-no-files-found: error
 
   go-unit-tests:
-    name: Golang Unit Tests
+    name: Golang Unit Tests (${{ matrix.shard }})
     needs:
       - go-mod-up-to-date
       - sqlc-up-to-date
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
 
     steps:
       - name: Checkout
@@ -60,6 +64,7 @@ jobs:
         env:
           GO_VERSION: ${{ steps.setup-go.outputs.go-version }}
           GO_SUM_HASH: ${{ hashFiles('go.sum') }}
+          SHARD: ${{ matrix.shard }}
         run: |
           : "${GO_VERSION:?}" "${GO_SUM_HASH:?}"
           day=$((24 * 60 * 60))
@@ -67,10 +72,12 @@ jobs:
           now=$(date -u +%s)
           bucket=$((now / period))
           prefix="go-unit-tests-refresh-v1-${RUNNER_OS}-${RUNNER_ARCH}-go-${GO_VERSION}-mod-${GO_SUM_HASH}"
-          echo "current=${prefix}-utc3d-${bucket}-cache" >> "$GITHUB_OUTPUT"
+          echo "current=${prefix}-utc3d-${bucket}-shard-${SHARD}-cache" >> "$GITHUB_OUTPUT"
+          echo "unsharded=${prefix}-utc3d-${bucket}-cache" >> "$GITHUB_OUTPUT"
           # Keep a previous bucket eligible for at most five days from its start.
           if (( now % period < 2 * day )); then
-            echo "previous=${prefix}-utc3d-$((bucket - 1))-cache" >> "$GITHUB_OUTPUT"
+            echo "previous=${prefix}-utc3d-$((bucket - 1))-shard-${SHARD}-cache" >> "$GITHUB_OUTPUT"
+            echo "unsharded_previous=${prefix}-utc3d-$((bucket - 1))-cache" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Restore unit Go build cache
@@ -80,13 +87,17 @@ jobs:
           path: ${{ steps.setup-go.outputs.build-cache-path }}
           key: ${{ steps.unit-cache-key.outputs.current }}
           # Seed each bucket on master with fresh build entries.
-          restore-keys: ${{ github.event_name == 'pull_request' && steps.unit-cache-key.outputs.previous || '' }}
+          restore-keys: |
+            ${{ github.event_name == 'pull_request' && steps.unit-cache-key.outputs.previous || '' }}
+            ${{ steps.unit-cache-key.outputs.unsharded }}
+            ${{ github.event_name == 'pull_request' && steps.unit-cache-key.outputs.unsharded_previous || '' }}
 
       - name: Unit Tests
         id: unit_test
         env:
           ARMADA_TEST_PACKAGE_PARALLELISM: "4"
           ARMADA_TEST_POSTGRES_TMPFS: "true"
+          ARMADA_TEST_SHARD: ${{ matrix.shard }}
           GOMAXPROCS: "4"
         run: go run github.com/magefile/mage@v1.17.2 -v tests
 
@@ -94,7 +105,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: go-unit-test-reports
+          name: go-unit-${{ matrix.shard }}-test-reports
           path: test-reports/
           if-no-files-found: error
 

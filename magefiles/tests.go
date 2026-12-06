@@ -67,9 +67,12 @@ func Tests() error {
 	if parseErr != nil || workers < 1 {
 		return fmt.Errorf("ARMADA_TEST_PACKAGE_PARALLELISM must be a positive integer, got %q", packageParallelism)
 	}
+	packages, err := unitTestPackages(os.Getenv("ARMADA_TEST_SHARD"))
+	if err != nil {
+		return err
+	}
 
 	mg.Deps(gotestsum)
-	var err error
 
 	docker_Net, err := dockerNet()
 	if err != nil {
@@ -109,20 +112,15 @@ func Tests() error {
 	if err != nil {
 		return err
 	}
-	packages, err := sh.Output("go", "list", "./internal/...")
-	if err != nil {
-		return err
-	}
-
 	cmd := []string{
 		"--format", "short-verbose",
 		"--junitfile", "test-reports/unit-tests.xml",
 		"--jsonfile", "test-reports/unit-tests.json",
 		"--no-color=false",
 		"--", "-p", packageParallelism, "-coverprofile=test-reports/coverage.out",
-		"-covermode=atomic", "./cmd/...", "./pkg/...",
+		"-covermode=atomic",
 	}
-	cmd = append(cmd, strings.Fields(packages)...)
+	cmd = append(cmd, packages...)
 
 	testCmd := exec.Command(Gotestsum, cmd...)
 
@@ -143,6 +141,55 @@ func Tests() error {
 	}
 
 	return err
+}
+
+func unitTestPackages(shard string) ([]string, error) {
+	if shard == "" {
+		internal, err := sh.Output("go", "list", "./internal/...")
+		if err != nil {
+			return nil, err
+		}
+		return append([]string{"./cmd/...", "./pkg/..."}, strings.Fields(internal)...), nil
+	}
+
+	const shardCount = 4
+	shardIndex, err := strconv.Atoi(shard)
+	if err != nil || shardIndex < 0 || shardIndex >= shardCount {
+		return nil, fmt.Errorf("ARMADA_TEST_SHARD must be between 0 and %d, got %q", shardCount-1, shard)
+	}
+	listed, err := sh.Output("go", "list", "./cmd/...", "./pkg/...", "./internal/...")
+	if err != nil {
+		return nil, err
+	}
+
+	// Spread the longest database suites across runners. Distribute all other
+	// packages in go list order so that new packages are picked up automatically.
+	const root = "github.com/armadaproject/armada/"
+	slowPackages := map[string]int{
+		root + "internal/lookout/repository":          0,
+		root + "internal/scheduler":                   1,
+		root + "internal/lookoutingester/lookoutdb":   2,
+		root + "internal/lookout/pruner":              2,
+		root + "internal/scheduler/database":          3,
+		root + "internal/scheduleringester":           3,
+		root + "internal/eventingester/metrics/redis": 3,
+	}
+	var packages []string
+	var nextShard int
+	for _, pkg := range strings.Fields(listed) {
+		assigned, slow := slowPackages[pkg]
+		if !slow {
+			assigned = nextShard
+			nextShard = (nextShard + 1) % shardCount
+		}
+		if assigned == shardIndex {
+			packages = append(packages, pkg)
+		}
+	}
+	if len(packages) == 0 {
+		return nil, fmt.Errorf("no Go packages assigned to unit-test shard %d", shardIndex)
+	}
+	return packages, nil
 }
 
 func runTest(name, outputFileName string) error {
