@@ -117,12 +117,8 @@ func Tests() error {
 		"--jsonfile", "test-reports/unit-tests.json",
 		"--no-color=false",
 		"--", "-p", packageParallelism, "-coverprofile=test-reports/coverage.out",
-		"-covermode=atomic",
+		"-covermode=atomic", "./cmd/...", "./pkg/...",
 	}
-	if graph := os.Getenv("ARMADA_TEST_ACTION_GRAPH"); graph != "" {
-		cmd = append(cmd, "-debug-actiongraph="+graph)
-	}
-	cmd = append(cmd, "./cmd/...", "./pkg/...")
 	cmd = append(cmd, strings.Fields(packages)...)
 
 	testCmd := exec.Command(Gotestsum, cmd...)
