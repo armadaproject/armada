@@ -82,6 +82,17 @@ jobs:
           # Seed each bucket on master with fresh build entries.
           restore-keys: ${{ github.event_name == 'pull_request' && steps.unit-cache-key.outputs.previous || '' }}
 
+      - name: Locate Go module cache
+        id: unit-module-cache-path
+        shell: bash
+        run: echo "path=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore shared Go modules
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        with:
+          path: ${{ steps.unit-module-cache-path.outputs.path }}
+          key: go-integration-modules-v1-${{ runner.os }}-${{ runner.arch }}-go-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}
+
       - name: Unit Tests
         id: unit_test
         env:

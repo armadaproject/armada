@@ -8,7 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
+	"time"
 
 	"github.com/magefile/mage/mg"
 	"github.com/magefile/mage/sh"
@@ -105,12 +105,7 @@ func Tests() error {
 		}
 	}()
 
-	err = sh.Run("sleep", "3")
-	if err != nil {
-		return err
-	}
-	packages, err := sh.Output("go", "list", "./internal/...")
-	if err != nil {
+	if err := waitForUnitTestPostgres(); err != nil {
 		return err
 	}
 
@@ -120,9 +115,8 @@ func Tests() error {
 		"--jsonfile", "test-reports/unit-tests.json",
 		"--no-color=false",
 		"--", "-p", packageParallelism, "-coverprofile=test-reports/coverage.out",
-		"-covermode=atomic", "./cmd/...", "./pkg/...",
+		"-covermode=atomic", "./cmd/...", "./pkg/...", "./internal/...",
 	}
-	cmd = append(cmd, strings.Fields(packages)...)
 
 	testCmd := exec.Command(Gotestsum, cmd...)
 
@@ -143,6 +137,20 @@ func Tests() error {
 	}
 
 	return err
+}
+
+func waitForUnitTestPostgres() error {
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		output, err := dockerOutput("exec", "postgres", "pg_isready", "-h", "127.0.0.1", "-U", "postgres")
+		if err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("waiting for unit-test Postgres: %s: %w", output, err)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
 }
 
 func runTest(name, outputFileName string) error {
