@@ -85,6 +85,8 @@ jobs:
       - name: Compare lint with newly compiled Go packages
         env:
           GOLANGCI_LINT_CACHE: ${{ runner.temp }}/fresh-analysis
-          GOMODCACHE: ${{ runner.temp }}/empty-lint-modules
         run: |
+          module_cache=$(go env GOMODCACHE)
+          mv "$module_cache" "$RUNNER_TEMP/first-lint-modules"
+          mkdir -p "$module_cache"
           /usr/bin/time -p golangci-lint run -v --timeout=10m --issues-exit-code=1 ./...
