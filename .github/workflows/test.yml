@@ -211,10 +211,28 @@ jobs:
           large-packages: false
           swap-storage: false
 
-      - name: Setup Docker
-        uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5.7.0
-        with:
-          daemon-config: '{"features":{"containerd-snapshotter":false}}'
+      - name: Configure hosted Docker for Kind
+        run: |
+          if [[ $(docker info --format '{{.Driver}}') == overlay2 ]]; then
+            exit 0
+          fi
+
+          # Kind loads fixture images from docker save archives.
+          config=$(mktemp)
+          trap 'rm -f "$config"' EXIT
+          if sudo test -f /etc/docker/daemon.json; then
+            sudo cat /etc/docker/daemon.json | jq '.features["containerd-snapshotter"] = false' > "$config"
+          else
+            jq -n '{features: {"containerd-snapshotter": false}}' > "$config"
+          fi
+          sudo install -m 0644 "$config" /etc/docker/daemon.json
+          sudo systemctl restart docker
+
+          driver=$(docker info --format '{{.Driver}}')
+          if [[ "$driver" != overlay2 ]]; then
+            echo "::error::Kind fixture imports require the classic Docker image store; got $driver"
+            exit 1
+          fi
 
       - name: Create Docker Buildx Builder
         run: docker buildx create --name ${DOCKER_BUILDX_BUILDER} --driver docker-container --use
