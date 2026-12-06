@@ -450,7 +450,7 @@ After the report, the scheduler concludes the job as in [The pod fails](#the-pod
 When the latest run of a job fails, the scheduler decides on the next cycle whether to requeue the job. Two mechanisms can grant a retry:
 
 - **Lease return.** The executor returns the lease when the pod cannot start, or when pod creation fails with a recoverable error. The run shows `LeaseReturned`.
-- **Retry policy.** When `retryPolicy.enabled` is true, the retry policy of the queue (or the default policy) decides a categorised pod failure. Retry policies do not decide lease returns, gang jobs, or jobs with the `armadaproject.io/failFast` annotation.
+- **Retry policy.** When `retryPolicy.enabled` is true, the retry policy of the queue (or the default policy) decides a categorised pod failure. With `scheduling.awaitPodTermination`, it also decides a preemption after the pod stops, see [End after the pod stops](#end-after-the-pod-stops). Retry policies do not decide lease returns, gang jobs, or jobs with the `armadaproject.io/failFast` annotation.
 
 The scheduler applies these checks in order:
 
@@ -507,7 +507,7 @@ If the executor connects again, the scheduler tells it to cancel the run.
 
 ## Job preempted
 
-Three mechanisms preempt a job: a scheduling round, a request through the API or the control plane, and run reconciliation. All three end the job with the same events through `createEventsForPreemptedJob`. When the scheduler setting `scheduling.awaitPodTermination` is true, the scheduler first requests the stop of the run, and emits these events after the pod stops. See [End after the pod stops](#end-after-the-pod-stops).
+Three mechanisms preempt a job: a scheduling round, a request through the API or the control plane, and run reconciliation. All three end the job with the same events through `createEventsForPreemptedJob`. A retry policy can queue the job again after the pod stops, see [End after the pod stops](#end-after-the-pod-stops). When the scheduler setting `scheduling.awaitPodTermination` is true, the scheduler first requests the stop of the run, and emits these events after the pod stops. See [End after the pod stops](#end-after-the-pod-stops).
 
 | Event             | Payload                                                                  |
 | ----------------- | ------------------------------------------------------------------------ |
@@ -674,16 +674,19 @@ sequenceDiagram
 
 **Stop detection.** On each `LeaseRequest`, the lease API tells the executor to cancel each listed run that has a stop request. The executor deletes the pod, and Kubernetes sends `SIGTERM` and waits for up to `terminationGracePeriodSeconds`. When the pod is gone, the executor removes the run from its state, so the next `LeaseRequest` does not list it. The lease API finds the runs of the executor that have a stop request, have no end time, and are not in the request. After it sends the response, it publishes `JobRunStopped` for each of these runs. A publish error does not fail the request, and the next request publishes the run again. The scheduler ingester writes the `Created` time of `JobRunStopped` to `runs.terminated_timestamp` when the run has no end time yet.
 
-**End.** On the next cycle, the scheduler ends each job in `Stopping` whose run has a stop time or is terminal. The job ends with the cause of the stop request, also when the executor reported a success or a failure of the run. The retry policies do not apply.
+**End.** On the next cycle, the scheduler ends each job in `Stopping` whose run has a stop time or is terminal. The job ends with the cause of the stop request, also when the executor reported a success or a failure of the run. For a preemption, the retry policy of the job then decides, as for a failure or a lease expiry. The preemption error has the category `preemption`, so a rule can match it, and the preempted run counts against the retry limits. A gang job, a fail-fast job, and a job without a policy end as preempted. A run that succeeded before its stop is not retried, because its work is done. A cancellation is never retried.
 
-| Cause          | Events                                                  | Watchers receive     |
-| -------------- | ------------------------------------------------------- | -------------------- |
-| `preemption`   | `JobRunPreempted`, `JobRunErrors`, `JobErrors`          | `JobPreemptedEvent`  |
-| `cancellation` | `JobRunCancelled`, `CancelledJob`                       | `JobCancelledEvent`  |
+| Cause                          | Events                                                                     | Watchers receive                          |
+| ------------------------------ | -------------------------------------------------------------------------- | ----------------------------------------- |
+| `preemption`, policy retries   | `JobRunPreempted`, `JobRunErrors`, `JobErrors` (Terminal=false), `ReprioritisedJob` when the requested priority differs, `JobRequeued` | `JobPreemptedEvent` (`Retryable` is true) |
+| `preemption`, no retry         | `JobRunPreempted`, `JobRunErrors`, `JobErrors`                             | `JobPreemptedEvent`                       |
+| `cancellation`                 | `JobRunCancelled`, `CancelledJob`                                          | `JobCancelledEvent`                       |
+
+When a policy decides, the preemption error of `JobErrors` names the policy in `retry_policy_name`. When the policy does not retry the job, the reason of the preemption error also gives the reason of the policy. When the policy retries the job, the scheduler also sets `retryable` on `JobRunPreempted`, because a job-level event of the same job can be in another message. A retried job is queued again, and its next run starts on a new lease.
 
 The run-level events carry the stored end time of the run. The job-level events carry the time of the cycle.
 
-When the executor of the run is stale, or has no row in the executors table, the scheduler ends the job at once with the cause of the stop request. A run without a stored end time ends at the time of the cycle.
+When the executor of the run is stale, or has no row in the executors table, the scheduler ends the job at once with the cause of the stop request, and the retry policy decides about a preemption in the same way. As for a lease expiry, that path applies no retry mutations, because a lost executor can hold many stopping jobs and each mutation costs a check of the job against the cluster. A run without a stored end time ends at the time of the cycle.
 
 Watchers receive no event for `JobRunStopRequested` and `JobRunStopped`. A request through the API gives `JobPreemptingEvent` or `JobCancellingEvent` when the server publishes the request. The terminal event comes after the pod stops. Lookout ignores both stop events, so the job keeps its state, for example `Running`, until the scheduler ends it.
 

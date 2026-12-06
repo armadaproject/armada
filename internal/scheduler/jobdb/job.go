@@ -902,12 +902,14 @@ func (job *Job) AllRuns() []*JobRun {
 // FailureCount returns the number of runs of this job that failed or were preempted. The retry engine charges this
 // count against the retry limits of a policy, so a retried preemption uses the same budget as a retried failure. The
 // scheduler marks a run failed in the cycle that preempts it, and failed or preempted after reconciliation, so the
-// count includes both states. A lease-returned run does not count, even when some containers of the job ran. The
-// count derives from run history, which keeps it correct across scheduler restarts.
+// count includes both states. A lease-returned run does not count, even when some containers of the job ran. A run
+// that the executor returned while its pod stopped for a preemption counts, because the preemption ended it. Its
+// preempted time shows this, because the reconciliation keeps only one terminal flag but keeps the time. The count
+// derives from run history, which keeps it correct across scheduler restarts.
 func (job *Job) FailureCount() uint32 {
 	count := uint32(0)
 	for _, run := range job.runsById {
-		if (run.failed || run.preempted) && !run.returned {
+		if (run.failed || run.preempted) && (!run.returned || run.preemptedTime != nil) {
 			count++
 		}
 	}

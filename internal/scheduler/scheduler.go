@@ -919,14 +919,33 @@ func createEventsForLeaseExpiredRetry(job *jobdb.Job, leaseExpiredError *armadae
 				},
 			},
 		},
-		{
-			Created: protoutil.ToTimestamp(time),
-			Event: &armadaevents.EventSequence_Event_JobRequeued{
-				JobRequeued: &armadaevents.JobRequeued{
-					JobId:                job.Id(),
-					SchedulingInfo:       internaltypes.ToSchedulerObjectsJobSchedulingInfo(job.JobSchedulingInfo()),
-					UpdateSequenceNumber: job.QueuedVersion(),
-				},
+		jobRequeuedEvent(job, protoutil.ToTimestamp(time)),
+	}
+}
+
+// jobRequeuedEvent returns the event that queues the job again with its scheduling info and queued version.
+func jobRequeuedEvent(job *jobdb.Job, created *types.Timestamp) *armadaevents.EventSequence_Event {
+	return &armadaevents.EventSequence_Event{
+		Created: created,
+		Event: &armadaevents.EventSequence_Event_JobRequeued{
+			JobRequeued: &armadaevents.JobRequeued{
+				JobId:                job.Id(),
+				SchedulingInfo:       internaltypes.ToSchedulerObjectsJobSchedulingInfo(job.JobSchedulingInfo()),
+				UpdateSequenceNumber: job.QueuedVersion(),
+			},
+		},
+	}
+}
+
+// reprioritisedJobEvent returns the event that gives the job its priority.
+func reprioritisedJobEvent(job *jobdb.Job, created *types.Timestamp) *armadaevents.EventSequence_Event {
+	return &armadaevents.EventSequence_Event{
+		Created: created,
+		Event: &armadaevents.EventSequence_Event_ReprioritisedJob{
+			ReprioritisedJob: &armadaevents.ReprioritisedJob{
+				JobId:     job.Id(),
+				Priority:  job.Priority(),
+				Requestor: ptr.Deref(job.ReprioritiseUser(), ""),
 			},
 		},
 	}
@@ -1184,6 +1203,48 @@ func (s *Scheduler) evaluateRetryPolicy(
 	return result, policyName, true
 }
 
+// applyRetryMutations prepares a job that a retry queues again. It returns false when the mutated job fits no node,
+// and for an engine retry it then records the reason in result.
+//
+// A memory bump grows the job before it re-enters the queue: the scheduling info aggregate for placement and
+// accounting, and the cumulative record the lease pipeline applies to the pod spec. Both change together or not at
+// all. If the bumped job fits no node, it fails terminally instead of queueing forever.
+//
+// Node anti-affinity steers a retry away from every node it failed on. The lease-return retry path always applies it.
+// Engine retries apply it only when the matched rule opts in via mutate.affinity.avoidSameNode, because the
+// schedulability probe costs a per-job SubmitChecker.Check, which is expensive under mass failure. An opted-in retry
+// behaves like a lease-return retry: the job fails if the anti-affinity makes it unschedulable.
+func (s *Scheduler) applyRetryMutations(ctx *armadacontext.Context, job *jobdb.Job, lastRun *jobdb.JobRun, result *retry.Result, engineDecided bool) (*jobdb.Job, bool, error) {
+	if memoryBump := result.Mutation.Resources.Memory; !memoryBump.IsZero() {
+		bumpedJob, schedulable, err := s.applyMemoryBumpIfSchedulable(ctx, job, memoryBump)
+		if err != nil {
+			return nil, false, errors.Errorf("unable to apply memory bump for job %s because %s", job.Id(), err)
+		}
+		if !schedulable {
+			result.Decision = retry.DecisionRetryUnschedulable
+			result.Reason = "retry granted, but the job grown by the rule's memory bump fits no node"
+			return job, false, nil
+		}
+		job = bumpedJob
+	}
+
+	if lastRun.RunAttempted() && (!engineDecided || result.Mutation.Affinity.AvoidSameNode) {
+		jobWithAntiAffinity, schedulable, err := s.addNodeAntiAffinitiesForAttemptedRunsIfSchedulable(ctx, job)
+		if err != nil {
+			return nil, false, errors.Errorf("unable to set node anti-affinity for job %s because %s", job.Id(), err)
+		}
+		if !schedulable {
+			if engineDecided {
+				result.Decision = retry.DecisionRetryUnschedulable
+				result.Reason = "retry granted, but no untried node fits the job"
+			}
+			return job, false, nil
+		}
+		job = jobWithAntiAffinity
+	}
+	return job, true, nil
+}
+
 // runErrorDetail renders the human-readable detail of a run error (the pod
 // message and per-container exit codes) so a policy-driven terminal failure
 // keeps the original cause instead of only the policy verdict. It returns an
@@ -1266,25 +1327,14 @@ func (s *Scheduler) generateUpdateMessagesFromJob(ctx *armadacontext.Context, jo
 
 	// The scheduler made its last decision about a job with a stop request. Only the stop of the run ends it.
 	if job.Stopping() {
-		return s.generateUpdateMessagesFromStoppingJob(job, txn)
+		return s.generateUpdateMessagesFromStoppingJob(ctx, job, queueRetryPolicies, txn)
 	}
 
 	origJob := job
 
 	if job.RequestedPriority() != job.Priority() {
 		job = job.WithPriority(job.RequestedPriority())
-		requestor := ptr.Deref(job.ReprioritiseUser(), "")
-		jobReprioritised := &armadaevents.EventSequence_Event{
-			Created: s.now(),
-			Event: &armadaevents.EventSequence_Event_ReprioritisedJob{
-				ReprioritisedJob: &armadaevents.ReprioritisedJob{
-					JobId:     job.Id(),
-					Priority:  job.Priority(),
-					Requestor: requestor,
-				},
-			},
-		}
-		events = append(events, jobReprioritised)
+		events = append(events, reprioritisedJobEvent(job, s.now()))
 	}
 
 	// Has the job been requested cancelled. If so, cancel the job
@@ -1343,46 +1393,11 @@ func (s *Scheduler) generateUpdateMessagesFromJob(ctx *armadacontext.Context, jo
 				}
 			}
 
-			// A memory bump grows the job before it re-enters the queue: the
-			// scheduling info aggregate for placement and accounting, and the
-			// cumulative record the lease pipeline applies to the pod spec.
-			// Both change together or not at all. If the bumped job fits no
-			// node, it fails terminally instead of queueing forever.
-			memoryBump := engineResult.Mutation.Resources.Memory
-			if requeueJob && !memoryBump.IsZero() {
-				bumpedJob, schedulable, err := s.applyMemoryBumpIfSchedulable(ctx, job, memoryBump)
+			if requeueJob {
+				var err error
+				job, requeueJob, err = s.applyRetryMutations(ctx, job, lastRun, &engineResult, engineDecided)
 				if err != nil {
-					return nil, errors.Errorf("unable to apply memory bump for job %s because %s", job.Id(), err)
-				}
-				if schedulable {
-					job = bumpedJob
-				} else {
-					requeueJob = false
-					engineResult.Decision = retry.DecisionRetryUnschedulable
-					engineResult.Reason = "retry granted, but the job grown by the rule's memory bump fits no node"
-				}
-			}
-
-			// Node anti-affinity steers a retry away from every node it failed
-			// on. The lease-return retry path always applies it. Engine retries
-			// apply it only when the matched rule opts in via
-			// mutate.affinity.avoidSameNode, because the schedulability probe
-			// costs a per-job SubmitChecker.Check, which is expensive under
-			// mass failure. An opted-in retry behaves like a lease-return
-			// retry: the job fails if the anti-affinity makes it unschedulable.
-			if requeueJob && lastRun.RunAttempted() && (!engineDecided || engineResult.Mutation.Affinity.AvoidSameNode) {
-				jobWithAntiAffinity, schedulable, err := s.addNodeAntiAffinitiesForAttemptedRunsIfSchedulable(ctx, job)
-				if err != nil {
-					return nil, errors.Errorf("unable to set node anti-affinity for job %s because %s", job.Id(), err)
-				}
-				if schedulable {
-					job = jobWithAntiAffinity
-				} else {
-					requeueJob = false
-					if engineDecided {
-						engineResult.Decision = retry.DecisionRetryUnschedulable
-						engineResult.Reason = "retry granted, but no untried node fits the job"
-					}
+					return nil, err
 				}
 			}
 
@@ -1418,18 +1433,7 @@ func (s *Scheduler) generateUpdateMessagesFromJob(ctx *armadacontext.Context, jo
 				job = job.WithQueued(true)
 				job = job.WithQueuedVersion(job.QueuedVersion() + 1)
 
-				requeueJobEvent := &armadaevents.EventSequence_Event{
-					Created: s.now(),
-					Event: &armadaevents.EventSequence_Event_JobRequeued{
-						JobRequeued: &armadaevents.JobRequeued{
-							JobId:                job.Id(),
-							SchedulingInfo:       internaltypes.ToSchedulerObjectsJobSchedulingInfo(job.JobSchedulingInfo()),
-							UpdateSequenceNumber: job.QueuedVersion(),
-						},
-					},
-				}
-
-				events = append(events, requeueJobEvent)
+				events = append(events, jobRequeuedEvent(job, s.now()))
 			} else {
 				if runError == nil {
 					return nil, errors.Errorf(
@@ -1497,7 +1501,9 @@ func (s *Scheduler) generateUpdateMessagesFromJob(ctx *armadacontext.Context, jo
 
 				events = append(events, jobErrors)
 			}
-		} else if lastRun.PreemptRequested() && job.PriorityClass().Preemptible {
+		} else if lastRun.PreemptRequested() && lastRun.StopRequest() == nil && job.PriorityClass().Preemptible {
+			// A stop request on the run shows that the scheduler already handled its preemption request. A retry queues the
+			// job again with that run as its latest run.
 			reason := "Preempted - preemption requested via API"
 			if lastRun.PreemptReason() != nil && *lastRun.PreemptReason() != "" {
 				reason = *lastRun.PreemptReason()
@@ -1553,14 +1559,17 @@ func (s *Scheduler) requestRunStop(job *jobdb.Job, stopRequest *jobdb.StopReques
 // is terminal. The job ends with the cause of the stop request, also when the run succeeds or fails.
 // A run on an executor without a database row never reports its stop, so its job ends at once.
 // This covers a stop request that arrives after the executor lost its row.
-func (s *Scheduler) generateUpdateMessagesFromStoppingJob(job *jobdb.Job, txn *jobdb.Txn) (*armadaevents.EventSequence, error) {
+func (s *Scheduler) generateUpdateMessagesFromStoppingJob(ctx *armadacontext.Context, job *jobdb.Job, queueRetryPolicies map[string]string, txn *jobdb.Txn) (*armadaevents.EventSequence, error) {
 	run := job.LatestRun()
 	_, executorHasRow := s.knownExecutors[run.Executor()]
 	executorLost := s.knownExecutors != nil && !executorHasRow
 	if run.TerminatedTime() == nil && !run.InTerminalState() && !executorLost {
 		return nil, nil
 	}
-	endedJob, sequence := s.endStoppedJob(job, s.clock.Now())
+	endedJob, sequence, err := s.endStoppedJob(ctx, job, s.clock.Now(), queueRetryPolicies, !executorLost)
+	if err != nil {
+		return nil, err
+	}
 	if err := txn.Upsert([]*jobdb.Job{endedJob}); err != nil {
 		return nil, err
 	}
@@ -1610,10 +1619,15 @@ func (s *Scheduler) cancelJob(job *jobdb.Job) (*jobdb.Job, []*armadaevents.Event
 	return job, events
 }
 
-// endStoppedJob ends a job with the cause of the stop request of its latest run. The retry policies do
-// not apply. The run-level events carry the stored end time of the run, and the job-level events carry
-// now. A run without a stored end time, for example on a lost executor, ends at now.
-func (s *Scheduler) endStoppedJob(job *jobdb.Job, now time.Time) (*jobdb.Job, *armadaevents.EventSequence) {
+// endStoppedJob ends the stop of the latest run of a job with the cause of its stop request. For a preemption,
+// the retry policy of the job decides, as for a failure or a lease expiry. A cancellation is never retried.
+// The run-level events carry the stored end time of the run, and the job-level events carry now.
+// A run without a stored end time, for example on a lost executor, ends at now.
+//
+// applyMutations is false when the executor of the run is stale or has no database row. Such a stop applies no
+// retry mutations, as for a lease expiry, because a lost executor can hold many stopping jobs and each mutation
+// costs a SubmitChecker call.
+func (s *Scheduler) endStoppedJob(ctx *armadacontext.Context, job *jobdb.Job, now time.Time, queueRetryPolicies map[string]string, applyMutations bool) (*jobdb.Job, *armadaevents.EventSequence, error) {
 	run := job.LatestRun()
 	stopRequest := run.StopRequest()
 	runEnd := now
@@ -1630,7 +1644,9 @@ func (s *Scheduler) endStoppedJob(job *jobdb.Job, now time.Time) (*jobdb.Job, *a
 		if preemptionType == "" {
 			preemptionType = schedulercontext.Unknown
 		}
-		job = job.WithFailed(true).WithUpdatedRun(run.WithoutTerminal().WithRunning(false).WithFailed(true).WithPreemptedTime(&runEnd))
+		// The JobRunErrors of the preemption marks the run attempted in the database. The retry gates read the
+		// flag in this cycle, before that write reaches the job database.
+		job = job.WithUpdatedRun(run.WithoutTerminal().WithRunning(false).WithFailed(true).WithAttempted(true).WithPreemptedTime(&runEnd))
 		sequence.UserId = stopRequest.Requestor
 		sequence.Events = createEventsForPreemptedJob(
 			job.Id(),
@@ -1643,8 +1659,50 @@ func (s *Scheduler) endStoppedJob(job *jobdb.Job, now time.Time) (*jobdb.Job, *a
 			now,
 		)
 		s.metrics.ReportJobPreemptedStateTransition(job, preemptionType)
-		s.shortJobPenalty.ReportFinishedJob(job)
-		return job, sequence
+
+		var runPreempted *armadaevents.JobRunPreempted
+		var jobError *armadaevents.Error
+		for _, event := range sequence.Events {
+			if preempted := event.GetJobRunPreempted(); preempted != nil {
+				runPreempted = preempted
+			}
+			if jobErrors := event.GetJobErrors(); jobErrors != nil {
+				jobError = jobErrors.Errors[0]
+			}
+		}
+		var retried bool
+		var policyName, policyReason string
+		// A job that a user cancelled while it stopped ends as preempted, because the user asked for it to end. A run
+		// that succeeded before its stop did its work, so a retry would run the job twice.
+		if !job.CancelRequested() && !job.CancelByJobsetRequested() && !run.Succeeded() {
+			var err error
+			job, retried, policyName, policyReason, err = s.retryPreemption(ctx, job, jobError, queueRetryPolicies, applyMutations)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		jobError.RetryPolicyName = policyName
+		if !retried {
+			// The error stays a JobRunPreemptedError, so the job ends as preempted, and its reason also shows why the
+			// policy did not retry the job.
+			if policyReason != "" {
+				preemptedError := jobError.GetJobRunPreemptedError()
+				preemptedError.Reason = fmt.Sprintf("%s\n\nRetry policy: %s", preemptedError.Reason, policyReason)
+			}
+			job = job.WithFailed(true)
+			s.shortJobPenalty.ReportFinishedJob(job)
+			return job, sequence, nil
+		}
+		jobError.Terminal = false
+		runPreempted.Retryable = true
+		// The scheduler does not reprioritise a job while it stops, so the job takes its requested priority here.
+		if job.RequestedPriority() != job.Priority() {
+			job = job.WithPriority(job.RequestedPriority())
+			sequence.Events = append(sequence.Events, reprioritisedJobEvent(job, protoutil.ToTimestamp(now)))
+		}
+		job = job.WithQueued(true).WithQueuedVersion(job.QueuedVersion() + 1)
+		sequence.Events = append(sequence.Events, jobRequeuedEvent(job, protoutil.ToTimestamp(now)))
+		return job, sequence, nil
 	}
 
 	// A run can be returned while its pod stops. A cancelled run cannot also be returned, so the end clears the flag.
@@ -1672,7 +1730,31 @@ func (s *Scheduler) endStoppedJob(job *jobdb.Job, now time.Time) (*jobdb.Job, *a
 		},
 	}
 	s.shortJobPenalty.ReportFinishedJob(job)
-	return job, sequence
+	return job, sequence, nil
+}
+
+// retryPreemption asks the retry policy of a job whether to retry a preemption. It returns the job to queue again when
+// the policy retries it. It also returns the name of the policy that decided and the reason of its decision, which are
+// empty when no policy decided. A preemption that no policy decides ends the job, as for a gang job, a fail-fast job,
+// or a job without a policy.
+func (s *Scheduler) retryPreemption(ctx *armadacontext.Context, job *jobdb.Job, preemptionError *armadaevents.Error, queueRetryPolicies map[string]string, applyMutations bool) (*jobdb.Job, bool, string, string, error) {
+	if !s.retryPolicyConfig.Enabled {
+		return job, false, "", "", nil
+	}
+	result, policyName, decided := s.evaluateRetryPolicy(ctx, job, preemptionError, queueRetryPolicies)
+	if !decided {
+		return job, false, "", "", nil
+	}
+	retried := result.ShouldRetry
+	if retried && applyMutations {
+		var err error
+		job, retried, err = s.applyRetryMutations(ctx, job, job.LatestRun(), &result, true)
+		if err != nil {
+			return nil, false, "", "", err
+		}
+	}
+	s.metrics.ReportRetryPolicyDecision(job, policyName, string(result.Decision))
+	return job, retried, policyName, result.Reason, nil
 }
 
 // expireJobsIfNecessary ends the jobs that run on stale executors, and generates an EventSequence for each job.
@@ -1731,7 +1813,10 @@ func (s *Scheduler) expireJobsIfNecessary(ctx *armadacontext.Context, txn *jobdb
 		if job.Stopping() {
 			if _, ok := heartbeatTimes[run.Executor()]; !ok || staleExecutors[run.Executor()] {
 				ctx.Warnf("Ending job %s with a stop request as it is running on lost executor %s", job.Id(), run.Executor())
-				endedJob, sequence := s.endStoppedJob(job, s.clock.Now())
+				endedJob, sequence, err := s.endStoppedJob(ctx, job, s.clock.Now(), queueRetryPolicies, false)
+				if err != nil {
+					return nil, err
+				}
 				jobsToUpdate = append(jobsToUpdate, endedJob)
 				events = append(events, sequence)
 				continue
