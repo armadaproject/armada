@@ -289,7 +289,7 @@ Run-level events describe what happened to one run.
 | `JobRunRunning`             | executor              | pod identity, node name, pod number, pool, start-up info                 |
 | `JobRunSucceeded`           | executor              | pod identity, node name, pod number                                      |
 | `JobRunErrors`              | executor or scheduler | one or more [`Error` values](#error-values)                              |
-| `JobRunPreempted`           | scheduler             | preempted run ID, preempted job ID, preempting job ID, reason, requestor |
+| `JobRunPreempted`           | scheduler             | preempted run ID, preempted job ID, preempting job ID, reason, requestor, retryable |
 | `JobRunCancelled`           | scheduler             | run ID, job ID, cancel reason, requestor                                 |
 | `JobRunTerminatedDebugInfo` | executor              | run ID, job ID, debug message                                            |
 | `StandaloneIngressInfo`     | executor              | pod identity, ingress addresses                                          |
@@ -341,7 +341,7 @@ Watchers receive external API events. The event ingester writes a filtered copy 
 | `CancelJob`                 | `JobCancellingEvent`                              |                                                                          |
 | `CancelledJob`              | `JobCancelledEvent`                               |                                                                          |
 | `JobPreemptionRequested`    | `JobPreemptingEvent`                              |                                                                          |
-| `JobRunPreempted`           | `JobPreemptedEvent`                               | The terminal event of a preempted job.                                   |
+| `JobRunPreempted`           | `JobPreemptedEvent`                               | `Retryable` copies `retryable` of `JobRunPreempted`. When it is false, the event is the terminal event of the job. |
 | `ReprioritiseJob`           | `JobReprioritizingEvent`                          |                                                                          |
 | `ReprioritisedJob`          | `JobReprioritizedEvent`                           |                                                                          |
 | `ResourceUtilisation`       | `JobUtilisationEvent`                             |                                                                          |
@@ -357,7 +357,7 @@ Watchers receive external API events. The event ingester writes a filtered copy 
 | `JobRunStopped`             | (none)                                            |                                                                          |
 | `ReprioritiseJobSet`        | (none)                                            |                                                                          |
 
-Watchers see the outcome of a job only when the scheduler emits the job-level event. A preemption is the exception: `JobPreemptedEvent` comes from the run-level `JobRunPreempted`, which the scheduler emits together with `JobErrors`. Lookout updates the run state from the run-level events. It sets the job state to `Leased`, `Pending`, or `Running` from `JobRunLeased`, `JobRunAssigned`, and `JobRunRunning`, and sets `Queued` and the terminal job states from the job-level events.
+Watchers see the outcome of a job only when the scheduler emits the job-level event. A preemption is the exception: `JobPreemptedEvent` comes from the run-level `JobRunPreempted`, which the scheduler emits in the same sequence as `JobErrors`. The scheduler sets `retryable` on `JobRunPreempted` when a retry policy retries the job, and the server copies it to `JobPreemptedEvent`. Lookout updates the run state from the run-level events. It sets the job state to `Leased`, `Pending`, or `Running` from `JobRunLeased`, `JobRunAssigned`, and `JobRunRunning`, and sets `Queued` and the terminal job states from the job-level events.
 
 ## Job failed
 
