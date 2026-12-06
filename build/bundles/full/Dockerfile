@@ -2,6 +2,8 @@ ARG NODE_BUILD_IMAGE=node:22.12-bullseye
 ARG OPENAPI_BUILD_IMAGE=openapitools/openapi-generator-cli:v5.4.0
 ARG BASE_IMAGE=alpine:3.21.3
 
+FROM scratch AS lookout-yarn-cache
+
 FROM ${OPENAPI_BUILD_IMAGE} AS OPENAPI
 LABEL org.opencontainers.image.title=armada-full-bundle
 LABEL org.opencontainers.image.description="Armada Full Bundle"
@@ -16,7 +18,8 @@ RUN ./project/internal/lookoutui/openapi.sh
 FROM ${NODE_BUILD_IMAGE} AS NODE
 COPY --from=OPENAPI /project/internal/lookoutui /lookoutui/
 WORKDIR /lookoutui
-RUN yarn install --immutable
+RUN --mount=type=cache,from=lookout-yarn-cache,target=/yarn-cache,sharing=locked \
+    YARN_CACHE_FOLDER=/yarn-cache yarn install --immutable
 ARG VITE_APP_VERSION=dev
 ARG VITE_APP_COMMIT=unknown
 ARG VITE_APP_BUILD_TIME=unknown

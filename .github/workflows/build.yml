@@ -5,11 +5,11 @@ on:
 
 jobs:
   prepare:
-    name: Prepare Docker images (${{ matrix.builder }})
+    name: Prepare Docker images (${{ matrix.cache }})
     strategy:
       fail-fast: false
       matrix:
-        builder: [container, engine]
+        cache: [cold, yarn]
     runs-on: ubuntu-latest-16-cores
     if: github.repository_owner == 'armadaproject'
     steps:
@@ -50,12 +50,26 @@ jobs:
           restore-keys: ${{ steps.integration-seed.outputs.previous }}
 
       - name: Set up Docker Buildx
-        if: matrix.builder == 'container'
         id: buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           # This GitHub-hosted runner is discarded after the job.
           cleanup: false
+
+      - name: Locate the master Yarn cache
+        id: yarn
+        if: matrix.cache == 'yarn'
+        run: |
+          echo "path=$HOME/.cache/yarn/v6" >> "$GITHUB_OUTPUT"
+          echo "architecture=${RUNNER_ARCH,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the Lookout Yarn cache
+        if: matrix.cache == 'yarn'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        with:
+          path: ${{ steps.yarn.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ steps.yarn.outputs.architecture }}-yarn-${{ hashFiles('internal/lookoutui/yarn.lock') }}
+          fail-on-cache-miss: true
 
       - name: Record per-image BuildKit output
         shell: bash
@@ -73,7 +87,10 @@ jobs:
                 tag=${args[i+1]##*/}
                 trace="$RUNNER_TEMP/docker-trace/${tag%%:*}.log"
                 date +%s.%N > "$trace.time"
-                BUILDKIT_PROGRESS=plain "$PROBE_DOCKER" "$@" 2>&1 | tee "$trace"
+                if [[ -n ${LOOKOUT_YARN_CACHE_CONTEXT:-} && ( "$tag" == armada-lookout:* || "$tag" == armada-full-bundle:* ) ]]; then
+                  args+=("--build-context=lookout-yarn-cache=$LOOKOUT_YARN_CACHE_CONTEXT")
+                fi
+                BUILDKIT_PROGRESS=plain "$PROBE_DOCKER" "${args[@]}" 2>&1 | tee "$trace"
                 result=$?
                 date +%s.%N >> "$trace.time"
                 exit "$result"
@@ -89,7 +106,7 @@ jobs:
           python3 - <<'PYCODE'
           import os
           from pathlib import Path
-          config = Path(".goreleaser.yml").read_text().replace("{{.Date}}", "{{.CommitDate}}")
+          config = Path(".goreleaser.yml").read_text().replace("{{.Date}}", "{{.CommitDate}}").replace("{{ .Date }}", "{{ .CommitDate }}")
           for entry in ("armada-load-tester", "testsuite", "fakeexecutor"):
               main = f"    main: ./cmd/{entry}/main.go\n"
               flags = "    ldflags:\n      - -s -w -X main.version={{.Version}} -X main.commit={{.Commit}} -X main.date={{.CommitDate}} -X main.builtBy=goreleaser\n"
@@ -104,6 +121,7 @@ jobs:
           version: v2.8.1
           args: release --snapshot --skip=sbom,sign --clean --config ${{ runner.temp }}/docker-benchmark-goreleaser.yml
         env:
+          LOOKOUT_YARN_CACHE_CONTEXT: "${{ matrix.cache == 'yarn' && '/home/runner/.cache/yarn' || '' }}"
           DOCKER_REPO: "gresearch"
           GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}"
           DOCKER_BUILDX_BUILDER: "${{ steps.buildx.outputs.name || 'default' }}"
@@ -157,7 +175,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: docker-probe-${{ matrix.builder }}
+          name: docker-probe-${{ matrix.cache }}
           path: ${{ runner.temp }}/docker-trace/
           if-no-files-found: error
 
