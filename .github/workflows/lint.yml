@@ -44,11 +44,39 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Go
+        id: setup-go
         uses: ./.github/actions/setup-go-cache
         with:
           cache-prefix: go-lint
 
+      - name: Compute reusable unit-test build cache keys
+        id: unit-seed
+        shell: bash
+        env:
+          GO_VERSION: ${{ steps.setup-go.outputs.go-version }}
+          GO_SUM_HASH: ${{ hashFiles('go.sum') }}
+        run: |
+          : "${GO_VERSION:?}" "${GO_SUM_HASH:?}"
+          day=$((24 * 60 * 60))
+          period=$((3 * day))
+          now=$(date -u +%s)
+          bucket=$((now / period))
+          # Match the cache published by the Go unit job on master.
+          prefix="go-unit-tests-refresh-v1-${RUNNER_OS}-${RUNNER_ARCH}-go-${GO_VERSION}-mod-${GO_SUM_HASH}"
+          echo "current=${prefix}-utc3d-${bucket}-cache" >> "$GITHUB_OUTPUT"
+          if (( now % period < 2 * day )); then
+            echo "previous=${prefix}-utc3d-$((bucket - 1))-cache" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Reuse Go unit-test build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        with:
+          path: ${{ steps.setup-go.outputs.build-cache-path }}
+          key: ${{ steps.unit-seed.outputs.current }}
+          restore-keys: ${{ steps.unit-seed.outputs.previous }}
+
       - name: Lint using golangci-lint
+        id: lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.14.0
@@ -57,18 +85,26 @@ jobs:
           # it can mean releases which do a full lint fail resulting in a failed release.
           # The performance improvement on PR is negligible considering the other much longer checks we run
           only-new-issues: false
-          args: --timeout=10m --issues-exit-code=1 ./...
+          args: >-
+            --timeout=10m --issues-exit-code=1
+            --output.text.path=stdout --output.tab.path=lint_results.txt ./...
 
-      - name: Generating Golang lint results as summary
-        if: ${{ always() }}
+      - name: Publish Go lint summary
+        if: always()
+        env:
+          LINT_OUTCOME: ${{ steps.lint.outcome }}
         run: |
-          golangci-lint run > lint_results.txt || true
-          lint_results=$(cat lint_results.txt)
-          echo -e "## 🪧 Go Lint Results\n" >> $GITHUB_STEP_SUMMARY
-          if [ -z "$lint_results" ]; then
-            echo -e "### No Lint Issues found.\n" >> $GITHUB_STEP_SUMMARY
-          else
-              echo -e "###  List of Lint Issues \n" >> $GITHUB_STEP_SUMMARY
-              echo -e "${lint_results}" >> $GITHUB_STEP_SUMMARY
-          fi
+          {
+            echo "## Go lint results"
+            echo
+            if [[ -s lint_results.txt ]]; then
+              echo '~~~text'
+              cat lint_results.txt
+              echo '~~~'
+            elif [[ "$LINT_OUTCOME" == success ]]; then
+              echo "No lint issues found."
+            else
+              echo "No issue report was produced. See the Go lint step."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
         continue-on-error: true
