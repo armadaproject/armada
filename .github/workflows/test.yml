@@ -84,6 +84,9 @@ jobs:
 
       - name: Unit Tests
         id: unit_test
+        env:
+          ARMADA_TEST_PACKAGE_PARALLELISM: "4"
+          GOMAXPROCS: "4"
         run: go run github.com/magefile/mage@v1.17.2 -v tests
 
       - name: Upload Test Reports Artifacts
