@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/apache/pulsar-client-go/pulsar"
@@ -131,6 +132,7 @@ type mockPulsarConsumer struct {
 
 func newMockPulsarConsumer(t *testing.T, messages []pulsar.Message, cancelFn func()) *mockPulsarConsumer {
 	receiveChan := make(chan pulsar.ConsumerMessage, len(messages))
+	t.Cleanup(func() { close(receiveChan) })
 	consumer := &mockPulsarConsumer{
 		messages:    messages,
 		acked:       make(map[pulsar.MessageID]bool),
@@ -247,49 +249,53 @@ func (s *simpleControlPlaneEventConverter) Convert(_ *armadacontext.Context, msg
 }
 
 func TestRun_ControlPlaneEvents_HappyPath_SingleMessage(t *testing.T) {
-	ctx, cancel := armadacontext.WithDeadline(armadacontext.Background(), time.Now().Add(10*time.Second))
-	messages := []pulsar.Message{
-		pulsarutils.NewPulsarMessage(1, baseTime, marshal(t, f.UpsertExecutorSettingsCordon)),
-	}
-	mockConsumer := newMockPulsarConsumer(t, messages, cancel)
-	converter := newSimpleControlPlaneEventConverter(t)
-	sink := newSimpleSink(t)
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := armadacontext.WithDeadline(armadacontext.Background(), time.Now().Add(10*time.Second))
+		messages := []pulsar.Message{
+			pulsarutils.NewPulsarMessage(1, baseTime, marshal(t, f.UpsertExecutorSettingsCordon)),
+		}
+		mockConsumer := newMockPulsarConsumer(t, messages, cancel)
+		converter := newSimpleControlPlaneEventConverter(t)
+		sink := newSimpleSink(t)
 
-	pipeline := testControlPlaneEventsPipeline(mockConsumer, converter, sink)
+		pipeline := testControlPlaneEventsPipeline(mockConsumer, converter, sink)
 
-	start := time.Now()
-	err := pipeline.Run(ctx)
-	assert.NoError(t, err)
-	elapsed := time.Since(start)
-	assert.LessOrEqual(t, elapsed, batchDuration*2)
+		start := time.Now()
+		err := pipeline.Run(ctx)
+		assert.NoError(t, err)
+		elapsed := time.Since(start)
+		assert.LessOrEqual(t, elapsed, batchDuration*2)
 
-	mockConsumer.assertDidAck(messages)
-	sink.assertDidProcess(messages)
-	sink.assertProcessedMessageCount(len(messages))
+		mockConsumer.assertDidAck(messages)
+		sink.assertDidProcess(messages)
+		sink.assertProcessedMessageCount(len(messages))
+	})
 }
 
 func TestRun_ControlPlaneEvents_HappyPath_MultipleMessages(t *testing.T) {
-	ctx, cancel := armadacontext.WithDeadline(armadacontext.Background(), time.Now().Add(10*time.Second))
-	messages := []pulsar.Message{
-		pulsarutils.NewPulsarMessage(1, baseTime, marshal(t, f.UpsertExecutorSettingsCordon)),
-		pulsarutils.NewPulsarMessage(2, baseTime.Add(1*time.Second), marshal(t, f.UpsertExecutorSettingsUncordon)),
-		pulsarutils.NewPulsarMessage(3, baseTime.Add(2*time.Second), marshal(t, f.DeleteExecutorSettings)),
-	}
-	mockConsumer := newMockPulsarConsumer(t, messages, cancel)
-	converter := newSimpleControlPlaneEventConverter(t)
-	sink := newSimpleSink(t)
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := armadacontext.WithDeadline(armadacontext.Background(), time.Now().Add(10*time.Second))
+		messages := []pulsar.Message{
+			pulsarutils.NewPulsarMessage(1, baseTime, marshal(t, f.UpsertExecutorSettingsCordon)),
+			pulsarutils.NewPulsarMessage(2, baseTime.Add(1*time.Second), marshal(t, f.UpsertExecutorSettingsUncordon)),
+			pulsarutils.NewPulsarMessage(3, baseTime.Add(2*time.Second), marshal(t, f.DeleteExecutorSettings)),
+		}
+		mockConsumer := newMockPulsarConsumer(t, messages, cancel)
+		converter := newSimpleControlPlaneEventConverter(t)
+		sink := newSimpleSink(t)
 
-	pipeline := testControlPlaneEventsPipeline(mockConsumer, converter, sink)
+		pipeline := testControlPlaneEventsPipeline(mockConsumer, converter, sink)
 
-	start := time.Now()
-	err := pipeline.Run(ctx)
-	assert.NoError(t, err)
-	elapsed := time.Since(start)
-	assert.LessOrEqual(t, elapsed, batchDuration*2)
+		start := time.Now()
+		err := pipeline.Run(ctx)
+		assert.NoError(t, err)
+		elapsed := time.Since(start)
+		assert.LessOrEqual(t, elapsed, batchDuration*2)
 
-	mockConsumer.assertDidAck(messages)
-	sink.assertDidProcess(messages)
-	sink.assertProcessedMessageCount(len(messages))
+		mockConsumer.assertDidAck(messages)
+		sink.assertDidProcess(messages)
+		sink.assertProcessedMessageCount(len(messages))
+	})
 }
 
 func TestRun_ControlPlaneEvents_LimitsProcessingBatchSize(t *testing.T) {
@@ -313,35 +319,37 @@ func TestRun_ControlPlaneEvents_LimitsProcessingBatchSize(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			ctx, cancel := armadacontext.WithDeadline(armadacontext.Background(), time.Now().Add(10*time.Second))
-			messages := []pulsar.Message{}
-			for i := 0; i < tc.numberOfMessages; i++ {
-				messages = append(messages, pulsarutils.NewPulsarMessage(i, baseTime, marshal(t, f.UpsertExecutorSettingsCordon)))
-			}
-			mockConsumer := newMockPulsarConsumer(t, messages, cancel)
-			converter := newSimpleControlPlaneEventConverter(t)
-			sink := newSimpleSink(t)
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := armadacontext.WithDeadline(armadacontext.Background(), time.Now().Add(10*time.Second))
+				messages := []pulsar.Message{}
+				for i := 0; i < tc.numberOfMessages; i++ {
+					messages = append(messages, pulsarutils.NewPulsarMessage(i, baseTime, marshal(t, f.UpsertExecutorSettingsCordon)))
+				}
+				mockConsumer := newMockPulsarConsumer(t, messages, cancel)
+				converter := newSimpleControlPlaneEventConverter(t)
+				sink := newSimpleSink(t)
 
-			pipeline := testControlPlaneEventsPipeline(mockConsumer, converter, sink)
-			// Should limit batches of event sequences based on batch size
-			pipeline.pulsarBatchSize = tc.batchSize
+				pipeline := testControlPlaneEventsPipeline(mockConsumer, converter, sink)
+				// Should limit batches of event sequences based on batch size
+				pipeline.pulsarBatchSize = tc.batchSize
 
-			start := time.Now()
-			err := pipeline.Run(ctx)
-			assert.NoError(t, err)
-			elapsed := time.Since(start)
-			expectedMaximumDuration := time.Duration(tc.expectedNumberOfBatchesProcessed) * batchDuration
+				start := time.Now()
+				err := pipeline.Run(ctx)
+				assert.NoError(t, err)
+				elapsed := time.Since(start)
+				expectedMaximumDuration := time.Duration(tc.expectedNumberOfBatchesProcessed) * batchDuration
 
-			assert.LessOrEqual(t, elapsed, expectedMaximumDuration)
-			mockConsumer.assertDidAck(messages)
-			assert.Len(t, converter.calls, tc.expectedNumberOfBatchesProcessed)
-			for _, call := range converter.calls {
-				eventCount := len(call.Events)
-				// BatchSize can be exceeded by one message
-				assert.True(t, eventCount < tc.batchSize+1)
-			}
-			sink.assertDidProcess(messages)
-			sink.assertProcessedMessageCount(len(messages))
+				assert.LessOrEqual(t, elapsed, expectedMaximumDuration)
+				mockConsumer.assertDidAck(messages)
+				assert.Len(t, converter.calls, tc.expectedNumberOfBatchesProcessed)
+				for _, call := range converter.calls {
+					eventCount := len(call.Events)
+					// BatchSize can be exceeded by one message
+					assert.True(t, eventCount < tc.batchSize+1)
+				}
+				sink.assertDidProcess(messages)
+				sink.assertProcessedMessageCount(len(messages))
+			})
 		})
 	}
 }
@@ -426,83 +434,89 @@ func (s *erroringSink) callCount() int {
 }
 
 func TestRun_ContextCanceled_StopsProcessingWithoutAcking(t *testing.T) {
-	ctx, cancel := armadacontext.WithCancel(armadacontext.Background())
-	defer cancel()
-	messages := []pulsar.Message{
-		pulsarutils.NewPulsarMessage(1, baseTime, marshal(t, succeeded)),
-	}
-	// Since the sink always errors with context.Canceled, the mock consumer's AckID is never
-	// called, so nothing will cancel the context on our behalf. We do it ourselves once the sink
-	// has been invoked, mirroring what happens when the caller's context is cancelled during shutdown.
-	sink := &erroringSink{err: context.Canceled}
-	mockConsumer := newMockPulsarConsumer(t, messages, func() {})
-	converter := newSimpleEventSequenceConverter(t)
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := armadacontext.WithCancel(armadacontext.Background())
+		defer cancel()
+		messages := []pulsar.Message{
+			pulsarutils.NewPulsarMessage(1, baseTime, marshal(t, succeeded)),
+		}
+		// Since the sink always errors with context.Canceled, the mock consumer's AckID is never
+		// called, so nothing will cancel the context on our behalf. We do it ourselves once the sink
+		// has been invoked, mirroring what happens when the caller's context is cancelled during shutdown.
+		sink := &erroringSink{err: context.Canceled}
+		mockConsumer := newMockPulsarConsumer(t, messages, func() {})
+		converter := newSimpleEventSequenceConverter(t)
 
-	pipeline := testJobSetEventsPipeline(mockConsumer, converter, sink)
-	pipeline.pulsarBatchDuration = 10 * time.Millisecond
+		pipeline := testJobSetEventsPipeline(mockConsumer, converter, sink)
+		pipeline.pulsarBatchDuration = 10 * time.Millisecond
 
-	done := make(chan error, 1)
-	go func() {
-		done <- pipeline.Run(ctx)
-	}()
+		done := make(chan error, 1)
+		go func() {
+			done <- pipeline.Run(ctx)
+		}()
 
-	assert.Eventually(t, func() bool { return sink.callCount() > 0 }, 5*time.Second, 10*time.Millisecond)
-	cancel()
+		assert.Eventually(t, func() bool { return sink.callCount() > 0 }, 5*time.Second, 10*time.Millisecond)
+		cancel()
 
-	select {
-	case err := <-done:
-		assert.NoError(t, err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("pipeline did not stop processing after sink returned context.Canceled")
-	}
+		select {
+		case err := <-done:
+			assert.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("pipeline did not stop processing after sink returned context.Canceled")
+		}
 
-	assert.Empty(t, mockConsumer.acked)
+		assert.Empty(t, mockConsumer.acked)
+	})
 }
 
 func TestRun_JobSetEvents_HappyPath_SingleMessage(t *testing.T) {
-	ctx, cancel := armadacontext.WithDeadline(armadacontext.Background(), time.Now().Add(10*time.Second))
-	messages := []pulsar.Message{
-		pulsarutils.NewPulsarMessage(1, baseTime, marshal(t, succeeded)),
-	}
-	mockConsumer := newMockPulsarConsumer(t, messages, cancel)
-	converter := newSimpleEventSequenceConverter(t)
-	sink := newSimpleSink(t)
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := armadacontext.WithDeadline(armadacontext.Background(), time.Now().Add(10*time.Second))
+		messages := []pulsar.Message{
+			pulsarutils.NewPulsarMessage(1, baseTime, marshal(t, succeeded)),
+		}
+		mockConsumer := newMockPulsarConsumer(t, messages, cancel)
+		converter := newSimpleEventSequenceConverter(t)
+		sink := newSimpleSink(t)
 
-	pipeline := testJobSetEventsPipeline(mockConsumer, converter, sink)
+		pipeline := testJobSetEventsPipeline(mockConsumer, converter, sink)
 
-	start := time.Now()
-	err := pipeline.Run(ctx)
-	assert.NoError(t, err)
-	elapsed := time.Since(start)
-	assert.LessOrEqual(t, elapsed, batchDuration*2)
+		start := time.Now()
+		err := pipeline.Run(ctx)
+		assert.NoError(t, err)
+		elapsed := time.Since(start)
+		assert.LessOrEqual(t, elapsed, batchDuration*2)
 
-	mockConsumer.assertDidAck(messages)
-	sink.assertDidProcess(messages)
-	sink.assertProcessedMessageCount(len(messages))
+		mockConsumer.assertDidAck(messages)
+		sink.assertDidProcess(messages)
+		sink.assertProcessedMessageCount(len(messages))
+	})
 }
 
 func TestRun_JobSetEvents_HappyPath_MultipleMessages(t *testing.T) {
-	ctx, cancel := armadacontext.WithDeadline(armadacontext.Background(), time.Now().Add(10*time.Second))
-	messages := []pulsar.Message{
-		pulsarutils.NewPulsarMessage(1, baseTime, marshal(t, succeeded)),
-		pulsarutils.NewPulsarMessage(2, baseTime.Add(1*time.Second), marshal(t, pendingAndRunning)),
-		pulsarutils.NewPulsarMessage(3, baseTime.Add(2*time.Second), marshal(t, failed)),
-	}
-	mockConsumer := newMockPulsarConsumer(t, messages, cancel)
-	converter := newSimpleEventSequenceConverter(t)
-	sink := newSimpleSink(t)
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := armadacontext.WithDeadline(armadacontext.Background(), time.Now().Add(10*time.Second))
+		messages := []pulsar.Message{
+			pulsarutils.NewPulsarMessage(1, baseTime, marshal(t, succeeded)),
+			pulsarutils.NewPulsarMessage(2, baseTime.Add(1*time.Second), marshal(t, pendingAndRunning)),
+			pulsarutils.NewPulsarMessage(3, baseTime.Add(2*time.Second), marshal(t, failed)),
+		}
+		mockConsumer := newMockPulsarConsumer(t, messages, cancel)
+		converter := newSimpleEventSequenceConverter(t)
+		sink := newSimpleSink(t)
 
-	pipeline := testJobSetEventsPipeline(mockConsumer, converter, sink)
+		pipeline := testJobSetEventsPipeline(mockConsumer, converter, sink)
 
-	start := time.Now()
-	err := pipeline.Run(ctx)
-	assert.NoError(t, err)
-	elapsed := time.Since(start)
-	assert.LessOrEqual(t, elapsed, batchDuration*2)
+		start := time.Now()
+		err := pipeline.Run(ctx)
+		assert.NoError(t, err)
+		elapsed := time.Since(start)
+		assert.LessOrEqual(t, elapsed, batchDuration*2)
 
-	mockConsumer.assertDidAck(messages)
-	sink.assertDidProcess(messages)
-	sink.assertProcessedMessageCount(len(messages))
+		mockConsumer.assertDidAck(messages)
+		sink.assertDidProcess(messages)
+		sink.assertProcessedMessageCount(len(messages))
+	})
 }
 
 func TestRun_JobSetEvents_LimitsProcessingBatchSize(t *testing.T) {
@@ -529,96 +543,100 @@ func TestRun_JobSetEvents_LimitsProcessingBatchSize(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			ctx, cancel := armadacontext.WithDeadline(armadacontext.Background(), time.Now().Add(10*time.Second))
-			messages := []pulsar.Message{}
-			for i := 0; i < tc.numberOfMessages; i++ {
-				messages = append(messages, pulsarutils.NewPulsarMessage(i, baseTime, marshal(t, generateEventSequence(tc.numberOfEventsPerMessage))))
-			}
-			mockConsumer := newMockPulsarConsumer(t, messages, cancel)
-			converter := newSimpleEventSequenceConverter(t)
-			sink := newSimpleSink(t)
-
-			pipeline := testJobSetEventsPipeline(mockConsumer, converter, sink)
-			// Should limit batches of event sequences based on batch size
-			pipeline.pulsarBatchSize = tc.batchSize
-
-			start := time.Now()
-			err := pipeline.Run(ctx)
-			assert.NoError(t, err)
-			elapsed := time.Since(start)
-			expectedMaximumDuration := time.Duration(tc.expectedNumberOfBatchesProcessed) * batchDuration
-
-			assert.LessOrEqual(t, elapsed, expectedMaximumDuration)
-			mockConsumer.assertDidAck(messages)
-			assert.Len(t, converter.calls, tc.expectedNumberOfBatchesProcessed)
-			for _, call := range converter.calls {
-				eventCount := 0
-				for _, seq := range call.Events {
-					eventCount += len(seq.Events)
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := armadacontext.WithDeadline(armadacontext.Background(), time.Now().Add(10*time.Second))
+				messages := []pulsar.Message{}
+				for i := 0; i < tc.numberOfMessages; i++ {
+					messages = append(messages, pulsarutils.NewPulsarMessage(i, baseTime, marshal(t, generateEventSequence(tc.numberOfEventsPerMessage))))
 				}
-				// BatchSize can be exceeded by one message, so at most the number of events in a single message
-				assert.True(t, eventCount < tc.batchSize+tc.numberOfEventsPerMessage)
-			}
-			sink.assertDidProcess(messages)
-			sink.assertProcessedMessageCount(len(messages))
+				mockConsumer := newMockPulsarConsumer(t, messages, cancel)
+				converter := newSimpleEventSequenceConverter(t)
+				sink := newSimpleSink(t)
+
+				pipeline := testJobSetEventsPipeline(mockConsumer, converter, sink)
+				// Should limit batches of event sequences based on batch size
+				pipeline.pulsarBatchSize = tc.batchSize
+
+				start := time.Now()
+				err := pipeline.Run(ctx)
+				assert.NoError(t, err)
+				elapsed := time.Since(start)
+				expectedMaximumDuration := time.Duration(tc.expectedNumberOfBatchesProcessed) * batchDuration
+
+				assert.LessOrEqual(t, elapsed, expectedMaximumDuration)
+				mockConsumer.assertDidAck(messages)
+				assert.Len(t, converter.calls, tc.expectedNumberOfBatchesProcessed)
+				for _, call := range converter.calls {
+					eventCount := 0
+					for _, seq := range call.Events {
+						eventCount += len(seq.Events)
+					}
+					// BatchSize can be exceeded by one message, so at most the number of events in a single message
+					assert.True(t, eventCount < tc.batchSize+tc.numberOfEventsPerMessage)
+				}
+				sink.assertDidProcess(messages)
+				sink.assertProcessedMessageCount(len(messages))
+			})
 		})
 	}
 }
 
 // This will become a more common use case - multiple ingesters ingesting into the same sink
 func TestRun_MultipleSimultaneousIngesters(t *testing.T) {
-	jsCtx, jsCancel := armadacontext.WithDeadline(armadacontext.Background(), time.Now().Add(10*time.Second))
-	cpCtx, cpCancel := armadacontext.WithDeadline(armadacontext.Background(), time.Now().Add(10*time.Second))
-	jobSetMessages := []pulsar.Message{
-		pulsarutils.NewPulsarMessage(1, baseTime, marshal(t, succeeded)),
-		pulsarutils.NewPulsarMessage(2, baseTime.Add(1*time.Second), marshal(t, pendingAndRunning)),
-		pulsarutils.NewPulsarMessage(3, baseTime.Add(2*time.Second), marshal(t, failed)),
-	}
-	controlPlaneMessages := []pulsar.Message{
-		pulsarutils.NewPulsarMessage(4, baseTime, marshal(t, f.UpsertExecutorSettingsCordon)),
-		pulsarutils.NewPulsarMessage(5, baseTime.Add(1*time.Second), marshal(t, f.UpsertExecutorSettingsUncordon)),
-		pulsarutils.NewPulsarMessage(6, baseTime.Add(2*time.Second), marshal(t, f.DeleteExecutorSettings)),
-	}
-	mockJobSetEventsConsumer := newMockPulsarConsumer(t, jobSetMessages, jsCancel)
-	mockControlPlaneEventsConsumer := newMockPulsarConsumer(t, controlPlaneMessages, cpCancel)
+	synctest.Test(t, func(t *testing.T) {
+		jsCtx, jsCancel := armadacontext.WithDeadline(armadacontext.Background(), time.Now().Add(10*time.Second))
+		cpCtx, cpCancel := armadacontext.WithDeadline(armadacontext.Background(), time.Now().Add(10*time.Second))
+		jobSetMessages := []pulsar.Message{
+			pulsarutils.NewPulsarMessage(1, baseTime, marshal(t, succeeded)),
+			pulsarutils.NewPulsarMessage(2, baseTime.Add(1*time.Second), marshal(t, pendingAndRunning)),
+			pulsarutils.NewPulsarMessage(3, baseTime.Add(2*time.Second), marshal(t, failed)),
+		}
+		controlPlaneMessages := []pulsar.Message{
+			pulsarutils.NewPulsarMessage(4, baseTime, marshal(t, f.UpsertExecutorSettingsCordon)),
+			pulsarutils.NewPulsarMessage(5, baseTime.Add(1*time.Second), marshal(t, f.UpsertExecutorSettingsUncordon)),
+			pulsarutils.NewPulsarMessage(6, baseTime.Add(2*time.Second), marshal(t, f.DeleteExecutorSettings)),
+		}
+		mockJobSetEventsConsumer := newMockPulsarConsumer(t, jobSetMessages, jsCancel)
+		mockControlPlaneEventsConsumer := newMockPulsarConsumer(t, controlPlaneMessages, cpCancel)
 
-	jobSetEventsConverter := newSimpleEventSequenceConverter(t)
-	controlPlaneEventsConverter := newSimpleControlPlaneEventConverter(t)
+		jobSetEventsConverter := newSimpleEventSequenceConverter(t)
+		controlPlaneEventsConverter := newSimpleControlPlaneEventConverter(t)
 
-	sink := newSimpleSink(t)
+		sink := newSimpleSink(t)
 
-	jobSetEventsPipeline := testJobSetEventsPipeline(mockJobSetEventsConsumer, jobSetEventsConverter, sink)
-	controlPlaneEventsPipeline := testControlPlaneEventsPipeline(mockControlPlaneEventsConsumer, controlPlaneEventsConverter, sink)
+		jobSetEventsPipeline := testJobSetEventsPipeline(mockJobSetEventsConsumer, jobSetEventsConverter, sink)
+		controlPlaneEventsPipeline := testControlPlaneEventsPipeline(mockControlPlaneEventsConsumer, controlPlaneEventsConverter, sink)
 
-	var jsErr error
-	var cpErr error
-	wg := sync.WaitGroup{}
-	start := time.Now()
+		var jsErr error
+		var cpErr error
+		wg := sync.WaitGroup{}
+		start := time.Now()
 
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		jsErr = jobSetEventsPipeline.Run(jsCtx)
-	}()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			jsErr = jobSetEventsPipeline.Run(jsCtx)
+		}()
 
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		cpErr = controlPlaneEventsPipeline.Run(cpCtx)
-	}()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cpErr = controlPlaneEventsPipeline.Run(cpCtx)
+		}()
 
-	wg.Wait()
-	elapsed := time.Since(start)
+		wg.Wait()
+		elapsed := time.Since(start)
 
-	assert.NoError(t, jsErr)
-	assert.NoError(t, cpErr)
-	assert.LessOrEqual(t, elapsed, batchDuration*2)
+		assert.NoError(t, jsErr)
+		assert.NoError(t, cpErr)
+		assert.LessOrEqual(t, elapsed, batchDuration*2)
 
-	mockJobSetEventsConsumer.assertDidAck(jobSetMessages)
-	mockControlPlaneEventsConsumer.assertDidAck(controlPlaneMessages)
-	sink.assertDidProcess(jobSetMessages)
-	sink.assertDidProcess(controlPlaneMessages)
-	sink.assertProcessedMessageCount(len(controlPlaneMessages) + len(jobSetMessages))
+		mockJobSetEventsConsumer.assertDidAck(jobSetMessages)
+		mockControlPlaneEventsConsumer.assertDidAck(controlPlaneMessages)
+		sink.assertDidProcess(jobSetMessages)
+		sink.assertDidProcess(controlPlaneMessages)
+		sink.assertProcessedMessageCount(len(controlPlaneMessages) + len(jobSetMessages))
+	})
 }
 
 func testJobSetEventsPipeline(consumer pulsar.Consumer, converter InstructionConverter[*simpleMessages, *armadaevents.EventSequence], sink Sink[*simpleMessages]) *IngestionPipeline[*simpleMessages, *armadaevents.EventSequence] {
