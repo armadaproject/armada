@@ -1,11 +1,12 @@
 package repository
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5"
 	"k8s.io/utils/clock"
 
 	"github.com/armadaproject/armada/internal/common/armadacontext"
@@ -20,8 +21,14 @@ type GetJobsRepository interface {
 	GetJobs(ctx *armadacontext.Context, filters []*model.Filter, order *model.Order, skip int, take int) (*GetJobsResult, error)
 }
 
+// Querier is the part of a connection pool that the repository reads jobs through. A *pgxpool.Pool is one, and so is
+// anything that wraps a pool, such as the Query API's mirroring database.
+type Querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
 type SqlGetJobsRepository struct {
-	db            *pgxpool.Pool
+	db            Querier
 	lookoutTables *LookoutTables
 	clock         clock.Clock
 }
@@ -54,11 +61,11 @@ type jobRow struct {
 	reprioritizeUser   sql.NullString
 }
 
-func NewSqlGetJobsRepository(db *pgxpool.Pool) *SqlGetJobsRepository {
+func NewSqlGetJobsRepository(db Querier) *SqlGetJobsRepository {
 	return NewSqlGetJobsRepositoryWithTables(db, NewTables())
 }
 
-func NewSqlGetJobsRepositoryWithTables(db *pgxpool.Pool, tables *LookoutTables) *SqlGetJobsRepository {
+func NewSqlGetJobsRepositoryWithTables(db Querier, tables *LookoutTables) *SqlGetJobsRepository {
 	return &SqlGetJobsRepository{
 		db:            db,
 		lookoutTables: tables,
