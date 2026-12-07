@@ -274,8 +274,8 @@ func (jobDb *JobDb) reconcileRunDifferences(jobRun *JobRun, jobRepoRun *database
 			jobRun = jobRun.WithPending(true).WithPendingTime(jobRepoRun.PendingTimestamp)
 			rst.Pending = true
 		}
-		// The database keeps running = true after a run ends. A run that has already
-		// ended in memory must stay not running, or the sync makes it running again.
+		// The database keeps running = true after a run ends. A run that ended in
+		// memory must stay not running, or the sync makes it running again.
 		if jobRepoRun.Running && !jobRun.Running() && !jobRun.InTerminalState() && !jobRun.Preempted() {
 			jobRun = jobRun.WithRunning(true).WithRunningTime(jobRepoRun.RunningTimestamp)
 			rst.Running = true
