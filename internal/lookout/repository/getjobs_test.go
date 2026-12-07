@@ -300,7 +300,7 @@ func TestGetJobsPodNameOfRunFromBeforeLookoutStoredPodNames(t *testing.T) {
 	err := lookout.WithLookoutDbs(func(ordinary, hotCold *pgxpool.Pool) error {
 		for name, tc := range tests {
 			t.Run(name, func(t *testing.T) {
-				jobID := util.NewULID()
+				jobId := util.NewULID()
 				runId := uuid.NewString()
 				for _, db := range []*pgxpool.Pool{ordinary, hotCold} {
 					ctx := armadacontext.Background()
@@ -311,18 +311,18 @@ func TestGetJobsPodNameOfRunFromBeforeLookoutStoredPodNames(t *testing.T) {
 					repo.clock = testClock
 
 					tc.run(NewJobSimulatorWithClock(converter, store, testClock).
-						Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{JobId: jobID}).
+						Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{JobId: jobId}).
 						Lease(runId, cluster, node, pool, baseTime), runId).Build()
 					_, err := db.Exec(ctx, "UPDATE job_run SET pod_name = NULL WHERE run_id = $1", runId)
 					require.NoError(t, err)
 
-					result, err := repo.GetJobs(ctx, []*model.Filter{{Field: "jobId", Match: "exact", Value: jobID}}, false, &model.Order{}, 0, 1)
+					result, err := repo.GetJobs(ctx, []*model.Filter{{Field: "jobId", Match: "exact", Value: jobId}}, false, &model.Order{}, 0, 1)
 					require.NoError(t, err)
 					require.Len(t, result.Jobs, 1)
 					require.Len(t, result.Jobs[0].Runs, 1)
 					var want *string
 					if tc.wantName {
-						want = pointer.String("armada-" + jobID + "-0")
+						want = pointer.String("armada-" + jobId + "-0")
 					}
 					assert.Equal(t, want, result.Jobs[0].Runs[0].PodName)
 				}
