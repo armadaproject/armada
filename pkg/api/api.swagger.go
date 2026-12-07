@@ -1348,6 +1348,10 @@ func SwaggerJsonTemplate() string {
 		"        \"queue\": {\n" +
 		"          \"type\": \"string\"\n" +
 		"        },\n" +
+		"        \"rejectionReason\": {\n" +
+		"          \"description\": \"rejection_reason is why the job was rejected, which is the only error that is recorded for a job itself: any other\\nfailure is recorded for a run, in the diagnostics of its JobRunDetails. It is only filled in when\\nexpand_diagnostics is true in the request, and only for a job in the state REJECTED.\",\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
 		"        \"state\": {\n" +
 		"          \"$ref\": \"#/definitions/apiJobState\"\n" +
 		"        },\n" +
@@ -1360,6 +1364,10 @@ func SwaggerJsonTemplate() string {
 		"    \"apiJobDetailsRequest\": {\n" +
 		"      \"type\": \"object\",\n" +
 		"      \"properties\": {\n" +
+		"        \"expandDiagnostics\": {\n" +
+		"          \"description\": \"Fill in the diagnostics of the runs, if expand_job_run is true, and the rejection reason of the jobs.\",\n" +
+		"          \"type\": \"boolean\"\n" +
+		"        },\n" +
 		"        \"expandJobRun\": {\n" +
 		"          \"type\": \"boolean\"\n" +
 		"        },\n" +
@@ -1890,6 +1898,25 @@ func SwaggerJsonTemplate() string {
 		"        \"cluster\": {\n" +
 		"          \"type\": \"string\"\n" +
 		"        },\n" +
+		"        \"debugMessage\": {\n" +
+		"          \"description\": \"debug_message is what the executor captured about the run when it ended, exactly as it was stored: this is\\nJSON for a pod that was torn down.\",\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
+		"        \"error\": {\n" +
+		"          \"description\": \"The fields below are only filled in when expand_diagnostics is true in the request, as they can be large. They are\\nempty for a run that has nothing recorded.\\n\\nerror is why the run failed, as the executor reported it, such as the exit code of a container.\",\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
+		"        \"exitCode\": {\n" +
+		"          \"description\": \"The exit code of the run. It is not set when there is none, which is not the same as an exit code of 0.\",\n" +
+		"          \"type\": \"integer\",\n" +
+		"          \"format\": \"int32\"\n" +
+		"        },\n" +
+		"        \"failureCategory\": {\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
+		"        \"failureSubcategory\": {\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
 		"        \"finishedTs\": {\n" +
 		"          \"type\": \"string\",\n" +
 		"          \"format\": \"date-time\"\n" +
@@ -1918,7 +1945,15 @@ func SwaggerJsonTemplate() string {
 		"          \"description\": \"pod_name is the name of the pod of the run, as the executor reports it. It is empty while the run has no pod.\",\n" +
 		"          \"type\": \"string\"\n" +
 		"        },\n" +
+		"        \"pool\": {\n" +
+		"          \"description\": \"The pool the run was in.\",\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
 		"        \"runId\": {\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
+		"        \"schedulerTerminationReason\": {\n" +
+		"          \"description\": \"scheduler_termination_reason is why the scheduler ended the run, as the JSON that it was stored as: for example\\nthat it was cancelled, or preempted by whom.\",\n" +
 		"          \"type\": \"string\"\n" +
 		"        },\n" +
 		"        \"startedTs\": {\n" +
@@ -1933,6 +1968,10 @@ func SwaggerJsonTemplate() string {
 		"    \"apiJobRunDetailsRequest\": {\n" +
 		"      \"type\": \"object\",\n" +
 		"      \"properties\": {\n" +
+		"        \"expandDiagnostics\": {\n" +
+		"          \"description\": \"Fill in the diagnostics of the runs: their error, debug message and scheduler termination reason.\",\n" +
+		"          \"type\": \"boolean\"\n" +
+		"        },\n" +
 		"        \"runIds\": {\n" +
 		"          \"type\": \"array\",\n" +
 		"          \"items\": {\n" +
