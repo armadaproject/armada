@@ -564,3 +564,21 @@ func newJobRunDetails(jobId string, runId string, state api.JobRunState, leased 
 		IngressAddresses: ingressAddresses,
 	}
 }
+
+// A state that Lookout records and the API has no state for is reported as unknown, which a client cannot tell from a
+// state that nobody has heard of. So when Lookout gets a state, the API has to as well, and this fails until it does.
+func TestEveryRunStateLookoutRecordsHasOneInTheApi(t *testing.T) {
+	for ordinal, name := range lookout.JobRunStateMap {
+		state, ok := JobRunStateMap[int16(ordinal)]
+		assert.True(t, ok, "Lookout has the run state %s (%d), which the API has no state for", name, ordinal)
+		assert.NotEqual(t, api.JobRunState_RUN_STATE_UNKNOWN, state, "run state %s", name)
+	}
+}
+
+func TestEveryJobStateLookoutRecordsHasOneInTheApi(t *testing.T) {
+	for ordinal, name := range lookout.JobStateMap {
+		state, ok := JobStateMap[int16(ordinal)]
+		assert.True(t, ok, "Lookout has the job state %s (%d), which the API has no state for", name, ordinal)
+		assert.NotEqual(t, api.JobState_UNKNOWN, state, "job state %s", name)
+	}
+}
