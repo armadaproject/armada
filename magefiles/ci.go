@@ -14,8 +14,21 @@ import (
 	"github.com/magefile/mage/sh"
 )
 
-func createQueue(armadaCtl string) error {
-	return runArmadaCtlIgnoreExists(armadaCtl, "create", "queue", "e2e-test-queue")
+func createQueue(armadaCtl, name string) error {
+	return runArmadaCtlIgnoreExists(armadaCtl, "create", "queue", name)
+}
+
+func prepareIntegrationSuite(armadaCtl string) {
+	mg.Deps(CheckSchedulerReady)
+	mg.Deps(
+		mg.F(verifyArmadaCanSubmit, armadaCtl),
+		mg.F(createQueue, armadaCtl, "e2e-basic"),
+		mg.F(createQueue, armadaCtl, "e2e-categorization"),
+		mg.F(createQueue, armadaCtl, "e2e-preemption"),
+		mg.F(createQueue, armadaCtl, "e2e-reprioritization"),
+		mg.F(createQueue, armadaCtl, "e2e-node-cancel"),
+		mg.F(createQueue, armadaCtl, "e2e-node-preempt"),
+	)
 }
 
 // createRetryPolicyAndQueue creates the retry policy and the queue that uses
@@ -80,7 +93,11 @@ rules:
 
 // TestSuite runs the integration tests against an existing full stack.
 func TestSuite() error {
-	mg.Deps(CheckForArmadaRunning)
+	armadaCtl, err := findOrBuildArmadaCtl()
+	if err != nil {
+		return err
+	}
+	prepareIntegrationSuite(armadaCtl)
 	return runTestSuite(goBinary(), "run", "cmd/testsuite/main.go")
 }
 
@@ -174,7 +191,7 @@ func CheckForArmadaRunning() error {
 }
 
 func verifyArmadaCanSubmit(armadaCtl string) error {
-	mg.Deps(mg.F(createQueue, armadaCtl))
+	mg.Deps(mg.F(createQueue, armadaCtl, "e2e-test-queue"))
 	mg.Deps(mg.F(createRetryPolicyAndQueue, armadaCtl))
 
 	timeout := time.After(2 * time.Minute)
