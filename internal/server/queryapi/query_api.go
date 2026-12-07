@@ -149,12 +149,13 @@ func (q *QueryApi) GetJobDetails(ctx context.Context, req *api.JobDetailsRequest
 				return err
 			}
 			runsByJob := make(map[string][]*api.JobRunDetails, len(resultRows))
+			runDecompressor := q.runDecompressor(req.ExpandDiagnostics)
 			for _, row := range runResultRows {
 				jobRuns, ok := runsByJob[row.JobID]
 				if !ok {
 					jobRuns = []*api.JobRunDetails{}
 				}
-				jobRunDetails, err := parseJobDetails(row)
+				jobRunDetails, err := parseJobDetails(row, runDecompressor)
 				if err != nil {
 					return err
 				}
@@ -168,6 +169,9 @@ func (q *QueryApi) GetJobDetails(ctx context.Context, req *api.JobDetailsRequest
 					jobDetails.JobRuns = runs
 				}
 			}
+		}
+		if req.ExpandDiagnostics {
+			return q.addRejectionReasons(ctx, queries, detailsById)
 		}
 		return nil
 	})
@@ -217,8 +221,9 @@ func (q *QueryApi) GetJobRunDetails(ctx context.Context, req *api.JobRunDetailsR
 		return nil, err
 	}
 	detailsById := make(map[string]*api.JobRunDetails, len(resultRows))
+	decompressor := q.runDecompressor(req.ExpandDiagnostics)
 	for _, row := range resultRows {
-		jobRunDetails, err := parseJobDetails(row)
+		jobRunDetails, err := parseJobDetails(row, decompressor)
 		if err != nil {
 			return nil, err
 		}
@@ -318,7 +323,9 @@ func parseDbJobStateToApi(dbStatus int16) api.JobState {
 	return apiStatus
 }
 
-func parseJobDetails(row database.JobRun) (*api.JobRunDetails, error) {
+// parseJobDetails makes the details of a run from its row. The diagnostics of the run, which are stored compressed and
+// can be large, are only in the details when a decompressor is given.
+func parseJobDetails(row database.JobRun, decompressor compress.Decompressor) (*api.JobRunDetails, error) {
 	runState, ok := JobRunStateMap[row.JobRunState]
 	if !ok {
 		runState = api.JobRunState_RUN_STATE_UNKNOWN
@@ -327,19 +334,85 @@ func parseJobDetails(row database.JobRun) (*api.JobRunDetails, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse ingress addresses for run %s: %w", row.RunID, err)
 	}
-	return &api.JobRunDetails{
-		RunId:            row.RunID,
-		JobId:            row.JobID,
-		State:            runState,
-		Cluster:          row.Cluster,
-		Node:             NilStringToString(row.Node),
-		PodName:          podname.Resolve(row.JobID, row.PodName, row.Pending.Valid, row.Started.Valid),
-		LeasedTs:         DbTimeToTimestamp(row.Leased),
-		PendingTs:        DbTimeToTimestamp(row.Pending),
-		StartedTs:        DbTimeToTimestamp(row.Started),
-		FinishedTs:       DbTimeToTimestamp(row.Finished),
-		IngressAddresses: ingressAddresses,
-	}, nil
+	details := &api.JobRunDetails{
+		RunId:              row.RunID,
+		JobId:              row.JobID,
+		State:              runState,
+		Cluster:            row.Cluster,
+		Node:               NilStringToString(row.Node),
+		PodName:            podname.Resolve(row.JobID, row.PodName, row.Pending.Valid, row.Started.Valid),
+		LeasedTs:           DbTimeToTimestamp(row.Leased),
+		PendingTs:          DbTimeToTimestamp(row.Pending),
+		StartedTs:          DbTimeToTimestamp(row.Started),
+		FinishedTs:         DbTimeToTimestamp(row.Finished),
+		IngressAddresses:   ingressAddresses,
+		Pool:               NilStringToString(row.Pool),
+		ExitCode:           int32Value(row.ExitCode),
+		FailureCategory:    NilStringToString(row.FailureCategory),
+		FailureSubcategory: NilStringToString(row.FailureSubcategory),
+	}
+	if decompressor == nil {
+		return details, nil
+	}
+	if details.Error, err = decompressString(decompressor, row.Error); err != nil {
+		return nil, fmt.Errorf("failed to decompress the error of run %s: %w", row.RunID, err)
+	}
+	if details.DebugMessage, err = decompressString(decompressor, row.Debug); err != nil {
+		return nil, fmt.Errorf("failed to decompress the debug message of run %s: %w", row.RunID, err)
+	}
+	// This is stored as it is, as JSON, not compressed.
+	details.SchedulerTerminationReason = string(row.SchedulerTerminationReason)
+	return details, nil
+}
+
+// decompressString is what was stored compressed as a string, which is empty when nothing was stored.
+func decompressString(decompressor compress.Decompressor, stored []byte) (string, error) {
+	if len(stored) == 0 {
+		return "", nil
+	}
+	decompressed, err := decompressor.Decompress(stored)
+	if err != nil {
+		return "", err
+	}
+	return string(decompressed), nil
+}
+
+// runDecompressor is what parseJobDetails needs to fill in the diagnostics of runs when they are asked for, and nil
+// when they are not.
+func (q *QueryApi) runDecompressor(expandDiagnostics bool) compress.Decompressor {
+	if !expandDiagnostics {
+		return nil
+	}
+	return q.decompressorFactory()
+}
+
+// addRejectionReasons fills in why each of the jobs that were rejected was. Only a rejected job has one: any other
+// failure is recorded for a run.
+func (q *QueryApi) addRejectionReasons(ctx context.Context, queries *database.Queries, details map[string]*api.JobDetails) error {
+	var rejected []string
+	for jobId, job := range details {
+		if job.State == api.JobState_REJECTED {
+			rejected = append(rejected, jobId)
+		}
+	}
+	if len(rejected) == 0 {
+		return nil
+	}
+	rows, err := queries.GetJobRejectionErrorsByJobIds(ctx, rejected)
+	if err != nil {
+		return err
+	}
+	decompressor := q.decompressorFactory()
+	for _, row := range rows {
+		reason, err := decompressString(decompressor, row.Error)
+		if err != nil {
+			return fmt.Errorf("failed to decompress the rejection reason of job %s: %w", row.JobID, err)
+		}
+		if job, ok := details[row.JobID]; ok {
+			job.RejectionReason = reason
+		}
+	}
+	return nil
 }
 
 func parseIngressAddresses(raw []byte) (map[int32]string, error) {
