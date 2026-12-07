@@ -265,60 +265,72 @@ func TestGetJobsFilterByAnyRunId(t *testing.T) {
 }
 
 func TestGetJobsPodNameOfRunFromBeforeLookoutStoredPodNames(t *testing.T) {
-	jobScopedName := pointer.String("armada-" + jobId + "-0")
 	tests := map[string]struct {
-		run      func(js *JobSimulator) *JobSimulator
+		run      func(js *JobSimulator, runId string) *JobSimulator
 		wantName bool
 	}{
 		"a run that reached pending gets the job-scoped name": {
-			run:      func(js *JobSimulator) *JobSimulator { return js.Pending(runId, cluster, baseTime) },
+			run:      func(js *JobSimulator, runId string) *JobSimulator { return js.Pending(runId, cluster, baseTime) },
 			wantName: true,
 		},
 		"a run that the executor first saw running gets the job-scoped name": {
-			run:      func(js *JobSimulator) *JobSimulator { return js.Running(runId, node, baseTime) },
+			run:      func(js *JobSimulator, runId string) *JobSimulator { return js.Running(runId, node, baseTime) },
 			wantName: true,
 		},
 		"a run that the executor first saw succeeded gets no name": {
-			run: func(js *JobSimulator) *JobSimulator { return js.RunSucceeded(runId, baseTime) },
+			run: func(js *JobSimulator, runId string) *JobSimulator { return js.RunSucceeded(runId, baseTime) },
 		},
 		"a run that the executor first saw failed gets no name": {
-			run: func(js *JobSimulator) *JobSimulator { return js.RunFailed(runId, node, 1, "failed", "", baseTime) },
+			run: func(js *JobSimulator, runId string) *JobSimulator {
+				return js.RunFailed(runId, node, 1, "failed", "", baseTime)
+			},
 		},
 		"a leased run gets no name": {
-			run: func(js *JobSimulator) *JobSimulator { return js },
+			run: func(js *JobSimulator, runId string) *JobSimulator { return js },
 		},
 		"a run with a returned lease gets no name": {
-			run: func(js *JobSimulator) *JobSimulator { return js.LeaseReturned(runId, "returned", baseTime) },
+			run: func(js *JobSimulator, runId string) *JobSimulator {
+				return js.LeaseReturned(runId, "returned", baseTime)
+			},
 		},
 		"a run with an expired lease gets no name": {
-			run: func(js *JobSimulator) *JobSimulator { return js.LeaseExpired(runId, baseTime, nil) },
+			run: func(js *JobSimulator, runId string) *JobSimulator { return js.LeaseExpired(runId, baseTime, nil) },
 		},
 	}
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			err := withGetJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGetJobsRepository, testClock *clock.FakeClock) error {
-				tc.run(NewJobSimulatorWithClock(converter, store, testClock).
-					Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{JobId: jobId}).
-					Lease(runId, cluster, node, pool, baseTime)).
-					Build()
-				_, err := repo.db.Exec(armadacontext.TODO(), "UPDATE job_run SET pod_name = NULL")
-				require.NoError(t, err)
+	err := lookout.WithLookoutDbs(func(ordinary, hotCold *pgxpool.Pool) error {
+		for name, tc := range tests {
+			t.Run(name, func(t *testing.T) {
+				jobId := util.NewULID()
+				runId := uuid.NewString()
+				for _, db := range []*pgxpool.Pool{ordinary, hotCold} {
+					ctx := armadacontext.Background()
+					testClock := clock.NewFakeClock(time.Now())
+					converter := instructions.NewInstructionConverter(metrics.Get().Metrics, userAnnotationPrefix, []string{}, &compress.NoOpCompressor{})
+					store := lookoutdb.NewLookoutDb(db, nil, metrics.Get(), 10, 10)
+					repo := NewSqlGetJobsRepository(db)
+					repo.clock = testClock
 
-				result, err := repo.GetJobs(armadacontext.TODO(), []*model.Filter{}, false, &model.Order{}, 0, 1)
+					tc.run(NewJobSimulatorWithClock(converter, store, testClock).
+						Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{JobId: jobId}).
+						Lease(runId, cluster, node, pool, baseTime), runId).Build()
+					_, err := db.Exec(ctx, "UPDATE job_run SET pod_name = NULL WHERE run_id = $1", runId)
+					require.NoError(t, err)
 
-				require.NoError(t, err)
-				require.Len(t, result.Jobs, 1)
-				require.Len(t, result.Jobs[0].Runs, 1)
-				var want *string
-				if tc.wantName {
-					want = jobScopedName
+					result, err := repo.GetJobs(ctx, []*model.Filter{{Field: "jobId", Match: "exact", Value: jobId}}, false, &model.Order{}, 0, 1)
+					require.NoError(t, err)
+					require.Len(t, result.Jobs, 1)
+					require.Len(t, result.Jobs[0].Runs, 1)
+					var want *string
+					if tc.wantName {
+						want = pointer.String("armada-" + jobId + "-0")
+					}
+					assert.Equal(t, want, result.Jobs[0].Runs[0].PodName)
 				}
-				assert.Equal(t, want, result.Jobs[0].Runs[0].PodName)
-				return nil
 			})
-			require.NoError(t, err)
-		})
-	}
+		}
+		return nil
+	})
+	require.NoError(t, err)
 }
 
 func TestOrderByUnsupportedField(t *testing.T) {

@@ -3,6 +3,7 @@ package database
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	stderrors "errors"
 	"fmt"
 	"sync"
 
@@ -30,6 +31,16 @@ const testConnectionString = "host=localhost port=5432 user=postgres password=ps
 // overwhelming the shared test Postgres and causing context deadline exceeded
 // flakes.
 func WithTestDb(migrations []Migration, action func(db *pgxpool.Pool) error) error {
+	return withTestDb(migrations, "", nil, action)
+}
+
+// WithPreparedTestDb runs action on a clone of a template prepared once per
+// migration set and preparation name.
+func WithPreparedTestDb(migrations []Migration, name string, prepare, action func(*pgxpool.Pool) error) error {
+	return withTestDb(migrations, name, prepare, action)
+}
+
+func withTestDb(migrations []Migration, preparation string, prepare, action func(*pgxpool.Pool) error) error {
 	ctx := armadacontext.Background()
 
 	admin, err := pgx.Connect(ctx, testConnectionString)
@@ -38,7 +49,7 @@ func WithTestDb(migrations []Migration, action func(db *pgxpool.Pool) error) err
 	}
 	defer admin.Close(ctx)
 
-	templateName, err := ensureTemplate(ctx, admin, migrations)
+	templateName, err := ensureTemplate(ctx, admin, migrations, preparation, prepare)
 	if err != nil {
 		return err
 	}
@@ -68,6 +79,7 @@ func WithTestDb(migrations []Migration, action func(db *pgxpool.Pool) error) err
 		return errors.WithStack(err)
 	}
 
+	defer testDbPool.Close()
 	return action(testDbPool)
 }
 
@@ -81,10 +93,9 @@ var (
 	templates  = map[string]string{} // migration-set key -> template database name
 )
 
-// ensureTemplate returns a database that has migrations applied. The template is
-// created once per (process, migration set) and reused for all subsequent calls.
-func ensureTemplate(ctx *armadacontext.Context, admin *pgx.Conn, migrations []Migration) (string, error) {
-	key := migrationKey(migrations)
+// ensureTemplate prepares and caches a database template for this process.
+func ensureTemplate(ctx *armadacontext.Context, admin *pgx.Conn, migrations []Migration, preparation string, prepare func(*pgxpool.Pool) error) (_ string, resultErr error) {
+	key := migrationKey(migrations, preparation)
 
 	templateMu.Lock()
 	defer templateMu.Unlock()
@@ -97,25 +108,37 @@ func ensureTemplate(ctx *armadacontext.Context, admin *pgx.Conn, migrations []Mi
 	if _, err := admin.Exec(ctx, "CREATE DATABASE "+name); err != nil {
 		return "", errors.WithStack(err)
 	}
+	defer func() {
+		if resultErr == nil {
+			return
+		}
+		if _, err := admin.Exec(ctx, "DROP DATABASE "+name); err != nil {
+			resultErr = stderrors.Join(resultErr, errors.Wrapf(err, "drop incomplete test template %s", name))
+		}
+	}()
 
 	templatePool, err := pgxpool.New(ctx, testConnectionString+" dbname="+name)
 	if err != nil {
 		return "", errors.WithStack(err)
 	}
+	defer templatePool.Close()
 	if err := UpdateDatabase(ctx, templatePool, migrations); err != nil {
-		templatePool.Close()
 		return "", errors.WithStack(err)
 	}
-	templatePool.Close()
+	if prepare != nil {
+		if err := prepare(templatePool); err != nil {
+			return "", errors.Wrapf(err, "prepare test template %s", name)
+		}
+	}
 
 	templates[key] = name
 	return name, nil
 }
 
-// migrationKey derives a stable identifier from the migration chain so that
-// different migration sets (e.g. lookout vs scheduler) get separate templates.
-func migrationKey(migrations []Migration) string {
+// migrationKey distinguishes templates by migration chain and preparation.
+func migrationKey(migrations []Migration, preparation string) string {
 	h := sha256.New()
+	fmt.Fprintf(h, "%q;", preparation)
 	for _, m := range migrations {
 		fmt.Fprintf(h, "%d:%s:%s;", m.id, m.name, m.sql)
 	}
