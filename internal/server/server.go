@@ -115,7 +115,8 @@ func Serve(ctx *armadacontext.Context, config *configuration.ArmadaConfig, healt
 	queryapiServer := queryapi.New(
 		queryDb,
 		config.QueryApi.MaxQueryItems,
-		func() compress.Decompressor { return compress.NewZlibDecompressor() })
+		func() compress.Decompressor { return compress.NewZlibDecompressor() },
+		queryapi.WithListJobsTimeout(config.QueryApi.ListJobsTimeout))
 	api.RegisterJobsServer(grpcServer, queryapiServer)
 
 	eventDb := createRedisClient(&config.EventsApiRedis)
