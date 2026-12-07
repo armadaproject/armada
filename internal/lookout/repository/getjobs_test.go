@@ -178,7 +178,7 @@ func TestGetJobsIncludesPreemptUser(t *testing.T) {
 			Build().
 			Job()
 
-		_, err := repo.db.Exec(armadacontext.TODO(), "UPDATE job SET preempt_user = $1 WHERE job_id = $2", preemptUser, jobId)
+		_, err := repo.db.(*pgxpool.Pool).Exec(armadacontext.TODO(), "UPDATE job SET preempt_user = $1 WHERE job_id = $2", preemptUser, jobId)
 		require.NoError(t, err)
 
 		result, err := repo.GetJobs(
