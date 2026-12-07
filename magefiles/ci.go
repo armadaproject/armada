@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,33 +14,33 @@ import (
 	"github.com/magefile/mage/sh"
 )
 
-func createQueue() error {
-	return runArmadaCtlIgnoreExists("create", "queue", "e2e-test-queue")
+func createQueue(armadaCtl string) error {
+	return runArmadaCtlIgnoreExists(armadaCtl, "create", "queue", "e2e-test-queue")
 }
 
 // createRetryPolicyAndQueue creates the retry policy and the queue that uses
 // it. The retry/ testcases submit to this queue. The executor config sets the
 // action Delete on the categories that this policy retries. The executor thus
 // removes the failed pod, and the retry reuses the name of the pod.
-func createRetryPolicyAndQueue() error {
+func createRetryPolicyAndQueue(armadaCtl string) error {
 	policyPath, err := writeRetryPolicyFile()
 	if err != nil {
 		return fmt.Errorf("failed to stage retry policy file: %w", err)
 	}
 	defer os.Remove(policyPath)
 
-	out, err := runArmadaCtl("create", "retry-policy", "-f", policyPath)
+	out, err := runArmadaCtl(armadaCtl, "create", "retry-policy", "-f", policyPath)
 	if err != nil && strings.Contains(out, "already exists") {
 		// The policy can remain from an earlier run against a live server.
 		// The update makes sure the testcases see the current rules.
-		out, err = runArmadaCtl("update", "retry-policy", "-f", policyPath)
+		out, err = runArmadaCtl(armadaCtl, "update", "retry-policy", "-f", policyPath)
 	}
 	if err != nil {
 		fmt.Println(out)
 		return err
 	}
 
-	if err := runArmadaCtlIgnoreExists("create", "queue", "e2e-retry-queue", "--retry-policies", "e2e-retry-policy"); err != nil {
+	if err := runArmadaCtlIgnoreExists(armadaCtl, "create", "queue", "e2e-retry-queue", "--retry-policies", "e2e-retry-policy"); err != nil {
 		return err
 	}
 
@@ -77,10 +78,29 @@ rules:
 	return f.Name(), nil
 }
 
-// Build images, spin up a test environment, and run the integration tests against it.
+// TestSuite runs the integration tests against an existing full stack.
 func TestSuite() error {
 	mg.Deps(CheckForArmadaRunning)
+	return runTestSuite(goBinary(), "run", "cmd/testsuite/main.go")
+}
 
+const integrationBinDir = "bin/integration"
+
+func buildIntegrationCLIs() error {
+	started := time.Now()
+	if err := os.MkdirAll(integrationBinDir, 0o755); err != nil {
+		return err
+	}
+	err := goRun("build", "-o", integrationBinDir+string(os.PathSeparator), "./cmd/armadactl", "./cmd/testsuite")
+	fmt.Println("Time to build integration CLIs:", time.Since(started))
+	return err
+}
+
+func integrationCLI(name string) string {
+	return filepath.Join(integrationBinDir, binaryWithExt(name))
+}
+
+func runTestSuite(binary string, prefix ...string) error {
 	// Only set these if they have not already been set
 	if os.Getenv("ARMADA_EXECUTOR_INGRESS_URL") == "" {
 		os.Setenv("ARMADA_EXECUTOR_INGRESS_URL", "http://localhost")
@@ -107,13 +127,13 @@ func TestSuite() error {
 		}
 
 		timeTaken := time.Now()
-		out, err := goOutput("run", "cmd/testsuite/main.go", "test",
+		args := slices.Clone(prefix)
+		args = append(args, "test",
 			"--tests", strings.Join(tests, ","),
 			"--junit", fmt.Sprintf("junit-%s.xml", label),
 			"--config", "_local/.armadactl.yaml",
 		)
-		fmt.Println(out)
-		if err != nil {
+		if err := sh.RunV(binary, args...); err != nil {
 			return err
 		}
 		verb := "Time"
@@ -129,14 +149,18 @@ func TestSuite() error {
 
 // Checks if Armada is ready to accept jobs.
 func CheckForArmadaRunning() error {
-	// This is a bit of a shonky check, it confirms the scheduler is up and receiving reports from the executor
-	//  at which point the system should be ready
-	// TODO Make a good check to confirm the system is ready, such as seeing armadactl get executors return a value
 	mg.Deps(CheckSchedulerReady)
-	mg.Deps(createQueue)
-	mg.Deps(createRetryPolicyAndQueue)
+	armadaCtl, err := findOrBuildArmadaCtl()
+	if err != nil {
+		return err
+	}
+	return verifyArmadaCanSubmit(armadaCtl)
+}
 
-	// Set high to take compile time into account
+func verifyArmadaCanSubmit(armadaCtl string) error {
+	mg.Deps(mg.F(createQueue, armadaCtl))
+	mg.Deps(mg.F(createRetryPolicyAndQueue, armadaCtl))
+
 	timeout := time.After(2 * time.Minute)
 	tick := time.Tick(1 * time.Second)
 	seconds := 0
@@ -145,7 +169,7 @@ func CheckForArmadaRunning() error {
 		case <-timeout:
 			return fmt.Errorf("timed out waiting for Armada to start")
 		case <-tick:
-			out, _ := runArmadaCtl("submit", "./_local/readiness-job.yaml")
+			out, _ := runArmadaCtl(armadaCtl, "submit", "./_local/readiness-job.yaml")
 			if strings.Contains(out, "Submitted job with id") {
 				// Sleep for 1 second to allow Armada to fully start
 				time.Sleep(1 * time.Second)
@@ -195,12 +219,12 @@ func CheckDockerContainerRunning(containerName string, expectedLogRegex string) 
 	}
 }
 
-func runArmadaCtl(args ...string) (string, error) {
+func runArmadaCtl(armadaCtl string, args ...string) (string, error) {
 	armadaCtlArgs := []string{
 		"--config", "_local/.armadactl.yaml",
 	}
 	armadaCtlArgs = append(armadaCtlArgs, args...)
-	outBytes, err := exec.Command(findOrBuildArmadaCtl(), armadaCtlArgs...).CombinedOutput()
+	outBytes, err := exec.Command(armadaCtl, armadaCtlArgs...).CombinedOutput()
 	out := string(outBytes)
 	return out, err
 }
@@ -208,8 +232,8 @@ func runArmadaCtl(args ...string) (string, error) {
 // runArmadaCtlIgnoreExists runs armadactl and accepts an "already exists"
 // error. A rerun against a live server thus keeps the resource from the
 // earlier run.
-func runArmadaCtlIgnoreExists(args ...string) error {
-	out, err := runArmadaCtl(args...)
+func runArmadaCtlIgnoreExists(armadaCtl string, args ...string) error {
+	out, err := runArmadaCtl(armadaCtl, args...)
 	if err != nil && !strings.Contains(out, "already exists") {
 		fmt.Println(out)
 		return err
@@ -234,28 +258,24 @@ func buildArmadactl() (string, error) {
 }
 
 // Finds armadactl to submit with, building from source if necessary.
-func findOrBuildArmadaCtl() string {
+func findOrBuildArmadaCtl() (string, error) {
 	// Check dist/ for already-built binary
 	if output, err := sh.Output("sh", "-c", "find dist -name armadactl -type f -print -quit 2>/dev/null"); err == nil {
 		if path := strings.TrimSpace(output); path != "" {
-			return path
+			return path, nil
 		}
 	}
 
 	// Check local directory
 	if _, err := os.Stat("./armadactl"); err == nil {
-		return "./armadactl"
+		return "./armadactl", nil
 	}
 
 	// Check PATH
 	if path, err := exec.LookPath("armadactl"); err == nil {
-		return path
+		return path, nil
 	}
 
 	// Build from source
-	path, err := buildArmadactl()
-	if err != nil {
-		return ""
-	}
-	return path
+	return buildArmadactl()
 }

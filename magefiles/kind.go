@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/magefile/mage/mg"
 
@@ -151,31 +152,19 @@ func remapDockerImagesInKubernetesManifest(filePath string, images []string, bui
 	return f.Name(), nil
 }
 
-func kindSetupExternalImages(buildConfig BuildConfig, images []string) error {
+func pullKindImages(images []string) error {
+	started := time.Now()
 	for _, image := range images {
-		image = remapDockerRegistryIfRequired(image, buildConfig.DockerRegistries)
 		if err := dockerRun("pull", image); err != nil {
-			return fmt.Errorf("error pulling image: %w", err)
-		}
-
-		err := kindRun("load", "docker-image", image, "--name", KIND_NAME)
-		if err != nil {
-			return fmt.Errorf("error loading image to kind: %w", err)
+			return fmt.Errorf("pull Kind image %s: %w", image, err)
 		}
 	}
-
+	fmt.Println("Time to pull Kind images:", time.Since(started))
 	return nil
 }
 
 func kindSetup() error {
-	mg.Deps(kindInitCluster)
-
 	buildConfig, err := getBuildConfig()
-	if err != nil {
-		return err
-	}
-
-	err = kindSetupExternalImages(buildConfig, getImagesUsedInTestsOrControllers())
 	if err != nil {
 		return err
 	}
@@ -185,28 +174,48 @@ func kindSetup() error {
 		"_local/kind/priorityclasses.yaml",
 		"_local/kind/namespace.yaml",
 	}
-	for _, f := range resources {
-		images, err := imagesFromFile(f)
+	manifestPaths := make([]string, 0, len(resources))
+	images := getImagesUsedInTestsOrControllers()
+	for _, resource := range resources {
+		manifestImages, err := imagesFromFile(resource)
 		if err != nil {
 			return err
 		}
-
-		err = kindSetupExternalImages(buildConfig, images)
+		path, err := remapDockerImagesInKubernetesManifest(resource, manifestImages, buildConfig)
 		if err != nil {
 			return err
 		}
+		manifestPaths = append(manifestPaths, path)
+		images = append(images, manifestImages...)
+	}
 
-		file, err := remapDockerImagesInKubernetesManifest(f, images, buildConfig)
-		if err != nil {
-			return err
-		}
-
-		err = kubectlRun("apply", "-f", file, "--context", "kind-armada-test")
-		if err != nil {
-			return err
+	var uniqueImages []string
+	seen := make(map[string]bool, len(images))
+	for _, image := range images {
+		image = remapDockerRegistryIfRequired(image, buildConfig.DockerRegistries)
+		if !seen[image] {
+			uniqueImages = append(uniqueImages, image)
+			seen[image] = true
 		}
 	}
 
+	mg.Deps(kindInitCluster, func() error {
+		return pullKindImages(uniqueImages)
+	})
+
+	started := time.Now()
+	for _, image := range uniqueImages {
+		if err := kindRun("load", "docker-image", image, "--name", KIND_NAME); err != nil {
+			return fmt.Errorf("load image %s into Kind: %w", image, err)
+		}
+	}
+	fmt.Println("Time to load Kind images:", time.Since(started))
+
+	for _, path := range manifestPaths {
+		if err := kubectlRun("apply", "-f", path, "--context", "kind-armada-test"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
