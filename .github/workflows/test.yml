@@ -86,6 +86,7 @@ jobs:
         id: unit_test
         env:
           ARMADA_TEST_PACKAGE_PARALLELISM: "4"
+          ARMADA_TEST_POSTGRES_TMPFS: "true"
           GOMAXPROCS: "4"
         run: go run github.com/magefile/mage@v1.17.2 -v tests
 

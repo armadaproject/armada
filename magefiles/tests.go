@@ -90,6 +90,9 @@ func Tests() error {
 	if len(docker_Net) > 0 {
 		postgresArgs = append(postgresArgs, docker_Net)
 	}
+	if os.Getenv("ARMADA_TEST_POSTGRES_TMPFS") == "true" {
+		postgresArgs = append(postgresArgs, "--tmpfs", "/var/lib/postgresql/data:rw,size=1g")
+	}
 	postgresArgs = append(postgresArgs, postgresImage)
 	err = dockerRun(postgresArgs...)
 	if err != nil {
