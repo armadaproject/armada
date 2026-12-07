@@ -99,86 +99,97 @@ func (q *QueryApi) GetJobDetails(ctx context.Context, req *api.JobDetailsRequest
 		AccessMode:     pgx.ReadOnly,
 		DeferrableMode: pgx.Deferrable,
 	}, func(tx pgx.Tx) error {
-		queries := database.New(tx)
-
-		// Fetch the Job Rows
-		resultRows, err := queries.GetJobDetails(ctx, req.JobIds)
-		if err != nil {
-			return err
-		}
-
-		jobsWithRuns := make([]string, 0, len(resultRows))
-		decompressor := q.decompressorFactory()
-		for _, row := range resultRows {
-			var jobSpec *api.Job = nil
-			// A job that has no job spec stored has none to give, which is not a reason to fail the request for the
-			// jobs that it was made for: nothing can be decompressed from nothing.
-			if req.ExpandJobSpec && len(row.JobSpec) > 0 {
-				jobSpec, err = protoutil.DecompressAndUnmarshall[*api.Job](row.JobSpec, &api.Job{}, decompressor)
-				if err != nil {
-					return err
-				}
-			}
-			apiJobState, ok := JobStateMap[row.State]
-			if !ok {
-				apiJobState = api.JobState_UNKNOWN
-			}
-			detailsById[row.JobID] = &api.JobDetails{
-				JobId:            row.JobID,
-				Queue:            row.Queue,
-				Jobset:           row.Jobset,
-				Namespace:        NilStringToString(row.Namespace),
-				State:            apiJobState,
-				SubmittedTs:      DbTimeToTimestamp(row.Submitted),
-				CancelTs:         DbTimeToTimestamp(row.Cancelled),
-				CancelReason:     NilStringToString(row.CancelReason),
-				CancelUser:       NilStringToString(row.CancelUser),
-				LastTransitionTs: DbTimeToTimestamp(row.LastTransitionTime),
-				LatestRunId:      NilStringToString(row.LatestRunID),
-				JobSpec:          jobSpec,
-			}
-			if req.GetExpandJobRun() && row.LatestRunID != nil {
-				jobsWithRuns = append(jobsWithRuns, row.JobID)
-			}
-		}
-		// Fetch the Job run details in a separate query.
-		// We do this because each job can have many runs and so we don;t want to duplicate the job data for each run
-		if len(jobsWithRuns) > 0 {
-			runResultRows, err := queries.GetJobRunsByJobIds(ctx, jobsWithRuns)
-			if err != nil {
-				return err
-			}
-			runsByJob := make(map[string][]*api.JobRunDetails, len(resultRows))
-			runDecompressor := q.runDecompressor(req.ExpandDiagnostics)
-			for _, row := range runResultRows {
-				jobRuns, ok := runsByJob[row.JobID]
-				if !ok {
-					jobRuns = []*api.JobRunDetails{}
-				}
-				jobRunDetails, err := parseJobDetails(row, runDecompressor)
-				if err != nil {
-					return err
-				}
-				jobRuns = append(jobRuns, jobRunDetails)
-				runsByJob[row.JobID] = jobRuns
-			}
-
-			for jobId, jobDetails := range detailsById {
-				runs, ok := runsByJob[jobId]
-				if ok {
-					jobDetails.JobRuns = runs
-				}
-			}
-		}
-		if req.ExpandDiagnostics {
-			return q.addRejectionReasons(ctx, queries, detailsById)
-		}
-		return nil
+		return q.fillJobDetails(ctx, tx, req, detailsById)
 	})
 
 	return &api.JobDetailsResponse{
 		JobDetails: detailsById,
 	}, err
+}
+
+// fillJobDetails reads the details of the jobs of the request through tx, and adds them to detailsById. It is what
+// GetJobDetails does in a transaction of its own, and what GetJob does in one that it shares with the listing of the job.
+func (q *QueryApi) fillJobDetails(
+	ctx context.Context,
+	tx pgx.Tx,
+	req *api.JobDetailsRequest,
+	detailsById map[string]*api.JobDetails,
+) error {
+	queries := database.New(tx)
+
+	// Fetch the Job Rows
+	resultRows, err := queries.GetJobDetails(ctx, req.JobIds)
+	if err != nil {
+		return err
+	}
+
+	jobsWithRuns := make([]string, 0, len(resultRows))
+	decompressor := q.decompressorFactory()
+	for _, row := range resultRows {
+		var jobSpec *api.Job = nil
+		// A job that has no job spec stored has none to give, which is not a reason to fail the request for the
+		// jobs that it was made for: nothing can be decompressed from nothing.
+		if req.ExpandJobSpec && len(row.JobSpec) > 0 {
+			jobSpec, err = protoutil.DecompressAndUnmarshall[*api.Job](row.JobSpec, &api.Job{}, decompressor)
+			if err != nil {
+				return err
+			}
+		}
+		apiJobState, ok := JobStateMap[row.State]
+		if !ok {
+			apiJobState = api.JobState_UNKNOWN
+		}
+		detailsById[row.JobID] = &api.JobDetails{
+			JobId:            row.JobID,
+			Queue:            row.Queue,
+			Jobset:           row.Jobset,
+			Namespace:        NilStringToString(row.Namespace),
+			State:            apiJobState,
+			SubmittedTs:      DbTimeToTimestamp(row.Submitted),
+			CancelTs:         DbTimeToTimestamp(row.Cancelled),
+			CancelReason:     NilStringToString(row.CancelReason),
+			CancelUser:       NilStringToString(row.CancelUser),
+			LastTransitionTs: DbTimeToTimestamp(row.LastTransitionTime),
+			LatestRunId:      NilStringToString(row.LatestRunID),
+			JobSpec:          jobSpec,
+		}
+		if req.GetExpandJobRun() && row.LatestRunID != nil {
+			jobsWithRuns = append(jobsWithRuns, row.JobID)
+		}
+	}
+	// Fetch the Job run details in a separate query.
+	// We do this because each job can have many runs and so we don;t want to duplicate the job data for each run
+	if len(jobsWithRuns) > 0 {
+		runResultRows, err := queries.GetJobRunsByJobIds(ctx, jobsWithRuns)
+		if err != nil {
+			return err
+		}
+		runsByJob := make(map[string][]*api.JobRunDetails, len(resultRows))
+		runDecompressor := q.runDecompressor(req.ExpandDiagnostics)
+		for _, row := range runResultRows {
+			jobRuns, ok := runsByJob[row.JobID]
+			if !ok {
+				jobRuns = []*api.JobRunDetails{}
+			}
+			jobRunDetails, err := parseJobDetails(row, runDecompressor)
+			if err != nil {
+				return err
+			}
+			jobRuns = append(jobRuns, jobRunDetails)
+			runsByJob[row.JobID] = jobRuns
+		}
+
+		for jobId, jobDetails := range detailsById {
+			runs, ok := runsByJob[jobId]
+			if ok {
+				jobDetails.JobRuns = runs
+			}
+		}
+	}
+	if req.ExpandDiagnostics {
+		return q.addRejectionReasons(ctx, queries, detailsById)
+	}
+	return nil
 }
 
 func (q *QueryApi) GetJobErrors(ctx context.Context, req *api.JobErrorsRequest) (*api.JobErrorsResponse, error) {
