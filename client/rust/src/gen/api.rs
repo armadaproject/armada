@@ -2637,6 +2637,22 @@ pub struct ListJobsResponse {
     #[prost(message, repeated, tag = "1")]
     pub jobs: ::prost::alloc::vec::Vec<JobSummary>,
 }
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetJobRequest {
+    #[prost(string, tag = "1")]
+    pub job_id: ::prost::alloc::string::String,
+}
+/// One job with everything that is known of it.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct GetJobResponse {
+    /// The job as ListJobs lists it, with what it requests, who owns it and its runs.
+    #[prost(message, optional, tag = "1")]
+    pub job: ::core::option::Option<JobSummary>,
+    /// The job as GetJobDetails gives it, with its job spec, why its runs did not succeed, and why it was rejected if it
+    /// was. It is of the same moment as job: the two are read together.
+    #[prost(message, optional, tag = "2")]
+    pub details: ::core::option::Option<JobDetails>,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
 pub enum JobRunState {
@@ -3022,6 +3038,26 @@ pub mod jobs_client {
             let path = http::uri::PathAndQuery::from_static("/api.Jobs/ListJobs");
             let mut req = request.into_request();
             req.extensions_mut().insert(GrpcMethod::new("api.Jobs", "ListJobs"));
+            self.inner.unary(req, path, codec).await
+        }
+        /// Gets one job, with what ListJobs lists of it and what GetJobDetails gives of it, read together. It fails with
+        /// NOT_FOUND if the server does not know the job, as GetQueue does for a queue.
+        pub async fn get_job(
+            &mut self,
+            request: impl tonic::IntoRequest<super::GetJobRequest>,
+        ) -> std::result::Result<tonic::Response<super::GetJobResponse>, tonic::Status> {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static("/api.Jobs/GetJob");
+            let mut req = request.into_request();
+            req.extensions_mut().insert(GrpcMethod::new("api.Jobs", "GetJob"));
             self.inner.unary(req, path, codec).await
         }
     }
