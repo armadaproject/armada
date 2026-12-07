@@ -1745,11 +1745,12 @@ func TestRun(t *testing.T) {
 	sched.clock = testClock
 
 	ctx, cancel := armadacontext.WithCancel(armadacontext.Background())
+	defer cancel()
 
 	//nolint:errcheck
 	go sched.Run(ctx)
 
-	time.Sleep(1 * time.Second)
+	require.Eventually(t, testClock.HasWaiters, time.Second, time.Millisecond)
 
 	// Function that runs a cycle and waits until it sees published messages
 	fireCycle := func() {
@@ -1859,7 +1860,7 @@ func TestRun_AsyncRunnerResetOnLeadershipChange(t *testing.T) {
 
 	//nolint:errcheck
 	go sched.Run(ctx)
-	time.Sleep(1 * time.Second)
+	require.Eventually(t, testClock.HasWaiters, time.Second, time.Millisecond)
 
 	fireCycle := func() {
 		wg := sync.WaitGroup{}
@@ -2036,12 +2037,13 @@ func TestJobPriceUpdates(t *testing.T) {
 			sched.clock = testClock
 
 			ctx, cancel := armadacontext.WithCancel(armadacontext.Background())
+			defer cancel()
 			jobRepo.initialJobs = []database.Job{tc.initialJob}
 
 			//nolint:errcheck
 			go sched.Run(ctx)
 
-			time.Sleep(1 * time.Second)
+			require.Eventually(t, testClock.HasWaiters, time.Second, time.Millisecond)
 
 			// Function that runs a cycle and waits until it sees published messages
 			fireCycle := func() {
@@ -3690,7 +3692,7 @@ func TestCycleConsistency(t *testing.T) {
 		},
 	}
 	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
+		runCase := func(t *testing.T, db *pgxpool.Pool) {
 			ctx := armadacontext.Background()
 			testClock := clock.NewFakeClock(time.Unix(0, 0))
 
@@ -3754,36 +3756,39 @@ func TestCycleConsistency(t *testing.T) {
 			}
 
 			withTestSetup := func(f func(a, b *Scheduler, schedulerDb *scheduleringester.SchedulerDb) error) error {
-				return schedulerdb.WithTestDb(func(_ *schedulerdb.Queries, db *pgxpool.Pool) error {
-					// Create a schedulerDb using this db connection and initialise its state.
-					schedulerDb := scheduleringester.NewSchedulerDb(
-						db,
-						nil,
-						time.Second,
-						time.Second,
-						10*time.Second,
-					)
+				// Reset the scheduler state and serials while preserving real commits
+				// within each failover scenario.
+				if _, err := db.Exec(ctx, "TRUNCATE jobs, runs, markers, job_run_errors, job_metadata RESTART IDENTITY"); err != nil {
+					return fmt.Errorf("reset cycle consistency database: %w", err)
+				}
+				// Create a schedulerDb using this db connection and initialise its state.
+				schedulerDb := scheduleringester.NewSchedulerDb(
+					db,
+					nil,
+					time.Second,
+					time.Second,
+					10*time.Second,
+				)
 
-					// Fresh algo + runner per scenario. Both schedulers below share this
-					// single instance so they make the same scheduling decisions, but a new
-					// instance per scenario keeps the algo's `persisted` latch from leaking
-					// decisions across scenarios.
-					testAlgo = &testSchedulingAlgo{
-						jobsToSchedule: tc.idsOfJobsToSchedule,
-						jobsToPreempt:  tc.idsOfJobsToPreempt,
-					}
-					sharedRunner = runner.NewSyncSchedulingRunner(testAlgo)
+				// Fresh algo + runner per scenario. Both schedulers below share this
+				// single instance so they make the same scheduling decisions, but a new
+				// instance per scenario keeps the algo's `persisted` latch from leaking
+				// decisions across scenarios.
+				testAlgo = &testSchedulingAlgo{
+					jobsToSchedule: tc.idsOfJobsToSchedule,
+					jobsToPreempt:  tc.idsOfJobsToPreempt,
+				}
+				sharedRunner = runner.NewSyncSchedulingRunner(testAlgo)
 
-					// Create two scheduler using the same db connection. Both share
-					// `sharedRunner` so they make the same scheduling decisions.
-					a := newScheduler(db)
-					b := newScheduler(db)
+				// Create two scheduler using the same db connection. Both share
+				// `sharedRunner` so they make the same scheduling decisions.
+				a := newScheduler(db)
+				b := newScheduler(db)
 
-					// Initially, "a" is leader and "b" follower.
-					b.leaderController.(*leaderelection.StandaloneLeaderController).SetToken(leaderelection.InvalidLeaderToken())
+				// Initially, "a" is leader and "b" follower.
+				b.leaderController.(*leaderelection.StandaloneLeaderController).SetToken(leaderelection.InvalidLeaderToken())
 
-					return f(a, b, schedulerDb)
-				})
+				return f(a, b, schedulerDb)
 			}
 
 			// Helper function for {first,second}DbUpdate.
@@ -4089,6 +4094,12 @@ func TestCycleConsistency(t *testing.T) {
 				require.NoError(t, persist(b, schedulerDb))
 				require.NoError(t, jobDbCycleThree.ReadTxn().AssertEqual(b.jobDb.ReadTxn()))
 
+				return nil
+			}))
+		}
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, schedulerdb.WithTestDb(func(_ *schedulerdb.Queries, db *pgxpool.Pool) error {
+				runCase(t, db)
 				return nil
 			}))
 		})
