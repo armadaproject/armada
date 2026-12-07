@@ -90,6 +90,7 @@ postgres:
     sslmode: disable
 queryapi:
   maxQueryItems: 500
+  listJobsTimeout: 30s
   mirror:
     enabled: false
     maxInFlight: 100

@@ -426,6 +426,39 @@
         }
       }
     },
+    "/v1/jobs/list": {
+      "post": {
+        "tags": [
+          "Jobs"
+        ],
+        "summary": "Lists the jobs that meet the filters, in an order, a page at a time.",
+        "operationId": "ListJobs",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/apiListJobsRequest"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/apiListJobsResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/runtimeError"
+            }
+          }
+        }
+      }
+    },
     "/v1/jobset/cancel": {
       "post": {
         "tags": [
@@ -1430,6 +1463,35 @@
         }
       }
     },
+    "apiJobFilter": {
+      "description": "A condition that the jobs of ListJobs must meet.",
+      "type": "object",
+      "properties": {
+        "field": {
+          "description": "The field of the job to compare: one of jobId, runId, queue, jobSet, owner, namespace, state, cpu, memory,\nephemeralStorage, gpu, priority, priorityClass, submitted, cluster, node and pool. Which matches a field supports is\nup to the server, which says so when a filter is not valid. For an annotation it is the name of the annotation, with\nis_annotation set.",
+          "type": "string"
+        },
+        "isAnnotation": {
+          "type": "boolean"
+        },
+        "match": {
+          "$ref": "#/definitions/apiJobMatch"
+        },
+        "numberValue": {
+          "description": "For a number, such as cpu in millicores, memory in bytes, or priority.",
+          "type": "string",
+          "format": "int64"
+        },
+        "stringListValue": {
+          "description": "For JOB_MATCH_ANY_OF.",
+          "$ref": "#/definitions/apiStringList"
+        },
+        "stringValue": {
+          "description": "For text, such as a queue or an annotation. A state is its name in upper case, such as RUNNING, and a time is\nin RFC 3339 format.",
+          "type": "string"
+        }
+      }
+    },
     "apiJobIngressInfoEvent": {
       "type": "object",
       "properties": {
@@ -1550,6 +1612,45 @@
           "type": "string"
         }
       }
+    },
+    "apiJobMatch": {
+      "description": "How the value of a JobFilter is compared with the field of a job. Which matches a field supports is up to the\nserver, which says so when a filter is not valid.\n\n - JOB_MATCH_ANY_OF: The field is any of the values of string_list_value.\n - JOB_MATCH_EXISTS: The annotation is set, whatever its value. No value is needed.",
+      "type": "string",
+      "default": "JOB_MATCH_UNSPECIFIED",
+      "enum": [
+        "JOB_MATCH_UNSPECIFIED",
+        "JOB_MATCH_EXACT",
+        "JOB_MATCH_ANY_OF",
+        "JOB_MATCH_STARTS_WITH",
+        "JOB_MATCH_CONTAINS",
+        "JOB_MATCH_GREATER_THAN",
+        "JOB_MATCH_LESS_THAN",
+        "JOB_MATCH_GREATER_THAN_OR_EQUAL_TO",
+        "JOB_MATCH_LESS_THAN_OR_EQUAL_TO",
+        "JOB_MATCH_EXISTS"
+      ]
+    },
+    "apiJobOrder": {
+      "description": "What the jobs of ListJobs are ordered by. Jobs that have the same value of the field, such as the time they were\nsubmitted, are in no fixed order, so the pages of such an order that are found with skip and take can repeat a job or\nmiss one. Order by jobId, which no two jobs share, to avoid that. A page is found with skip and take, which count the\njobs that meet the filters at the time of the request, so jobs that are added, removed or changed between requests can\nstill move jobs from one page to another, whatever the order is.",
+      "type": "object",
+      "properties": {
+        "direction": {
+          "$ref": "#/definitions/apiJobOrderDirection"
+        },
+        "field": {
+          "description": "The field to order by: one of jobId, jobSet, queue, state, submitted and lastTransitionTime. Of these, only\nlastTransitionTime cannot also be filtered on.",
+          "type": "string"
+        }
+      }
+    },
+    "apiJobOrderDirection": {
+      "type": "string",
+      "default": "JOB_ORDER_DIRECTION_UNSPECIFIED",
+      "enum": [
+        "JOB_ORDER_DIRECTION_UNSPECIFIED",
+        "JOB_ORDER_DIRECTION_ASC",
+        "JOB_ORDER_DIRECTION_DESC"
+      ]
     },
     "apiJobPendingEvent": {
       "type": "object",
@@ -1860,6 +1961,62 @@
         "RUN_STATE_MAX_RUNS_EXCEEDED"
       ]
     },
+    "apiJobRunSummary": {
+      "type": "object",
+      "properties": {
+        "cluster": {
+          "type": "string"
+        },
+        "exitCode": {
+          "description": "The exit code of the run. It is not set when there is none.",
+          "type": "integer",
+          "format": "int32"
+        },
+        "failureCategory": {
+          "type": "string"
+        },
+        "failureSubcategory": {
+          "type": "string"
+        },
+        "finishedTs": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "ingressAddresses": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "leasedTs": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "node": {
+          "type": "string"
+        },
+        "pendingTs": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "podName": {
+          "type": "string"
+        },
+        "pool": {
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "startedTs": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "state": {
+          "$ref": "#/definitions/apiJobRunState"
+        }
+      }
+    },
     "apiJobRunningEvent": {
       "type": "object",
       "properties": {
@@ -2168,6 +2325,115 @@
         }
       }
     },
+    "apiJobSummary": {
+      "description": "A job as it is listed: what is known of it without its job spec. See JobDetails for a job with its spec.",
+      "type": "object",
+      "properties": {
+        "annotations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "cancelReason": {
+          "type": "string"
+        },
+        "cancelTs": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "cancelUser": {
+          "type": "string"
+        },
+        "cluster": {
+          "description": "Where the latest run is, or was.",
+          "type": "string"
+        },
+        "cpu": {
+          "description": "What the job requests: cpu in millicores, and memory and ephemeral storage in bytes.",
+          "type": "string",
+          "format": "int64"
+        },
+        "duplicate": {
+          "type": "boolean"
+        },
+        "ephemeralStorage": {
+          "type": "string",
+          "format": "int64"
+        },
+        "exitCode": {
+          "description": "The exit code of the latest run. It is not set when there is none.",
+          "type": "integer",
+          "format": "int32"
+        },
+        "gpu": {
+          "type": "string",
+          "format": "int64"
+        },
+        "jobId": {
+          "type": "string"
+        },
+        "jobset": {
+          "type": "string"
+        },
+        "lastTransitionTs": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "latestRunId": {
+          "type": "string"
+        },
+        "memory": {
+          "type": "string",
+          "format": "int64"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "pool": {
+          "type": "string"
+        },
+        "preemptUser": {
+          "type": "string"
+        },
+        "priority": {
+          "type": "string",
+          "format": "int64"
+        },
+        "priorityClass": {
+          "type": "string"
+        },
+        "queue": {
+          "type": "string"
+        },
+        "reprioritizeUser": {
+          "type": "string"
+        },
+        "runs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/apiJobRunSummary"
+          }
+        },
+        "runtimeSeconds": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "state": {
+          "$ref": "#/definitions/apiJobState"
+        },
+        "submittedTs": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
     "apiJobUtilisationEvent": {
       "type": "object",
       "properties": {
@@ -2220,6 +2486,47 @@
           "type": "object",
           "additionalProperties": {
             "$ref": "#/definitions/resourceQuantity"
+          }
+        }
+      }
+    },
+    "apiListJobsRequest": {
+      "type": "object",
+      "properties": {
+        "activeJobSets": {
+          "description": "Only the jobs of job sets that are still active.",
+          "type": "boolean"
+        },
+        "filters": {
+          "description": "A job must meet every filter. No filters means every job.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/apiJobFilter"
+          }
+        },
+        "order": {
+          "description": "If not set, the jobs are ordered by job id, newest first, as a job id starts with the time of its creation.",
+          "$ref": "#/definitions/apiJobOrder"
+        },
+        "skip": {
+          "description": "How many jobs to skip, for paging.",
+          "type": "integer",
+          "format": "int32"
+        },
+        "take": {
+          "description": "The most jobs to return, from 1 to the limit of the server.",
+          "type": "integer",
+          "format": "int32"
+        }
+      }
+    },
+    "apiListJobsResponse": {
+      "type": "object",
+      "properties": {
+        "jobs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/apiJobSummary"
           }
         }
       }
@@ -2564,6 +2871,17 @@
         },
         "queue": {
           "$ref": "#/definitions/apiQueue"
+        }
+      }
+    },
+    "apiStringList": {
+      "type": "object",
+      "properties": {
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },
