@@ -1,6 +1,12 @@
 package context
 
-import "github.com/armadaproject/armada/internal/scheduler/configuration"
+import (
+	"math"
+	"slices"
+	"strings"
+
+	"github.com/armadaproject/armada/internal/scheduler/configuration"
+)
 
 // fairShareInfo contains fair share fields common to multiple allocation types.
 type fairShareInfo struct {
@@ -90,6 +96,67 @@ func queueHierarchyNodeFromPoolHierarchy(
 	}
 
 	return node
+}
+
+// QueueHierarchyShare records how much of a group's fair share one of its descendant queues is entitled to.
+type QueueHierarchyShare struct {
+	// Group is the name of a group in the hierarchy. The top-level group is named after the pool.
+	Group string
+	// Queue is a descendant queue, at any depth.
+	Queue string
+	// PathRootToGroup is the path from the top-level group to Group, both included, e.g. "/pool/team".
+	PathRootToGroup string
+	// PathGroupToQueue is the path down from Group to Queue, both included, e.g. "/team/a".
+	PathGroupToQueue string
+	// Share is Queue's fair share as a fraction of Group's fair share. This is the plain share, before any
+	// demand-based adjustment.
+	Share float64
+}
+
+// toQueueHierarchyShares flattens the hierarchy into one QueueHierarchyShare per (group, queue) pair, where the
+// queue is any descendant of the group.
+func (h *queueInfoWithHierarchy) toQueueHierarchyShares() []QueueHierarchyShare {
+	// Walk once from the pool down to each queue, carrying the node names on the way (pathFromPool) and each node's
+	// share of its parent group. At a queue, emit one row for every group above it.
+	var flattenHierarchy func(*queueInfoWithHierarchy, []string, []float64) []QueueHierarchyShare
+	flattenHierarchy = func(
+		hierarchy *queueInfoWithHierarchy,
+		pathFromPool []string,
+		sharesFromPool []float64,
+	) []QueueHierarchyShare {
+		qhs := []QueueHierarchyShare{}
+
+		if hierarchy.isQueue {
+			// Loop backwards from the queue up to the pool, multiplying in each group's share as we go.
+			shareOfGroup := 1.0
+			for groupIndex, share := range slices.Backward(sharesFromPool) {
+				shareOfGroup *= share
+				qhs = append(qhs, QueueHierarchyShare{
+					Group:            pathFromPool[groupIndex],
+					Queue:            hierarchy.name,
+					PathRootToGroup:  "/" + strings.Join(pathFromPool[:groupIndex+1], "/"),
+					PathGroupToQueue: "/" + strings.Join(pathFromPool[groupIndex:], "/"),
+					Share:            shareOfGroup,
+				})
+			}
+			return qhs
+		}
+
+		for child, share := range hierarchy.children {
+			// defaultQueueInfoWithHierarchy stores a zero share as math.SmallestNonzeroFloat64, so that unused share can
+			// still be redistributed to it. Report it as the 0 it really is.
+			if share == math.SmallestNonzeroFloat64 {
+				share = 0
+			}
+			pathToChild := append(pathFromPool, child.name)
+			sharesToChild := append(sharesFromPool, share)
+			qhs = append(qhs, flattenHierarchy(child, pathToChild, sharesToChild)...)
+		}
+
+		return qhs
+	}
+
+	return flattenHierarchy(h, []string{h.name}, nil)
 }
 
 // queueInfoWithHierarchy augments queueHierarchyNode with additional information required to compute fair shares.

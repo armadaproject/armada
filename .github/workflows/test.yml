@@ -84,6 +84,10 @@ jobs:
 
       - name: Unit Tests
         id: unit_test
+        env:
+          ARMADA_TEST_PACKAGE_PARALLELISM: "4"
+          ARMADA_TEST_POSTGRES_TMPFS: "true"
+          GOMAXPROCS: "4"
         run: go run github.com/magefile/mage@v1.17.2 -v tests
 
       - name: Upload Test Reports Artifacts
@@ -108,9 +112,6 @@ jobs:
 
   executor-service-race-tests:
     name: Executor Service Race Tests
-    needs:
-      - go-mod-up-to-date
-      - sqlc-up-to-date
     runs-on: ubuntu-24.04
     timeout-minutes: 20
 
@@ -131,9 +132,6 @@ jobs:
 
   scheduler-race-tests:
     name: Scheduler Race Tests
-    needs:
-      - go-mod-up-to-date
-      - sqlc-up-to-date
     runs-on: ubuntu-24.04
     timeout-minutes: 20
 
@@ -149,6 +147,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
+          --tmpfs /var/lib/postgresql/data:rw,size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
           --health-interval 5s
           --health-timeout 5s
@@ -179,9 +178,6 @@ jobs:
 
   go-integration-tests:
     name: Golang Integration Tests
-    needs:
-      - go-mod-up-to-date
-      - sqlc-up-to-date
     runs-on: ubuntu-24.04
 
     env:
