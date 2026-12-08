@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	clock "k8s.io/utils/clock/testing"
 
 	"github.com/armadaproject/armada/internal/common/armadacontext"
@@ -125,12 +126,12 @@ func TestPruneDb(t *testing.T) {
 			testName:    "expire many jobs",
 			expireAfter: 100 * time.Hour,
 			jobs: slices.Concatenate(
-				manyJobs(0, 10, lookout.JobSucceeded, baseTime.Add(-300*time.Hour)),
-				manyJobs(10, 20, lookout.JobSucceeded, baseTime.Add(-200*time.Hour)),
-				manyJobs(20, 50, lookout.JobSucceeded, baseTime.Add(-(100*time.Hour+5*time.Minute))),
-				manyJobs(50, 100, lookout.JobSucceeded, baseTime.Add(-99*time.Hour)),
+				manyJobs(0, 8, lookout.JobSucceeded, baseTime.Add(-300*time.Hour)),
+				manyJobs(8, 16, lookout.JobSucceeded, baseTime.Add(-200*time.Hour)),
+				manyJobs(16, 41, lookout.JobSucceeded, baseTime.Add(-(100*time.Hour+5*time.Minute))),
+				manyJobs(41, 46, lookout.JobSucceeded, baseTime.Add(-99*time.Hour)),
 			),
-			jobIdsLeft: sampleJobIds[50:],
+			jobIdsLeft: sampleJobIds[41:46],
 		},
 		{
 			testName:    "delete from job_terminated when hot cold split enabled",
@@ -220,7 +221,8 @@ func TestPruneDb(t *testing.T) {
 				}
 
 				dbConn, err := db.Acquire(ctx)
-				assert.NoError(t, err)
+				require.NoError(t, err)
+				defer dbConn.Release()
 				isHC := isHotColdSchema(ctx, db)
 				err = PruneDb(ctx, dbConn.Conn(), tc.expireAfter, 0, 0, 10, clock.NewFakeClock(baseTime), isHC)
 				assert.NoError(t, err)

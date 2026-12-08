@@ -1960,3 +1960,27 @@ func TestReconcilePoolJobs_SkipsGangMembersInStopping(t *testing.T) {
 	preemptedJobIds := armadaslices.Map(result.PreemptedJobs, func(r *FailedReconciliationResult) string { return r.Job.Id() })
 	assert.Equal(t, []string{failed.Id()}, preemptedJobIds)
 }
+
+func TestMarkAsFailedReconciliation(t *testing.T) {
+	now := testfixtures.BaseTime
+	tests := []struct {
+		name                  string
+		priorityClass         string
+		expectedPreemptedTime *time.Time
+	}{
+		{name: "a preemptible job stores the preemption time on its run", priorityClass: testfixtures.PriorityClass6Preemptible, expectedPreemptedTime: &now},
+		{name: "a non-preemptible job stores no preemption time", priorityClass: testfixtures.TestDefaultPriorityClass, expectedPreemptedTime: nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			job := testfixtures.Test1Cpu4GiJob(testfixtures.TestQueue, tc.priorityClass).
+				WithQueued(false).WithNewRun("executor", "node", "node", testfixtures.TestPool, 0)
+
+			job = markAsFailedReconciliation(clock.NewFakeClock(now), job)
+
+			assert.True(t, job.Failed())
+			assert.True(t, job.LatestRun().Failed())
+			assert.Equal(t, tc.expectedPreemptedTime, job.LatestRun().PreemptedTime())
+		})
+	}
+}
