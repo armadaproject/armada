@@ -28,8 +28,7 @@ func jobGetCmd() *cobra.Command {
 		Use:   "job <job-id>",
 		Short: "Get information about a job",
 		Long: "Get the full details of a job, given by its id: its state, resources and runs, why its runs did not " +
-			"succeed or why it was rejected, and its job spec. The details are printed as yaml, or as json with " +
-			"--output json.",
+			"succeed or why it was rejected, and its job spec.",
 		Args: cobra.ExactArgs(1),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			return initParams(cmd, a.Params)
