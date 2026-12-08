@@ -10,8 +10,7 @@ import (
 	"github.com/armadaproject/armada/pkg/client/job"
 )
 
-// GetJob prints the full details of a job, including its job spec, its runs, and why they did not succeed. Like the
-// other get commands, it prints yaml unless json is asked for.
+// GetJob prints the full details of a job, including its job spec, its runs, and why they did not succeed.
 func (a *App) GetJob(jobId string) error {
 	j, err := a.Params.JobAPI.Get(jobId)
 	if err != nil {
@@ -23,8 +22,7 @@ func (a *App) GetJob(jobId string) error {
 	return nil
 }
 
-// ListJobs prints the jobs that match args as a document with a jobs list holding the details of each job,
-// without the job specs: use GetJob for that. Like the other get commands, it prints yaml unless json is asked for.
+// ListJobs prints the jobs that match args as a document with a jobs list
 func (a *App) ListJobs(args job.ListArgs) error {
 	jobs, err := a.Params.JobAPI.List(args)
 	if err != nil {
