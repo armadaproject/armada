@@ -487,6 +487,7 @@ func TestReconcile_ScheduledJob_PreservesCurrentJobUpdates(t *testing.T) {
 func TestReconcile_PreemptedJob_PreservesCurrentJobUpdates(t *testing.T) {
 	preemptedJob := testfixtures.Test1Cpu4GiJob(testfixtures.TestQueue, testfixtures.TestDefaultPriorityClass).
 		WithQueued(false).WithNewRun("executor", "node", "node", reconcileTestPool, 0)
+	preemptedJob = preemptedJob.WithUpdatedRun(preemptedJob.LatestRun().WithRunning(true))
 	jctx := schedulercontext.JobSchedulingContextFromJob(preemptedJob)
 	poolResult := &scheduling.PoolSchedulingResult{
 		SchedulingResult: &scheduling.SchedulingResult{
@@ -500,7 +501,7 @@ func TestReconcile_PreemptedJob_PreservesCurrentJobUpdates(t *testing.T) {
 		},
 	}
 
-	// The current version of the job is still leased but has newer data.
+	// The current version of the job is still running but has newer data.
 	currentJob := setKnownJobUpdates(preemptedJob)
 	txn := txnWithJobs(currentJob)
 
@@ -517,6 +518,7 @@ func TestReconcile_PreemptedJob_PreservesCurrentJobUpdates(t *testing.T) {
 	assert.True(t, resultPreemptedJob.Failed())
 	require.NotNil(t, resultPreemptedJob.LatestRun())
 	assert.True(t, resultPreemptedJob.LatestRun().Failed())
+	assert.False(t, resultPreemptedJob.LatestRun().Running())
 	assert.NotNil(t, resultPreemptedJob.LatestRun().PreemptedTime())
 }
 
@@ -525,6 +527,8 @@ func TestReconcile_ReconciliationJob_PreservesCurrentJobUpdates(t *testing.T) {
 		WithQueued(false).WithNewRun("executor", "node", "node", reconcileTestPool, 0)
 	preemptedJob := testfixtures.Test1Cpu4GiJob(testfixtures.TestQueue, testfixtures.PriorityClass6Preemptible).
 		WithQueued(false).WithNewRun("executor", "node", "node", reconcileTestPool, 0)
+	failedJob = failedJob.WithUpdatedRun(failedJob.LatestRun().WithRunning(true))
+	preemptedJob = preemptedJob.WithUpdatedRun(preemptedJob.LatestRun().WithRunning(true))
 	poolResult := &scheduling.PoolSchedulingResult{
 		ReconciliationResult: &scheduling.ReconciliationResult{
 			FailedJobs:    []*scheduling.FailedReconciliationResult{{Job: failedJob, Reason: "failed"}},
@@ -550,6 +554,7 @@ func TestReconcile_ReconciliationJob_PreservesCurrentJobUpdates(t *testing.T) {
 		assert.True(t, returnedJob.Failed())
 		require.NotNil(t, returnedJob.LatestRun())
 		assert.True(t, returnedJob.LatestRun().Failed())
+		assert.False(t, returnedJob.LatestRun().Running())
 		if returnedJob.Id() == preemptedJob.Id() {
 			assert.NotNil(t, returnedJob.LatestRun().PreemptedTime())
 		}

@@ -244,6 +244,8 @@ var preemptibleLeasedJob = testfixtures.NewJob(
 	true,
 ).WithNewRun("testExecutor", "test-node", "node", "pool", 5)
 
+var preemptibleRunningJob = preemptibleLeasedJob.WithUpdatedRun(preemptibleLeasedJob.LatestRun().WithRunning(true))
+
 var cancelledJob = testfixtures.NewJob(
 	util.NewULID(),
 	"testJobset",
@@ -769,6 +771,25 @@ func TestScheduler_TestCycle(t *testing.T) {
 			expectedJobRunErrors:    []jobRunId{{jobId: preemptibleLeasedJob.Id(), runId: preemptibleLeasedJob.LatestRun().Id()}},
 			expectedTerminal:        []string{preemptibleLeasedJob.Id()},
 			expectedQueuedVersion:   preemptibleLeasedJob.QueuedVersion(),
+		},
+		"Job Run preemption requested for a running job": {
+			initialJobs: []*jobdb.Job{preemptibleRunningJob},
+			runUpdates: []database.Run{
+				{
+					RunID:            preemptibleRunningJob.LatestRun().Id(),
+					JobID:            preemptibleRunningJob.Id(),
+					JobSet:           "testJobSet",
+					Executor:         "testExecutor",
+					Running:          true,
+					PreemptRequested: true,
+					Serial:           1,
+				},
+			},
+			expectedJobRunPreempted: []jobRunId{{jobId: preemptibleRunningJob.Id(), runId: preemptibleRunningJob.LatestRun().Id()}},
+			expectedJobErrors:       []string{preemptibleRunningJob.Id()},
+			expectedJobRunErrors:    []jobRunId{{jobId: preemptibleRunningJob.Id(), runId: preemptibleRunningJob.LatestRun().Id()}},
+			expectedTerminal:        []string{preemptibleRunningJob.Id()},
+			expectedQueuedVersion:   preemptibleRunningJob.QueuedVersion(),
 		},
 		"Gang Job Run preemption requested - preempts all members of the same gang": {
 			initialJobs: []*jobdb.Job{preemptibleGangJob1, preemptibleGangJob2},
@@ -2642,7 +2663,7 @@ func (t *testSchedulingAlgo) Schedule(_ *armadacontext.Context, txn *jobdb.Txn) 
 			return nil, errors.Errorf("was asked to preempt job %s but job is still queued", job.Id())
 		}
 		if run := job.LatestRun(); run != nil {
-			job = job.WithUpdatedRun(run.WithFailed(true))
+			job = job.WithUpdatedRun(run.WithRunning(false).WithFailed(true))
 		} else {
 			return nil, errors.Errorf("attempting to preempt job %s with no associated runs", job.Id())
 		}
@@ -2686,7 +2707,7 @@ func (t *testSchedulingAlgo) Schedule(_ *armadacontext.Context, txn *jobdb.Txn) 
 			return nil, errors.Errorf("was asked to fail job %s but job is still queued", job.Id())
 		}
 		if run := job.LatestRun(); run != nil {
-			job = job.WithUpdatedRun(run.WithFailed(true))
+			job = job.WithUpdatedRun(run.WithRunning(false).WithFailed(true))
 		} else {
 			return nil, errors.Errorf("attempting to fail job %s with no associated runs", job.Id())
 		}
@@ -2709,7 +2730,7 @@ func (t *testSchedulingAlgo) Schedule(_ *armadacontext.Context, txn *jobdb.Txn) 
 			return nil, errors.Errorf("was asked to preempt job %s but job is still queued", job.Id())
 		}
 		if run := job.LatestRun(); run != nil {
-			job = job.WithUpdatedRun(run.WithFailed(true))
+			job = job.WithUpdatedRun(run.WithRunning(false).WithFailed(true))
 		} else {
 			return nil, errors.Errorf("attempting to preempt job %s with no associated runs", job.Id())
 		}
@@ -2977,6 +2998,18 @@ var (
 		JobSet:              queuedJobA.JobSet,
 		Executor:            testExecutor,
 		Node:                testNode,
+		RunAttempted:        true,
+		Serial:              0,
+		ScheduledAtPriority: &scheduledAtPriority,
+	}
+	runningRunA = &database.Run{
+		RunID:               testfixtures.UUIDFromInt(1).String(),
+		JobID:               queuedJobA.JobID,
+		JobSet:              queuedJobA.JobSet,
+		Executor:            testExecutor,
+		Node:                testNode,
+		Pending:             true,
+		Running:             true,
 		RunAttempted:        true,
 		Serial:              0,
 		ScheduledAtPriority: &scheduledAtPriority,
@@ -3564,7 +3597,7 @@ func TestCycleConsistency(t *testing.T) {
 					runningJobA,
 				},
 				runUpdates: []*database.Run{
-					newRunA,
+					runningRunA,
 				},
 			},
 			idsOfJobsToPreempt:      []string{queuedJobA.JobID},
@@ -3642,7 +3675,7 @@ func TestCycleConsistency(t *testing.T) {
 					runningJobA,
 				},
 				runUpdates: []*database.Run{
-					newRunA,
+					runningRunA,
 				},
 			},
 			secondSchedulerDbUpdate: schedulerDbUpdate{
@@ -3669,7 +3702,7 @@ func TestCycleConsistency(t *testing.T) {
 					runningJobA,
 				},
 				runUpdates: []*database.Run{
-					newRunA,
+					runningRunA,
 				},
 			},
 			secondSchedulerDbUpdate: schedulerDbUpdate{

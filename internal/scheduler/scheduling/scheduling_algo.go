@@ -437,7 +437,7 @@ func (l *FairSchedulingAlgo) reconcilePoolJobs(config configuration.PoolConfig, 
 }
 
 func markAsFailedReconciliation(clock clock.Clock, job *jobdb.Job) *jobdb.Job {
-	run := job.LatestRun().WithFailed(true)
+	run := job.LatestRun().WithRunning(false).WithFailed(true)
 	if job.PriorityClass().Preemptible {
 		now := clock.Now()
 		run = run.WithPreemptedTime(&now)
@@ -1104,7 +1104,7 @@ func (l *FairSchedulingAlgo) SchedulePool(
 		jobDbJob := jctx.Job
 		now := l.clock.Now()
 		if run := jobDbJob.LatestRun(); run != nil {
-			jobDbJob = jobDbJob.WithUpdatedRun(run.WithFailed(true).WithPreemptedTime(&now))
+			jobDbJob = jobDbJob.WithUpdatedRun(run.WithRunning(false).WithFailed(true).WithPreemptedTime(&now))
 		} else {
 			return nil, nil, errors.Errorf("attempting to preempt job %s with no associated runs", jobDbJob.Id())
 		}

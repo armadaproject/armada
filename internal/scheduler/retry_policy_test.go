@@ -534,6 +534,7 @@ func TestRetryPolicy_FFOn_LeaseExpiryRetriesWhenPolicyMatches(t *testing.T) {
 	assert.True(t, updated.Queued(), "job must be requeued instead of terminally failed")
 	assert.False(t, updated.Failed(), "job must not be terminally failed on lease-expiry retry")
 	assert.True(t, updated.LatestRun().Failed(), "the expired run must be marked failed")
+	assert.False(t, updated.LatestRun().Running(), "the expired run must stop running")
 }
 
 func TestRetryPolicy_FFOn_LeaseExpiryTerminalWhenNoMatch(t *testing.T) {
@@ -561,6 +562,7 @@ func TestRetryPolicy_FFOn_LeaseExpiryTerminalWhenNoMatch(t *testing.T) {
 	updated := txn.GetById(job.Id())
 	require.NotNil(t, updated)
 	assert.True(t, updated.Failed(), "job must be terminally failed when the policy does not match")
+	assert.False(t, updated.LatestRun().Running(), "the expired run must stop running")
 }
 
 // makeAttemptedFailedJobForRetry is makeFailedJobForRetry with
