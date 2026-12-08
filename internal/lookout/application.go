@@ -38,7 +38,7 @@ func Serve(configuration configuration.LookoutConfig) error {
 		return err
 	}
 
-	if err := database.RegisterPoolMetrics(prometheus.DefaultRegisterer, db, nil); err != nil {
+	if err := database.RegisterPoolMetrics(prometheus.DefaultRegisterer, db, database.MainDatabase); err != nil {
 		db.Close()
 		return err
 	}

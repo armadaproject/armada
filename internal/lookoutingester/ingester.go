@@ -33,7 +33,7 @@ func Run(config *configuration.LookoutIngesterConfiguration) {
 	if err != nil {
 		panic(errors.WithMessage(err, "Error opening connection to postgres"))
 	}
-	if err := database.RegisterPoolMetrics(prometheus.DefaultRegisterer, db, nil); err != nil {
+	if err := database.RegisterPoolMetrics(prometheus.DefaultRegisterer, db, database.MainDatabase); err != nil {
 		db.Close()
 		panic(err)
 	}
