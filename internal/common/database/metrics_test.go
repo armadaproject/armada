@@ -19,7 +19,7 @@ func newLazyPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// samplesByDatabase returns the value of the named gauge keyed by its "database" label ("" when unlabelled).
+// samplesByDatabase returns the value of the named gauge keyed by its "database" label ("" when missing).
 func samplesByDatabase(t *testing.T, registry *prometheus.Registry, name string) map[string]float64 {
 	t.Helper()
 	families, err := registry.Gather()
@@ -44,25 +44,21 @@ func samplesByDatabase(t *testing.T, registry *prometheus.Registry, name string)
 
 func TestRegisterPoolMetrics(t *testing.T) {
 	tests := map[string]struct {
-		labels           []map[string]string
+		databases        []string
 		expected         map[string]float64
 		expectedErrorAt  int
 		expectDuplicates bool
 	}{
-		"labelled": {
-			labels:   []map[string]string{{"database": "main"}},
-			expected: map[string]float64{"main": 7},
+		"one pool": {
+			databases: []string{MainDatabase},
+			expected:  map[string]float64{"main": 7},
 		},
 		"two pools": {
-			labels:   []map[string]string{{"database": "main"}, {"database": "mirror"}},
-			expected: map[string]float64{"main": 7, "mirror": 7},
+			databases: []string{MainDatabase, "mirror"},
+			expected:  map[string]float64{"main": 7, "mirror": 7},
 		},
-		"nil labels": {
-			labels:   []map[string]string{nil},
-			expected: map[string]float64{"": 7},
-		},
-		"duplicate labels": {
-			labels:           []map[string]string{{"database": "main"}, {"database": "mirror"}, {"database": "main"}},
+		"duplicate names": {
+			databases:        []string{MainDatabase, "mirror", MainDatabase},
 			expected:         map[string]float64{"main": 7, "mirror": 7},
 			expectedErrorAt:  2,
 			expectDuplicates: true,
@@ -71,8 +67,8 @@ func TestRegisterPoolMetrics(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			registry := prometheus.NewRegistry()
-			for i, labels := range tc.labels {
-				err := RegisterPoolMetrics(registry, newLazyPool(t), labels)
+			for i, databaseName := range tc.databases {
+				err := RegisterPoolMetrics(registry, newLazyPool(t), databaseName)
 				if tc.expectDuplicates && i == tc.expectedErrorAt {
 					assert.Error(t, err)
 				} else {
