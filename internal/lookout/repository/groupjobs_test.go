@@ -13,11 +13,13 @@ import (
 	"github.com/armadaproject/armada/internal/common/armadacontext"
 	"github.com/armadaproject/armada/internal/common/compress"
 	"github.com/armadaproject/armada/internal/common/database/lookout"
+	"github.com/armadaproject/armada/internal/common/ingest/utils"
 	"github.com/armadaproject/armada/internal/common/pointer"
 	"github.com/armadaproject/armada/internal/lookout/model"
 	"github.com/armadaproject/armada/internal/lookoutingester/instructions"
 	"github.com/armadaproject/armada/internal/lookoutingester/lookoutdb"
 	"github.com/armadaproject/armada/internal/lookoutingester/metrics"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
 func withGroupJobsSetup(f func(*instructions.InstructionConverter, *lookoutdb.LookoutDb, *SqlGroupJobsRepository) error) error {
@@ -31,15 +33,15 @@ func withGroupJobsSetup(f func(*instructions.InstructionConverter, *lookoutdb.Lo
 
 func TestGroupByQueue(t *testing.T) {
 	err := withGroupJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGroupJobsRepository) error {
-		manyJobs(10, &createJobsOpts{
+		manyJobs(t, 10, &createJobsOpts{
 			queue:  "queue-1",
 			jobSet: jobSet,
 		}, converter, store)
-		manyJobs(5, &createJobsOpts{
+		manyJobs(t, 5, &createJobsOpts{
 			queue:  "queue-2",
 			jobSet: jobSet,
 		}, converter, store)
-		manyJobs(3, &createJobsOpts{
+		manyJobs(t, 3, &createJobsOpts{
 			queue:  "queue-3",
 			jobSet: jobSet,
 		}, converter, store)
@@ -85,15 +87,15 @@ func TestGroupByQueue(t *testing.T) {
 
 func TestGroupByJobSet(t *testing.T) {
 	err := withGroupJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGroupJobsRepository) error {
-		manyJobs(10, &createJobsOpts{
+		manyJobs(t, 10, &createJobsOpts{
 			queue:  queue,
 			jobSet: "job-set-1",
 		}, converter, store)
-		manyJobs(5, &createJobsOpts{
+		manyJobs(t, 5, &createJobsOpts{
 			queue:  queue,
 			jobSet: "job-set-2",
 		}, converter, store)
-		manyJobs(3, &createJobsOpts{
+		manyJobs(t, 3, &createJobsOpts{
 			queue:  queue,
 			jobSet: "job-set-3",
 		}, converter, store)
@@ -139,22 +141,22 @@ func TestGroupByJobSet(t *testing.T) {
 
 func TestGroupByState(t *testing.T) {
 	err := withGroupJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGroupJobsRepository) error {
-		manyJobs(10, &createJobsOpts{
+		manyJobs(t, 10, &createJobsOpts{
 			queue:  queue,
 			jobSet: jobSet,
 			state:  lookout.JobQueued,
 		}, converter, store)
-		manyJobs(5, &createJobsOpts{
+		manyJobs(t, 5, &createJobsOpts{
 			queue:  queue,
 			jobSet: jobSet,
 			state:  lookout.JobPending,
 		}, converter, store)
-		manyJobs(3, &createJobsOpts{
+		manyJobs(t, 3, &createJobsOpts{
 			queue:  queue,
 			jobSet: jobSet,
 			state:  lookout.JobRunning,
 		}, converter, store)
-		manyJobs(2, &createJobsOpts{
+		manyJobs(t, 2, &createJobsOpts{
 			queue:  queue,
 			jobSet: jobSet,
 			state:  lookout.JobFailed,
@@ -211,110 +213,110 @@ func TestGroupByWithFilters(t *testing.T) {
 			"key-2": "val-2",
 		}
 
-		manyJobs(10, &createJobsOpts{
+		manyJobs(t, 10, &createJobsOpts{
 			queue:       queue,
 			jobSet:      jobSet,
 			state:       lookout.JobQueued,
 			annotations: testAnnotations,
 		}, converter, store)
-		manyJobs(5, &createJobsOpts{
+		manyJobs(t, 5, &createJobsOpts{
 			queue:       queue,
 			jobSet:      jobSet,
 			state:       lookout.JobPending,
 			annotations: testAnnotations,
 		}, converter, store)
-		manyJobs(3, &createJobsOpts{
+		manyJobs(t, 3, &createJobsOpts{
 			queue:       queue,
 			jobSet:      jobSet,
 			state:       lookout.JobRunning,
 			annotations: testAnnotations,
 		}, converter, store)
-		manyJobs(2, &createJobsOpts{
+		manyJobs(t, 2, &createJobsOpts{
 			queue:       queue,
 			jobSet:      jobSet,
 			state:       lookout.JobFailed,
 			annotations: testAnnotations,
 		}, converter, store)
 
-		manyJobs(11, &createJobsOpts{
+		manyJobs(t, 11, &createJobsOpts{
 			queue:  queue,
 			jobSet: jobSet,
 			state:  lookout.JobQueued,
 		}, converter, store)
-		manyJobs(6, &createJobsOpts{
+		manyJobs(t, 6, &createJobsOpts{
 			queue:  queue,
 			jobSet: jobSet,
 			state:  lookout.JobPending,
 		}, converter, store)
-		manyJobs(4, &createJobsOpts{
+		manyJobs(t, 4, &createJobsOpts{
 			queue:  queue,
 			jobSet: jobSet,
 			state:  lookout.JobRunning,
 		}, converter, store)
-		manyJobs(3, &createJobsOpts{
+		manyJobs(t, 3, &createJobsOpts{
 			queue:  queue,
 			jobSet: jobSet,
 			state:  lookout.JobFailed,
 		}, converter, store)
 
-		manyJobs(12, &createJobsOpts{
+		manyJobs(t, 12, &createJobsOpts{
 			queue:  "queue-2",
 			jobSet: jobSet,
 			state:  lookout.JobQueued,
 		}, converter, store)
-		manyJobs(7, &createJobsOpts{
+		manyJobs(t, 7, &createJobsOpts{
 			queue:  "queue-2",
 			jobSet: jobSet,
 			state:  lookout.JobPending,
 		}, converter, store)
-		manyJobs(5, &createJobsOpts{
+		manyJobs(t, 5, &createJobsOpts{
 			queue:  "queue-2",
 			jobSet: jobSet,
 			state:  lookout.JobRunning,
 		}, converter, store)
-		manyJobs(4, &createJobsOpts{
+		manyJobs(t, 4, &createJobsOpts{
 			queue:  "queue-2",
 			jobSet: jobSet,
 			state:  lookout.JobFailed,
 		}, converter, store)
 
-		manyJobs(12, &createJobsOpts{
+		manyJobs(t, 12, &createJobsOpts{
 			queue:  "queue-2",
 			jobSet: jobSet,
 			state:  lookout.JobQueued,
 		}, converter, store)
-		manyJobs(7, &createJobsOpts{
+		manyJobs(t, 7, &createJobsOpts{
 			queue:  "queue-2",
 			jobSet: jobSet,
 			state:  lookout.JobPending,
 		}, converter, store)
-		manyJobs(5, &createJobsOpts{
+		manyJobs(t, 5, &createJobsOpts{
 			queue:  "queue-2",
 			jobSet: jobSet,
 			state:  lookout.JobRunning,
 		}, converter, store)
-		manyJobs(4, &createJobsOpts{
+		manyJobs(t, 4, &createJobsOpts{
 			queue:  "queue-2",
 			jobSet: jobSet,
 			state:  lookout.JobFailed,
 		}, converter, store)
 
-		manyJobs(13, &createJobsOpts{
+		manyJobs(t, 13, &createJobsOpts{
 			queue:  queue,
 			jobSet: "job-set-2",
 			state:  lookout.JobQueued,
 		}, converter, store)
-		manyJobs(8, &createJobsOpts{
+		manyJobs(t, 8, &createJobsOpts{
 			queue:  queue,
 			jobSet: "job-set-2",
 			state:  lookout.JobPending,
 		}, converter, store)
-		manyJobs(6, &createJobsOpts{
+		manyJobs(t, 6, &createJobsOpts{
 			queue:  queue,
 			jobSet: "job-set-2",
 			state:  lookout.JobRunning,
 		}, converter, store)
-		manyJobs(5, &createJobsOpts{
+		manyJobs(t, 5, &createJobsOpts{
 			queue:  queue,
 			jobSet: "job-set-2",
 			state:  lookout.JobFailed,
@@ -389,49 +391,49 @@ func TestGroupByWithFilters(t *testing.T) {
 
 func TestGroupJobsWithMaxSubmittedTime(t *testing.T) {
 	err := withGroupJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGroupJobsRepository) error {
-		manyJobs(1, &createJobsOpts{
+		manyJobs(t, 1, &createJobsOpts{
 			queue:         queue,
 			jobSet:        "job-set-1",
 			submittedTime: pointer.Time(baseTime.Add(-2 * time.Minute)),
 		}, converter, store)
-		manyJobs(2, &createJobsOpts{
+		manyJobs(t, 2, &createJobsOpts{
 			queue:         queue,
 			jobSet:        "job-set-1",
 			submittedTime: pointer.Time(baseTime.Add(-1 * time.Minute)),
 		}, converter, store)
-		manyJobs(1, &createJobsOpts{
+		manyJobs(t, 1, &createJobsOpts{
 			queue:         queue,
 			jobSet:        "job-set-1",
 			submittedTime: pointer.Time(baseTime),
 		}, converter, store)
 
-		manyJobs(1, &createJobsOpts{
+		manyJobs(t, 1, &createJobsOpts{
 			queue:         queue,
 			jobSet:        "job-set-2",
 			submittedTime: pointer.Time(baseTime.Add(-6 * time.Minute)),
 		}, converter, store)
-		manyJobs(1, &createJobsOpts{
+		manyJobs(t, 1, &createJobsOpts{
 			queue:         queue,
 			jobSet:        "job-set-2",
 			submittedTime: pointer.Time(baseTime.Add(-5 * time.Minute)),
 		}, converter, store)
-		manyJobs(1, &createJobsOpts{
+		manyJobs(t, 1, &createJobsOpts{
 			queue:         queue,
 			jobSet:        "job-set-2",
 			submittedTime: pointer.Time(baseTime.Add(-4 * time.Minute)),
 		}, converter, store)
 
-		manyJobs(2, &createJobsOpts{
+		manyJobs(t, 2, &createJobsOpts{
 			queue:         queue,
 			jobSet:        "job-set-3",
 			submittedTime: pointer.Time(baseTime.Add(-9 * time.Minute)),
 		}, converter, store)
-		manyJobs(2, &createJobsOpts{
+		manyJobs(t, 2, &createJobsOpts{
 			queue:         queue,
 			jobSet:        "job-set-3",
 			submittedTime: pointer.Time(baseTime.Add(-8 * time.Minute)),
 		}, converter, store)
-		manyJobs(1, &createJobsOpts{
+		manyJobs(t, 1, &createJobsOpts{
 			queue:         queue,
 			jobSet:        "job-set-3",
 			submittedTime: pointer.Time(baseTime.Add(-7 * time.Minute)),
@@ -484,49 +486,49 @@ func TestGroupJobsWithMaxSubmittedTime(t *testing.T) {
 
 func TestGroupJobsWithAvgLastTransitionTime(t *testing.T) {
 	err := withGroupJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGroupJobsRepository) error {
-		manyJobs(5, &createJobsOpts{
+		manyJobs(t, 5, &createJobsOpts{
 			queue:         "queue-1",
 			jobSet:        "job-set-1",
 			submittedTime: pointer.Time(baseTime.Add(-2 * time.Minute)),
 		}, converter, store)
-		manyJobs(5, &createJobsOpts{
+		manyJobs(t, 5, &createJobsOpts{
 			queue:         "queue-1",
 			jobSet:        "job-set-2",
 			submittedTime: pointer.Time(baseTime.Add(-1 * time.Minute)),
 		}, converter, store)
-		manyJobs(5, &createJobsOpts{
+		manyJobs(t, 5, &createJobsOpts{
 			queue:         "queue-1",
 			jobSet:        "job-set-3",
 			submittedTime: pointer.Time(baseTime),
 		}, converter, store)
 
-		manyJobs(4, &createJobsOpts{
+		manyJobs(t, 4, &createJobsOpts{
 			queue:         "queue-2",
 			jobSet:        "job-set-1",
 			submittedTime: pointer.Time(baseTime.Add(-6 * time.Minute)),
 		}, converter, store)
-		manyJobs(4, &createJobsOpts{
+		manyJobs(t, 4, &createJobsOpts{
 			queue:         "queue-2",
 			jobSet:        "job-set-2",
 			submittedTime: pointer.Time(baseTime.Add(-5 * time.Minute)),
 		}, converter, store)
-		manyJobs(4, &createJobsOpts{
+		manyJobs(t, 4, &createJobsOpts{
 			queue:         "queue-2",
 			jobSet:        "job-set-3",
 			submittedTime: pointer.Time(baseTime.Add(-4 * time.Minute)),
 		}, converter, store)
 
-		manyJobs(6, &createJobsOpts{
+		manyJobs(t, 6, &createJobsOpts{
 			queue:         "queue-3",
 			jobSet:        "job-set-1",
 			submittedTime: pointer.Time(baseTime.Add(-9 * time.Minute)),
 		}, converter, store)
-		manyJobs(6, &createJobsOpts{
+		manyJobs(t, 6, &createJobsOpts{
 			queue:         "queue-3",
 			jobSet:        "job-set-2",
 			submittedTime: pointer.Time(baseTime.Add(-8 * time.Minute)),
 		}, converter, store)
-		manyJobs(6, &createJobsOpts{
+		manyJobs(t, 6, &createJobsOpts{
 			queue:         "queue-3",
 			jobSet:        "job-set-3",
 			submittedTime: pointer.Time(baseTime.Add(-7 * time.Minute)),
@@ -579,49 +581,49 @@ func TestGroupJobsWithAvgLastTransitionTime(t *testing.T) {
 
 func TestGroupJobsWithAllStateCounts(t *testing.T) {
 	err := withGroupJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGroupJobsRepository) error {
-		manyJobs(5, &createJobsOpts{
+		manyJobs(t, 5, &createJobsOpts{
 			queue:  "queue-1",
 			jobSet: "job-set-1",
 			state:  lookout.JobQueued,
 		}, converter, store)
-		manyJobs(6, &createJobsOpts{
+		manyJobs(t, 6, &createJobsOpts{
 			queue:  "queue-1",
 			jobSet: "job-set-1",
 			state:  lookout.JobPending,
 		}, converter, store)
-		manyJobs(7, &createJobsOpts{
+		manyJobs(t, 7, &createJobsOpts{
 			queue:  "queue-1",
 			jobSet: "job-set-1",
 			state:  lookout.JobRunning,
 		}, converter, store)
 
-		manyJobs(8, &createJobsOpts{
+		manyJobs(t, 8, &createJobsOpts{
 			queue:  "queue-2",
 			jobSet: "job-set-2",
 			state:  lookout.JobLeased,
 		}, converter, store)
-		manyJobs(9, &createJobsOpts{
+		manyJobs(t, 9, &createJobsOpts{
 			queue:  "queue-2",
 			jobSet: "job-set-2",
 			state:  lookout.JobPreempted,
 		}, converter, store)
-		manyJobs(10, &createJobsOpts{
+		manyJobs(t, 10, &createJobsOpts{
 			queue:  "queue-2",
 			jobSet: "job-set-2",
 			state:  lookout.JobCancelled,
 		}, converter, store)
 
-		manyJobs(11, &createJobsOpts{
+		manyJobs(t, 11, &createJobsOpts{
 			queue:  "queue-3",
 			jobSet: "job-set-3",
 			state:  lookout.JobSucceeded,
 		}, converter, store)
-		manyJobs(12, &createJobsOpts{
+		manyJobs(t, 12, &createJobsOpts{
 			queue:  "queue-3",
 			jobSet: "job-set-3",
 			state:  lookout.JobFailed,
 		}, converter, store)
-		manyJobs(13, &createJobsOpts{
+		manyJobs(t, 13, &createJobsOpts{
 			queue:  "queue-3",
 			jobSet: "job-set-3",
 			state:  lookout.JobQueued,
@@ -704,44 +706,44 @@ func TestGroupJobsWithAllStateCounts(t *testing.T) {
 
 func TestGroupJobsWithFilteredStateCounts(t *testing.T) {
 	err := withGroupJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGroupJobsRepository) error {
-		manyJobs(5, &createJobsOpts{
+		manyJobs(t, 5, &createJobsOpts{
 			queue:  "queue-1",
 			jobSet: "job-set-1",
 			state:  lookout.JobQueued,
 		}, converter, store)
-		manyJobs(6, &createJobsOpts{
+		manyJobs(t, 6, &createJobsOpts{
 			queue:  "queue-1",
 			jobSet: "job-set-1",
 			state:  lookout.JobPending,
 		}, converter, store)
-		manyJobs(7, &createJobsOpts{
+		manyJobs(t, 7, &createJobsOpts{
 			queue:  "queue-1",
 			jobSet: "job-set-1",
 			state:  lookout.JobRunning,
 		}, converter, store)
 
-		manyJobs(9, &createJobsOpts{
+		manyJobs(t, 9, &createJobsOpts{
 			queue:  "queue-2",
 			jobSet: "job-set-2",
 			state:  lookout.JobPreempted,
 		}, converter, store)
-		manyJobs(10, &createJobsOpts{
+		manyJobs(t, 10, &createJobsOpts{
 			queue:  "queue-2",
 			jobSet: "job-set-2",
 			state:  lookout.JobCancelled,
 		}, converter, store)
 
-		manyJobs(11, &createJobsOpts{
+		manyJobs(t, 11, &createJobsOpts{
 			queue:  "queue-3",
 			jobSet: "job-set-3",
 			state:  lookout.JobSucceeded,
 		}, converter, store)
-		manyJobs(12, &createJobsOpts{
+		manyJobs(t, 12, &createJobsOpts{
 			queue:  "queue-3",
 			jobSet: "job-set-3",
 			state:  lookout.JobFailed,
 		}, converter, store)
-		manyJobs(13, &createJobsOpts{
+		manyJobs(t, 13, &createJobsOpts{
 			queue:  "queue-3",
 			jobSet: "job-set-3",
 			state:  lookout.JobQueued,
@@ -810,14 +812,14 @@ func TestGroupJobsComplex(t *testing.T) {
 			"key-2": "val-23",
 		}
 
-		manyJobs(5, &createJobsOpts{
+		manyJobs(t, 5, &createJobsOpts{
 			queue:         queue,
 			jobSet:        "job-set-1",
 			state:         lookout.JobQueued,
 			annotations:   testAnnotations,
 			submittedTime: pointer.Time(baseTime),
 		}, converter, store)
-		manyJobs(5, &createJobsOpts{
+		manyJobs(t, 5, &createJobsOpts{
 			queue:              queue,
 			jobSet:             "job-set-1",
 			state:              lookout.JobPending,
@@ -825,7 +827,7 @@ func TestGroupJobsComplex(t *testing.T) {
 			submittedTime:      pointer.Time(baseTime.Add(1 * time.Minute)),
 			lastTransitionTime: pointer.Time(baseTime.Add(10 * time.Minute)),
 		}, converter, store)
-		manyJobs(5, &createJobsOpts{
+		manyJobs(t, 5, &createJobsOpts{
 			queue:              queue,
 			jobSet:             "job-set-1",
 			state:              lookout.JobRunning,
@@ -833,7 +835,7 @@ func TestGroupJobsComplex(t *testing.T) {
 			submittedTime:      pointer.Time(baseTime.Add(3 * time.Minute)),
 			lastTransitionTime: pointer.Time(baseTime.Add(5 * time.Minute)),
 		}, converter, store)
-		manyJobs(2, &createJobsOpts{
+		manyJobs(t, 2, &createJobsOpts{
 			queue:              queue,
 			jobSet:             "job-set-2",
 			state:              lookout.JobPending,
@@ -842,25 +844,25 @@ func TestGroupJobsComplex(t *testing.T) {
 			lastTransitionTime: pointer.Time(baseTime.Add(50 * time.Minute)),
 		}, converter, store)
 
-		manyJobs(11, &createJobsOpts{
+		manyJobs(t, 11, &createJobsOpts{
 			queue:  queue,
 			jobSet: jobSet,
 			state:  lookout.JobQueued,
 		}, converter, store)
 
-		manyJobs(7, &createJobsOpts{
+		manyJobs(t, 7, &createJobsOpts{
 			queue:  "queue-2",
 			jobSet: jobSet,
 			state:  lookout.JobPending,
 		}, converter, store)
 
-		manyJobs(5, &createJobsOpts{
+		manyJobs(t, 5, &createJobsOpts{
 			queue:  "queue-2",
 			jobSet: jobSet,
 			state:  lookout.JobRunning,
 		}, converter, store)
 
-		manyJobs(5, &createJobsOpts{
+		manyJobs(t, 5, &createJobsOpts{
 			queue:  queue,
 			jobSet: "job-set-2",
 			state:  lookout.JobFailed,
@@ -938,28 +940,28 @@ func TestGroupJobsComplex(t *testing.T) {
 
 func TestGroupByAnnotation(t *testing.T) {
 	err := withGroupJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGroupJobsRepository) error {
-		manyJobs(10, &createJobsOpts{
+		manyJobs(t, 10, &createJobsOpts{
 			queue:  queue,
 			jobSet: jobSet,
 			annotations: map[string]string{
 				"test-annotation-1": "test-value-1",
 			},
 		}, converter, store)
-		manyJobs(5, &createJobsOpts{
+		manyJobs(t, 5, &createJobsOpts{
 			queue:  queue,
 			jobSet: jobSet,
 			annotations: map[string]string{
 				"test-annotation-1": "test-value-2",
 			},
 		}, converter, store)
-		manyJobs(3, &createJobsOpts{
+		manyJobs(t, 3, &createJobsOpts{
 			queue:  queue,
 			jobSet: jobSet,
 			annotations: map[string]string{
 				"test-annotation-1": "test-value-3",
 			},
 		}, converter, store)
-		manyJobs(3, &createJobsOpts{
+		manyJobs(t, 3, &createJobsOpts{
 			queue:       queue,
 			jobSet:      jobSet,
 			annotations: map[string]string{
@@ -1330,7 +1332,7 @@ func TestGroupByPoolWithFilter(t *testing.T) {
 
 func TestGroupByAnnotationWithFiltersAndAggregates(t *testing.T) {
 	err := withGroupJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGroupJobsRepository) error {
-		manyJobs(5, &createJobsOpts{
+		manyJobs(t, 5, &createJobsOpts{
 			queue:  queue,
 			jobSet: "job-set-1",
 			state:  lookout.JobQueued,
@@ -1340,7 +1342,7 @@ func TestGroupByAnnotationWithFiltersAndAggregates(t *testing.T) {
 			},
 			submittedTime: pointer.Time(baseTime),
 		}, converter, store)
-		manyJobs(5, &createJobsOpts{
+		manyJobs(t, 5, &createJobsOpts{
 			queue:  queue,
 			jobSet: "job-set-2",
 			state:  lookout.JobPending,
@@ -1351,7 +1353,7 @@ func TestGroupByAnnotationWithFiltersAndAggregates(t *testing.T) {
 			submittedTime:      pointer.Time(baseTime.Add(1 * time.Minute)),
 			lastTransitionTime: pointer.Time(baseTime.Add(10 * time.Minute)),
 		}, converter, store)
-		manyJobs(5, &createJobsOpts{
+		manyJobs(t, 5, &createJobsOpts{
 			queue:  queue,
 			jobSet: "job-set-3",
 			state:  lookout.JobRunning,
@@ -1362,7 +1364,7 @@ func TestGroupByAnnotationWithFiltersAndAggregates(t *testing.T) {
 			submittedTime:      pointer.Time(baseTime.Add(3 * time.Minute)),
 			lastTransitionTime: pointer.Time(baseTime.Add(5 * time.Minute)),
 		}, converter, store)
-		manyJobs(2, &createJobsOpts{
+		manyJobs(t, 2, &createJobsOpts{
 			queue:  queue,
 			jobSet: "job-set-4",
 			state:  lookout.JobPending,
@@ -1375,7 +1377,7 @@ func TestGroupByAnnotationWithFiltersAndAggregates(t *testing.T) {
 		}, converter, store)
 
 		// Should be excluded
-		manyJobs(5, &createJobsOpts{
+		manyJobs(t, 5, &createJobsOpts{
 			queue:  "queue-2",
 			jobSet: "job-set-3",
 			state:  lookout.JobRunning,
@@ -1386,7 +1388,7 @@ func TestGroupByAnnotationWithFiltersAndAggregates(t *testing.T) {
 			submittedTime:      pointer.Time(baseTime.Add(3 * time.Minute)),
 			lastTransitionTime: pointer.Time(baseTime.Add(5 * time.Minute)),
 		}, converter, store)
-		manyJobs(2, &createJobsOpts{
+		manyJobs(t, 2, &createJobsOpts{
 			queue:  queue,
 			jobSet: "job-set-4",
 			state:  lookout.JobPending,
@@ -1474,7 +1476,7 @@ func TestGroupJobsSkip(t *testing.T) {
 	err := withGroupJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGroupJobsRepository) error {
 		nGroups := 15
 		for i := 0; i < nGroups; i++ {
-			manyJobs(i+1, &createJobsOpts{
+			manyJobs(t, i+1, &createJobsOpts{
 				queue:  fmt.Sprintf("queue-%d", i+1),
 				jobSet: jobSet,
 				state:  lookout.JobQueued,
@@ -1665,34 +1667,34 @@ func TestGroupJobsValidation(t *testing.T) {
 
 func TestGroupByActiveJobSets(t *testing.T) {
 	err := withGroupJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGroupJobsRepository) error {
-		manyJobs(10, &createJobsOpts{
+		manyJobs(t, 10, &createJobsOpts{
 			queue:  "queue-1",
 			jobSet: "job-set-1",
 			state:  lookout.JobQueued,
 		}, converter, store)
-		manyJobs(10, &createJobsOpts{
+		manyJobs(t, 10, &createJobsOpts{
 			queue:  "queue-1",
 			jobSet: "job-set-1",
 			state:  lookout.JobSucceeded,
 		}, converter, store)
 
-		manyJobs(10, &createJobsOpts{
+		manyJobs(t, 10, &createJobsOpts{
 			queue:  "queue-2",
 			jobSet: "job-set-2",
 			state:  lookout.JobPreempted,
 		}, converter, store)
-		manyJobs(10, &createJobsOpts{
+		manyJobs(t, 10, &createJobsOpts{
 			queue:  "queue-2",
 			jobSet: "job-set-2",
 			state:  lookout.JobCancelled,
 		}, converter, store)
 
-		manyJobs(20, &createJobsOpts{
+		manyJobs(t, 20, &createJobsOpts{
 			queue:  "queue-3",
 			jobSet: "job-set-2",
 			state:  lookout.JobRunning,
 		}, converter, store)
-		manyJobs(20, &createJobsOpts{
+		manyJobs(t, 20, &createJobsOpts{
 			queue:  "queue-3",
 			jobSet: "job-set-2",
 			state:  lookout.JobCancelled,
@@ -1743,13 +1745,18 @@ type createJobsOpts struct {
 	node               *string
 }
 
-type createJobsFn func(opts *createJobsOpts, converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb)
+type createJobsFn func(opts *createJobsOpts, simulator *JobSimulator) *JobSimulator
 
-func manyJobs(n int, opts *createJobsOpts, converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb) {
-	fn := getCreateJobsFn(opts.state)
+func manyJobs(t *testing.T, n int, opts *createJobsOpts, converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb) {
+	t.Helper()
+	var sequences []*armadaevents.EventSequence
+	build := getCreateJobsFn(opts.state)
 	for i := 0; i < n; i++ {
-		fn(opts, converter, store)
+		job := build(opts, NewJobSimulator(converter, store))
+		sequences = append(sequences, job.eventSequences()...)
 	}
+	ctx := armadacontext.Background()
+	require.NoError(t, store.Store(ctx, converter.Convert(ctx, &utils.EventsWithIds[*armadaevents.EventSequence]{Events: sequences})))
 }
 
 func getCreateJobsFn(state lookout.JobState) createJobsFn {
@@ -1775,7 +1782,7 @@ func getCreateJobsFn(state lookout.JobState) createJobsFn {
 	}
 }
 
-func makeQueued(opts *createJobsOpts, converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb) {
+func makeQueued(opts *createJobsOpts, simulator *JobSimulator) *JobSimulator {
 	tSubmit := baseTime
 	if opts.submittedTime != nil {
 		tSubmit = *opts.submittedTime
@@ -1783,14 +1790,13 @@ func makeQueued(opts *createJobsOpts, converter *instructions.InstructionConvert
 	if opts.lastTransitionTime != nil {
 		tSubmit = *opts.lastTransitionTime
 	}
-	NewJobSimulator(converter, store).
+	return simulator.
 		Submit(opts.queue, opts.jobSet, owner, namespace, tSubmit, &JobOptions{
 			Annotations: opts.annotations,
-		}).
-		Build()
+		})
 }
 
-func makeLeased(opts *createJobsOpts, converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb) {
+func makeLeased(opts *createJobsOpts, simulator *JobSimulator) *JobSimulator {
 	tSubmit := baseTime
 	if opts.submittedTime != nil {
 		tSubmit = *opts.submittedTime
@@ -1799,15 +1805,14 @@ func makeLeased(opts *createJobsOpts, converter *instructions.InstructionConvert
 	if opts.lastTransitionTime != nil {
 		lastTransitionTime = *opts.lastTransitionTime
 	}
-	NewJobSimulator(converter, store).
+	return simulator.
 		Submit(opts.queue, opts.jobSet, owner, namespace, tSubmit, &JobOptions{
 			Annotations: opts.annotations,
 		}).
-		Lease(uuid.NewString(), cluster, node, pool, lastTransitionTime).
-		Build()
+		Lease(uuid.NewString(), cluster, node, pool, lastTransitionTime)
 }
 
-func makePending(opts *createJobsOpts, converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb) {
+func makePending(opts *createJobsOpts, simulator *JobSimulator) *JobSimulator {
 	tSubmit := baseTime
 	if opts.submittedTime != nil {
 		tSubmit = *opts.submittedTime
@@ -1816,15 +1821,14 @@ func makePending(opts *createJobsOpts, converter *instructions.InstructionConver
 	if opts.lastTransitionTime != nil {
 		lastTransitionTime = *opts.lastTransitionTime
 	}
-	NewJobSimulator(converter, store).
+	return simulator.
 		Submit(opts.queue, opts.jobSet, owner, namespace, tSubmit, &JobOptions{
 			Annotations: opts.annotations,
 		}).
-		Pending(uuid.NewString(), cluster, lastTransitionTime).
-		Build()
+		Pending(uuid.NewString(), cluster, lastTransitionTime)
 }
 
-func makeRunning(opts *createJobsOpts, converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb) {
+func makeRunning(opts *createJobsOpts, simulator *JobSimulator) *JobSimulator {
 	tSubmit := baseTime
 	if opts.submittedTime != nil {
 		tSubmit = *opts.submittedTime
@@ -1842,17 +1846,14 @@ func makeRunning(opts *createJobsOpts, converter *instructions.InstructionConver
 	if opts.node != nil {
 		nodeValue = *opts.node
 	}
-	simulator := NewJobSimulator(converter, store)
-	simulator = simulator.Submit(opts.queue, opts.jobSet, owner, namespace, tSubmit, &JobOptions{
+	return simulator.Submit(opts.queue, opts.jobSet, owner, namespace, tSubmit, &JobOptions{
 		Annotations: opts.annotations,
-	})
-	simulator = simulator.Pending(runId, clusterValue, lastTransitionTime.Add(-1*time.Minute))
-	// The Running method takes node as second parameter
-	simulator = simulator.Running(runId, nodeValue, lastTransitionTime)
-	simulator.Build()
+	}).
+		Pending(runId, clusterValue, lastTransitionTime.Add(-1*time.Minute)).
+		Running(runId, nodeValue, lastTransitionTime)
 }
 
-func makeSucceeded(opts *createJobsOpts, converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb) {
+func makeSucceeded(opts *createJobsOpts, simulator *JobSimulator) *JobSimulator {
 	tSubmit := baseTime
 	if opts.submittedTime != nil {
 		tSubmit = *opts.submittedTime
@@ -1862,18 +1863,17 @@ func makeSucceeded(opts *createJobsOpts, converter *instructions.InstructionConv
 		lastTransitionTime = *opts.lastTransitionTime
 	}
 	runId := uuid.NewString()
-	NewJobSimulator(converter, store).
+	return simulator.
 		Submit(opts.queue, opts.jobSet, owner, namespace, tSubmit, &JobOptions{
 			Annotations: opts.annotations,
 		}).
 		Pending(runId, cluster, lastTransitionTime.Add(-2*time.Minute)).
 		Running(runId, cluster, lastTransitionTime.Add(-1*time.Minute)).
 		RunSucceeded(runId, lastTransitionTime).
-		Succeeded(lastTransitionTime).
-		Build()
+		Succeeded(lastTransitionTime)
 }
 
-func makeFailed(opts *createJobsOpts, converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb) {
+func makeFailed(opts *createJobsOpts, simulator *JobSimulator) *JobSimulator {
 	tSubmit := baseTime
 	if opts.submittedTime != nil {
 		tSubmit = *opts.submittedTime
@@ -1883,18 +1883,17 @@ func makeFailed(opts *createJobsOpts, converter *instructions.InstructionConvert
 		lastTransitionTime = *opts.lastTransitionTime
 	}
 	runId := uuid.NewString()
-	NewJobSimulator(converter, store).
+	return simulator.
 		Submit(opts.queue, opts.jobSet, owner, namespace, tSubmit, &JobOptions{
 			Annotations: opts.annotations,
 		}).
 		Pending(runId, cluster, lastTransitionTime.Add(-2*time.Minute)).
 		Running(runId, cluster, lastTransitionTime.Add(-1*time.Minute)).
 		RunFailed(runId, node, 1, "error", "debug", lastTransitionTime).
-		Failed(node, 1, "error", lastTransitionTime).
-		Build()
+		Failed(node, 1, "error", lastTransitionTime)
 }
 
-func makeCancelled(opts *createJobsOpts, converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb) {
+func makeCancelled(opts *createJobsOpts, simulator *JobSimulator) *JobSimulator {
 	tSubmit := baseTime
 	if opts.submittedTime != nil {
 		tSubmit = *opts.submittedTime
@@ -1903,15 +1902,14 @@ func makeCancelled(opts *createJobsOpts, converter *instructions.InstructionConv
 	if opts.lastTransitionTime != nil {
 		lastTransitionTime = *opts.lastTransitionTime
 	}
-	NewJobSimulator(converter, store).
+	return simulator.
 		Submit(opts.queue, opts.jobSet, owner, namespace, tSubmit, &JobOptions{
 			Annotations: opts.annotations,
 		}).
-		Cancelled(lastTransitionTime, cancelUser).
-		Build()
+		Cancelled(lastTransitionTime, cancelUser)
 }
 
-func makePreempted(opts *createJobsOpts, converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb) {
+func makePreempted(opts *createJobsOpts, simulator *JobSimulator) *JobSimulator {
 	tSubmit := baseTime
 	if opts.submittedTime != nil {
 		tSubmit = *opts.submittedTime
@@ -1921,12 +1919,11 @@ func makePreempted(opts *createJobsOpts, converter *instructions.InstructionConv
 		lastTransitionTime = *opts.lastTransitionTime
 	}
 	runId := uuid.NewString()
-	NewJobSimulator(converter, store).
+	return simulator.
 		Submit(opts.queue, opts.jobSet, owner, namespace, tSubmit, &JobOptions{
 			Annotations: opts.annotations,
 		}).
 		Pending(runId, cluster, lastTransitionTime.Add(-2*time.Minute)).
 		Running(runId, cluster, lastTransitionTime.Add(-1*time.Minute)).
-		Preempted(lastTransitionTime).
-		Build()
+		Preempted(lastTransitionTime)
 }
