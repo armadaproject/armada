@@ -14,8 +14,21 @@ import (
 	"github.com/magefile/mage/sh"
 )
 
-func createQueue(armadaCtl string) error {
-	return runArmadaCtlIgnoreExists(armadaCtl, "create", "queue", "e2e-test-queue")
+func createQueue(armadaCtl, name string) error {
+	return runArmadaCtlIgnoreExists(armadaCtl, "create", "queue", name)
+}
+
+func prepareIntegrationSuite(armadaCtl string) {
+	mg.Deps(CheckSchedulerReady)
+	mg.Deps(
+		mg.F(verifyArmadaCanSubmit, armadaCtl),
+		mg.F(createQueue, armadaCtl, "e2e-basic"),
+		mg.F(createQueue, armadaCtl, "e2e-categorization"),
+		mg.F(createQueue, armadaCtl, "e2e-preemption"),
+		mg.F(createQueue, armadaCtl, "e2e-reprioritization"),
+		mg.F(createQueue, armadaCtl, "e2e-node-cancel"),
+		mg.F(createQueue, armadaCtl, "e2e-node-preempt"),
+	)
 }
 
 // createRetryPolicyAndQueue creates the retry policy and the queue that uses
@@ -80,7 +93,11 @@ rules:
 
 // TestSuite runs the integration tests against an existing full stack.
 func TestSuite() error {
-	mg.Deps(CheckForArmadaRunning)
+	armadaCtl, err := findOrBuildArmadaCtl()
+	if err != nil {
+		return err
+	}
+	prepareIntegrationSuite(armadaCtl)
 	return runTestSuite(goBinary(), "run", "cmd/testsuite/main.go")
 }
 
@@ -110,27 +127,43 @@ func runTestSuite(binary string, prefix ...string) error {
 	}
 	timeTakenTestSuite := time.Now()
 
-	suites := []string{
-		"basic", "categorization", "retry", "preemption", "reprioritization", "queue",
-		"testsuite/testcases/node/node_cancel_by_name_1x5.yaml",
-		"testsuite/testcases/node/node_preempt_by_name_1x5.yaml",
+	suites := []struct {
+		label   string
+		pattern string
+	}{
+		{
+			label: "regular",
+			pattern: "testsuite/testcases/basic/*," +
+				"testsuite/testcases/preemption/*," +
+				"testsuite/testcases/reprioritization/*," +
+				"testsuite/testcases/queue/*",
+		},
+		// The OOM category assertions require isolated batches.
+		{
+			label:   "categorization",
+			pattern: "testsuite/testcases/categorization/*",
+		},
+		{
+			label:   "retry",
+			pattern: "testsuite/testcases/retry/*",
+		},
+		// The node actions target the same node and queue, so run them separately.
+		{
+			label:   "node_cancel_by_name_1x5",
+			pattern: "testsuite/testcases/node/node_cancel_by_name_1x5.yaml",
+		},
+		{
+			label:   "node_preempt_by_name_1x5",
+			pattern: "testsuite/testcases/node/node_preempt_by_name_1x5.yaml",
+		},
 	}
 
 	for i, suite := range suites {
-		var tests []string
-		label := suite
-		if info, err := os.Stat(suite); err == nil && !info.IsDir() {
-			tests = []string{suite}
-			label = strings.TrimSuffix(filepath.Base(suite), filepath.Ext(suite))
-		} else {
-			tests = []string{fmt.Sprintf("testsuite/testcases/%s/*", suite)}
-		}
-
 		timeTaken := time.Now()
 		args := slices.Clone(prefix)
 		args = append(args, "test",
-			"--tests", strings.Join(tests, ","),
-			"--junit", fmt.Sprintf("junit-%s.xml", label),
+			"--tests", suite.pattern,
+			"--junit", fmt.Sprintf("junit-%s.xml", suite.label),
 			"--config", "_local/.armadactl.yaml",
 		)
 		if err := sh.RunV(binary, args...); err != nil {
@@ -140,7 +173,7 @@ func runTestSuite(binary string, prefix ...string) error {
 		if i > 0 {
 			verb = "Additional time"
 		}
-		fmt.Printf("(Real) %s to run %s tests: %s\n\n", verb, suite, time.Since(timeTaken))
+		fmt.Printf("(Real) %s to run %s tests: %s\n\n", verb, suite.label, time.Since(timeTaken))
 	}
 
 	fmt.Printf("(Real) Total time to run all tests: %s\n\n", time.Since(timeTakenTestSuite))
@@ -158,7 +191,7 @@ func CheckForArmadaRunning() error {
 }
 
 func verifyArmadaCanSubmit(armadaCtl string) error {
-	mg.Deps(mg.F(createQueue, armadaCtl))
+	mg.Deps(mg.F(createQueue, armadaCtl, "e2e-test-queue"))
 	mg.Deps(mg.F(createRetryPolicyAndQueue, armadaCtl))
 
 	timeout := time.After(2 * time.Minute)

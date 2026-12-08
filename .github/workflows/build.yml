@@ -13,13 +13,43 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Go
+        id: setup-go
         uses: ./.github/actions/setup-go-cache
         with:
           cache-prefix: prepare
 
+      - name: Compute reusable integration build cache keys
+        id: integration-seed
+        shell: bash
+        env:
+          GO_VERSION: ${{ steps.setup-go.outputs.go-version }}
+          GO_SUM_HASH: ${{ hashFiles('go.sum') }}
+        run: |
+          : "${GO_VERSION:?}" "${GO_SUM_HASH:?}"
+          day=$((24 * 60 * 60))
+          period=$((3 * day))
+          now=$(date -u +%s)
+          bucket=$((now / period))
+          # Match the cache published by the Go integration job on master.
+          prefix="go-integration-tests-refresh-v2-ubuntu-24.04-${RUNNER_OS}-${RUNNER_ARCH}-go-${GO_VERSION}-mod-${GO_SUM_HASH}"
+          echo "current=${prefix}-utc3d-${bucket}-cache" >> "$GITHUB_OUTPUT"
+          if (( now % period < 2 * day )); then
+            echo "previous=${prefix}-utc3d-$((bucket - 1))-cache" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Reuse Go integration build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        with:
+          path: ${{ steps.setup-go.outputs.build-cache-path }}
+          key: ${{ steps.integration-seed.outputs.current }}
+          restore-keys: ${{ steps.integration-seed.outputs.previous }}
+
       - name: Set up Docker Buildx
         id: buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # This GitHub-hosted runner is discarded after the job.
+          cleanup: false
 
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
@@ -30,6 +60,7 @@ jobs:
           DOCKER_REPO: "gresearch"
           GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}"
           DOCKER_BUILDX_BUILDER: "${{ steps.buildx.outputs.name }}"
+          DOCKER_FAST_SNAPSHOT_EXPORT: "${{ github.event_name == 'pull_request' && 'true' || '' }}"
 
       - name: Output full commit sha
         if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/patch/v')) }}
@@ -89,4 +120,3 @@ jobs:
           name: nupkg-artifacts
           path: |
             ./bin/client/DotNet/ArmadaProject.Io.Client.${{ steps.create-release-tag.outputs.release_tag }}.nupkg
-

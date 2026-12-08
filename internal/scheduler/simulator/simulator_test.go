@@ -424,7 +424,8 @@ func TestSimulator(t *testing.T) {
 										},
 									},
 								},
-								RuntimeDistribution: &ShiftedExponential{Minimum: protoutil.ToDuration(time.Hour)},
+								// Away jobs must outlast the whale jobs so preemption and resubmission are observable.
+								RuntimeDistribution: &ShiftedExponential{Minimum: protoutil.ToDuration(10 * time.Minute)},
 							},
 						},
 					},
