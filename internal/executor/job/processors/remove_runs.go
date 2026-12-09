@@ -13,11 +13,18 @@ import (
 	"github.com/armadaproject/armada/internal/executor/util"
 )
 
+// stopRecorder records a pod that the processor deletes for a cancel request. service.PodIssueHandler
+// implements it and reports, at the delete notice of the pod, a shutdown that is not clean.
+type stopRecorder interface {
+	RecordStopRequested(pod *v1.Pod)
+}
+
 type RemoveRunProcessor struct {
 	clusterContext   executorContext.ClusterContext
 	jobRunStateStore job.RunStateStore
 	eventReporter    reporter.EventReporter
 	debugRenderer    *reporter.DebugMessageRenderer
+	stopRecorder     stopRecorder
 
 	// Run ids a debug event has already been reported for. A cancelled pod that is still
 	// terminating stays in the cancel-requested set across ticks, and Run is called every
@@ -31,12 +38,14 @@ func NewRemoveRunProcessor(
 	jobRunStateStore job.RunStateStore,
 	eventReporter reporter.EventReporter,
 	debugRenderer *reporter.DebugMessageRenderer,
+	stopRecorder stopRecorder,
 ) *RemoveRunProcessor {
 	return &RemoveRunProcessor{
 		clusterContext:   clusterContext,
 		jobRunStateStore: jobRunStateStore,
 		eventReporter:    eventReporter,
 		debugRenderer:    debugRenderer,
+		stopRecorder:     stopRecorder,
 		reportedRunIds:   map[string]struct{}{},
 	}
 }
@@ -79,6 +88,12 @@ func (j *RemoveRunProcessor) Run() {
 				// k8s events as debug data first - otherwise the reason the workload never ran is lost
 				// (e.g. a gang member that never got scheduled while the rest of the gang timed out).
 				j.reportDebugIfMainContainerNeverStarted(runInfo.Run, pod)
+				// The processor records the pod on every pass until the pod has a deletion timestamp. The record
+				// is a set, so a repeat has no effect. A pod that already ended stopped on its own and not for
+				// this request. A pod whose app containers never started gets the debug payload above instead.
+				if pod.DeletionTimestamp == nil && !util.IsInTerminalState(pod) && util.HasAppContainerStarted(pod) {
+					j.stopRecorder.RecordStopRequested(pod)
+				}
 				j.clusterContext.DeletePods([]*v1.Pod{pod})
 			}
 		},
