@@ -1994,3 +1994,118 @@ func TestMarkAsFailedReconciliation(t *testing.T) {
 		})
 	}
 }
+
+// TestSchedule_HierarchicalQueueSharesAboveFairShare demonstrates how capacity is split between queues in a
+// hierarchical pool once they are above their fair share.
+//
+// Hierarchy:
+//
+//	root:  a=0.99, other=0.01
+//	other: b=0.8,  c=0.2
+//
+// Queue a's jobs can't be scheduled anywhere (they select a node that doesn't exist), but their demand keeps a's
+// fair share at 0.99. That leaves b and c competing for the whole node above their fair shares.
+// Since b has 4x c's share within "other", we'd expect b to get ~80 cpu and c ~20 cpu.
+func TestSchedule_HierarchicalQueueSharesAboveFairShare(t *testing.T) {
+	ctx := armadacontext.Background()
+	ctrl := gomock.NewController(t)
+
+	node := testfixtures.TestSchedulerObjectsNode(
+		testfixtures.TestPriorities,
+		map[string]*k8sResource.Quantity{
+			"cpu":    pointer.MustParseResource("100"),
+			"memory": pointer.MustParseResource("4000Gi"),
+		},
+	)
+	executor := makeTestExecutorWithNodes("executor1", node)
+
+	queues := []*api.Queue{
+		{Name: "a", PriorityFactor: 1},
+		{Name: "b", PriorityFactor: 1},
+		{Name: "c", PriorityFactor: 1},
+	}
+
+	schedulingConfig := testfixtures.TestSchedulingConfigWithPools([]configuration.PoolConfig{{
+		Name: testfixtures.TestPool,
+		ExperimentalHierarchicalQueues: &configuration.HierarchicalQueuesConfig{
+			Enabled:      true,
+			DefaultGroup: "other",
+			Hierarchy: configuration.QueueHierarchyGroup{
+				Shares: map[string]float64{"a": 0.99, "other": 0.01},
+				Queues: []string{"a"},
+				Groups: map[string]configuration.QueueHierarchyGroup{
+					"other": {
+						Shares: map[string]float64{"b": 0.8, "c": 0.2},
+						Queues: []string{"b", "c"},
+					},
+				},
+			},
+		},
+	}})
+
+	mockExecutorRepo := schedulermocks.NewMockExecutorRepository(ctrl)
+	mockExecutorRepo.EXPECT().GetExecutors(ctx).Return([]*schedulerobjects.Executor{executor}, nil).AnyTimes()
+	mockExecutorRepo.EXPECT().GetExecutorSettings(ctx).Return([]*schedulerobjects.ExecutorSettings{}, nil).AnyTimes()
+	mockQueueCache := schedulermocks.NewMockQueueCache(ctrl)
+	mockQueueCache.EXPECT().GetAll(ctx).Return(queues, nil).AnyTimes()
+
+	sch, err := NewFairSchedulingAlgo(
+		schedulingConfig,
+		0,
+		mockExecutorRepo,
+		mockQueueCache,
+		reports.NewSchedulingContextRepository(),
+		testfixtures.TestResourceListFactory,
+		testfixtures.TestEmptyFloatingResources,
+		priorityoverride.NewNoOpProvider(),
+		nil,
+		&testRunReconciler{},
+	)
+	require.NoError(t, err)
+	sch.clock = clock.NewFakeClock(testfixtures.BaseTime)
+
+	const jobsPerQueue = 200
+	var jobs []*jobdb.Job
+	// a's jobs use a different shape (16Gi rather than 4Gi) so they get a different scheduling key to b and c's.
+	// WithNodeSelectorJobs doesn't recompute the scheduling key, so with the same shape a's key being marked
+	// unfeasible would block b and c too.
+	jobs = append(jobs, testfixtures.WithNodeSelectorJobs(
+		map[string]string{"node-that-does-not-exist": "true"},
+		testfixtures.N1Cpu16GiJobs("a", testfixtures.PriorityClass0, jobsPerQueue),
+	)...)
+	jobs = append(jobs, testfixtures.N1Cpu4GiJobs("b", testfixtures.PriorityClass0, jobsPerQueue)...)
+	jobs = append(jobs, testfixtures.N1Cpu4GiJobs("c", testfixtures.PriorityClass0, jobsPerQueue)...)
+	for i, job := range jobs {
+		jobs[i] = job.WithQueued(true).WithPools([]string{testfixtures.TestPool})
+	}
+	require.NotEqual(t, jobs[0].SchedulingKey(), jobs[jobsPerQueue].SchedulingKey(), "a's jobs must not share a scheduling key with b's")
+	require.Equal(t, jobs[jobsPerQueue].SchedulingKey(), jobs[2*jobsPerQueue].SchedulingKey())
+
+	jobDb := testfixtures.NewJobDb(testfixtures.TestResourceListFactory)
+	txn := jobDb.WriteTxn()
+	defer txn.Abort()
+	require.NoError(t, txn.Upsert(jobs))
+
+	result, err := sch.Schedule(ctx, txn)
+	require.NoError(t, err)
+
+	contexts := result.GetAllSchedulingContexts()
+	require.Len(t, contexts, 1)
+	for _, queue := range []string{"a", "b", "c"} {
+		qctx := contexts[0].QueueSchedulingContexts[queue]
+		require.NotNil(t, qctx, queue)
+		t.Logf("queue %s: weight=%f fairShare=%f demandCappedAdjustedFairShare=%f uncappedAdjustedFairShare=%f",
+			queue, qctx.Weight, qctx.FairShare, qctx.DemandCappedAdjustedFairShare, qctx.UncappedAdjustedFairShare)
+	}
+
+	scheduledByQueue := map[string]int{}
+	for _, job := range ScheduledJobsFromSchedulerResult(result) {
+		scheduledByQueue[job.Queue()]++
+	}
+	t.Logf("scheduled cpu by queue: %v", scheduledByQueue)
+
+	assert.Equal(t, 0, scheduledByQueue["a"], "queue a's jobs can't fit on any node")
+	assert.Equal(t, 100, scheduledByQueue["b"]+scheduledByQueue["c"], "the node should be filled")
+	assert.InDelta(t, 80, scheduledByQueue["b"], 2, "b should get ~80%% of the node (its share within \"other\")")
+	assert.InDelta(t, 20, scheduledByQueue["c"], 2, "c should get ~20%% of the node (its share within \"other\")")
+}

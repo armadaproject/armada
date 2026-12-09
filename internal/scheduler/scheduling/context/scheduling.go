@@ -277,6 +277,8 @@ func (sctx *SchedulingContext) UpdateFairShares() {
 	}
 	for _, q := range queueInfos {
 		qtx := sctx.QueueSchedulingContexts[q.queueName]
+		//Under a hierarchy this is the queue's hierarchical share; otherwise it is unchanged (qctx.Weight).
+		//qtx.Weight = q.weight
 		qtx.FairShare = q.fairShare
 		qtx.DemandCappedAdjustedFairShare = armadaslices.Sum(maps.Values(q.demandCappedAdjustedFairShareByPriorityClassLevel))
 		qtx.UncappedAdjustedFairShare = q.uncappedAdjustedFairShare
