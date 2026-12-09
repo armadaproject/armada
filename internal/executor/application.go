@@ -223,6 +223,7 @@ func setupExecutorApiComponents(
 
 	submitter := job.NewSubmitter(
 		clusterContext,
+		jobRunState,
 		config.Kubernetes.PodDefaults,
 		config.Application.SubmitConcurrencyLimit,
 		config.Kubernetes.FatalPodSubmissionErrors,

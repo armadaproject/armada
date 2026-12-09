@@ -14,6 +14,7 @@ import (
 	"github.com/armadaproject/armada/internal/common/armadaerrors"
 	"github.com/armadaproject/armada/internal/executor/configuration"
 	"github.com/armadaproject/armada/internal/executor/context/fake"
+	"github.com/armadaproject/armada/internal/executor/domain"
 	"github.com/armadaproject/armada/internal/executor/fake/context"
 )
 
@@ -47,9 +48,10 @@ func (c *rejectingServiceContext) DeletePods(pods []*v1.Pod) {
 func TestSubmitJobs_ServiceFailureRequestsPodDeletion(t *testing.T) {
 	serviceErr := newK8sApiError("service rejected", metav1.StatusReasonForbidden)
 	cluster := &rejectingServiceContext{SyncFakeClusterContext: fake.NewSyncFakeClusterContext(), serviceErr: serviceErr}
-	submitter := NewSubmitter(cluster, nil, 1, nil)
 	podKey := types.NamespacedName{Namespace: "workloads", Name: "job-pod"}
 	const runID = "run-1"
+	runStateStore := NewJobRunStateStoreWithInitialState([]*RunState{{Meta: &RunMeta{RunId: runID}, Phase: Leased}})
+	submitter := NewSubmitter(cluster, runStateStore, nil, 1, nil)
 	job := &SubmitJob{
 		Meta:     SubmitJobMeta{RunMeta: &RunMeta{RunId: runID}},
 		Pod:      &v1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: podKey.Namespace, Name: podKey.Name}},
@@ -67,7 +69,7 @@ func TestSubmitJobs_ServiceFailureRequestsPodDeletion(t *testing.T) {
 
 func TestIsRecoverable_ArbitraryErrorIsNotRecoverable(t *testing.T) {
 	clusterContext := context.NewFakeClusterContext(testAppConfig, "kubernetes.io/hostname", []*context.NodeSpec{})
-	submitter := NewSubmitter(clusterContext, &configuration.PodDefaults{}, 1, []string{
+	submitter := NewSubmitter(clusterContext, nil, &configuration.PodDefaults{}, 1, []string{
 		AdmissionWebhookRegex,
 		HelloRegex,
 		NamespaceNotFoundRegex,
@@ -79,7 +81,7 @@ func TestIsRecoverable_ArbitraryErrorIsNotRecoverable(t *testing.T) {
 
 func TestIsRecoverable_KubernetesStatusInvalidIsUnrecoverable(t *testing.T) {
 	clusterContext := context.NewFakeClusterContext(testAppConfig, "kubernetes.io/hostname", []*context.NodeSpec{})
-	submitter := NewSubmitter(clusterContext, &configuration.PodDefaults{}, 1, []string{})
+	submitter := NewSubmitter(clusterContext, nil, &configuration.PodDefaults{}, 1, []string{})
 
 	recoverable := submitter.isRecoverable(newK8sApiError("", metav1.StatusReasonInvalid))
 	assert.False(t, recoverable)
@@ -87,7 +89,7 @@ func TestIsRecoverable_KubernetesStatusInvalidIsUnrecoverable(t *testing.T) {
 
 func TestIsRecoverable_KubernetesStatusForbiddenIsUnrecoverable(t *testing.T) {
 	clusterContext := context.NewFakeClusterContext(testAppConfig, "kubernetes.io/hostname", []*context.NodeSpec{})
-	submitter := NewSubmitter(clusterContext, &configuration.PodDefaults{}, 1, []string{})
+	submitter := NewSubmitter(clusterContext, nil, &configuration.PodDefaults{}, 1, []string{})
 
 	recoverable := submitter.isRecoverable(newK8sApiError("", metav1.StatusReasonForbidden))
 	assert.False(t, recoverable)
@@ -95,7 +97,7 @@ func TestIsRecoverable_KubernetesStatusForbiddenIsUnrecoverable(t *testing.T) {
 
 func TestIsRecoverable_K8sApiMatchingRegexIsUnrecoverable(t *testing.T) {
 	clusterContext := context.NewFakeClusterContext(testAppConfig, "kubernetes.io/hostname", []*context.NodeSpec{})
-	submitter := NewSubmitter(clusterContext, &configuration.PodDefaults{}, 1, []string{
+	submitter := NewSubmitter(clusterContext, nil, &configuration.PodDefaults{}, 1, []string{
 		AdmissionWebhookRegex,
 		HelloRegex,
 		NamespaceNotFoundRegex,
@@ -116,7 +118,7 @@ func TestIsRecoverable_K8sApiMatchingRegexIsUnrecoverable(t *testing.T) {
 
 func TestIsRecoverable_ArmadaErrCreateResourceIsRecoverable(t *testing.T) {
 	clusterContext := context.NewFakeClusterContext(testAppConfig, "kubernetes.io/hostname", []*context.NodeSpec{})
-	submitter := NewSubmitter(clusterContext, &configuration.PodDefaults{}, 1, []string{})
+	submitter := NewSubmitter(clusterContext, nil, &configuration.PodDefaults{}, 1, []string{})
 
 	recoverable := submitter.isRecoverable(newArmadaErrCreateResource())
 	assert.True(t, recoverable)
@@ -137,4 +139,27 @@ func newArbitraryError(message string) error {
 
 func newArmadaErrCreateResource() error {
 	return &armadaerrors.ErrCreateResource{}
+}
+
+func TestSubmitService_SubmitJobs_CreatesNoPodForACancelledRun(t *testing.T) {
+	store, clusterContext := setup(t, []*v1.Pod{})
+	jobs := []*SubmitJob{}
+	for _, pod := range []*v1.Pod{createPod(), createPod()} {
+		runMeta := &RunMeta{JobId: pod.Labels[domain.JobId], RunId: pod.Labels[domain.JobRunId], Queue: pod.Labels[domain.Queue]}
+		job := &SubmitJob{Meta: SubmitJobMeta{RunMeta: runMeta}, Pod: pod}
+		store.ReportRunLeased(job.Meta.RunMeta, job)
+		jobs = append(jobs, job)
+	}
+	submitted, cancelled := jobs[0], jobs[1]
+	store.RequestRunCancellation(cancelled.Meta.RunMeta.RunId)
+
+	failed := NewSubmitter(clusterContext, store, &configuration.PodDefaults{}, 1, []string{}).SubmitJobs(jobs)
+
+	assert.Empty(t, failed)
+	pods, err := clusterContext.GetBatchPods()
+	require.NoError(t, err)
+	require.Len(t, pods, 1)
+	assert.Equal(t, submitted.Pod.Name, pods[0].Name)
+	assert.Equal(t, Submitting, store.Get(submitted.Meta.RunMeta.RunId).Phase)
+	assert.Equal(t, Leased, store.Get(cancelled.Meta.RunMeta.RunId).Phase)
 }
