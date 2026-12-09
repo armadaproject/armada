@@ -368,6 +368,15 @@ func TestMetricsCollector_TestCollect_ClusterMetrics(t *testing.T) {
 
 	executorWithJobs := createExecutor("cluster-1", nodeWithJobs)
 
+	userTaintedNode := createNode("type-1", "none")
+	userTaintedNode.NodeTaints = []*schedulerobjects.NodeTaint{{Taint: &v1.Taint{Key: "example.com/user"}, Category: "user", UserFacing: true}}
+	platformTaintedNode := createNode("type-1", "none")
+	platformTaintedNode.NodeTaints = []*schedulerobjects.NodeTaint{
+		{Taint: &v1.Taint{Key: "example.com/z"}, Category: "platform"},
+		{Taint: &v1.Taint{Key: "example.com/a"}, Category: "platform"},
+	}
+	executorWithTaintedNodes := createExecutor("cluster-1", createNode("type-1", "none"), userTaintedNode, platformTaintedNode)
+
 	tests := map[string]struct {
 		jobDbJobs                []*jobdb.Job
 		floatingResourceTypes    *floatingresources.FloatingResourceTypes
@@ -483,6 +492,40 @@ func TestMetricsCollector_TestCollect_ClusterMetrics(t *testing.T) {
 			},
 			expectedExecutorSettings: []*schedulerobjects.ExecutorSettings{},
 		},
+		"cluster with categorised taints": {
+			jobDbJobs: []*jobdb.Job{},
+			executors: []*schedulerobjects.Executor{executorWithTaintedNodes},
+			expected: []prometheus.Metric{
+				commonmetrics.NewPoolInfoMetric(testfixtures.TestPool),
+				commonmetrics.NewClusterAvailableCapacity(32, "cluster-1", testfixtures.TestPool, "cpu", "type-1", "none", testfixtures.TestPool, metrics.CapacityClassDedicated, "", "none"),
+				commonmetrics.NewClusterAvailableCapacity(256*1024*1024*1024, "cluster-1", testfixtures.TestPool, "memory", "type-1", "none", testfixtures.TestPool, metrics.CapacityClassDedicated, "", "none"),
+				commonmetrics.NewClusterAvailableCapacity(1, "cluster-1", testfixtures.TestPool, "nodes", "type-1", "none", testfixtures.TestPool, metrics.CapacityClassDedicated, "", "none"),
+				commonmetrics.NewClusterAvailableCapacity(32, "cluster-1", testfixtures.TestPool, "cpu", "type-1", "none", testfixtures.TestPool, metrics.CapacityClassDedicated, "", "user"),
+				commonmetrics.NewClusterAvailableCapacity(256*1024*1024*1024, "cluster-1", testfixtures.TestPool, "memory", "type-1", "none", testfixtures.TestPool, metrics.CapacityClassDedicated, "", "user"),
+				commonmetrics.NewClusterAvailableCapacity(1, "cluster-1", testfixtures.TestPool, "nodes", "type-1", "none", testfixtures.TestPool, metrics.CapacityClassDedicated, "", "user"),
+				commonmetrics.NewClusterAvailableCapacity(32, "cluster-1", testfixtures.TestPool, "cpu", "type-1", "none", testfixtures.TestPool, metrics.CapacityClassDedicated, "", "platform"),
+				commonmetrics.NewClusterAvailableCapacity(256*1024*1024*1024, "cluster-1", testfixtures.TestPool, "memory", "type-1", "none", testfixtures.TestPool, metrics.CapacityClassDedicated, "", "platform"),
+				commonmetrics.NewClusterAvailableCapacity(1, "cluster-1", testfixtures.TestPool, "nodes", "type-1", "none", testfixtures.TestPool, metrics.CapacityClassDedicated, "", "platform"),
+				commonmetrics.NewClusterTotalCapacity(32, "cluster-1", testfixtures.TestPool, "cpu", "type-1", "none", testfixtures.TestPool, metrics.CapacityClassDedicated, "", "none"),
+				commonmetrics.NewClusterTotalCapacity(256*1024*1024*1024, "cluster-1", testfixtures.TestPool, "memory", "type-1", "none", testfixtures.TestPool, metrics.CapacityClassDedicated, "", "none"),
+				commonmetrics.NewClusterTotalCapacity(1, "cluster-1", testfixtures.TestPool, "nodes", "type-1", "none", testfixtures.TestPool, metrics.CapacityClassDedicated, "", "none"),
+				commonmetrics.NewClusterTotalCapacity(32, "cluster-1", testfixtures.TestPool, "cpu", "type-1", "none", testfixtures.TestPool, metrics.CapacityClassDedicated, "", "user"),
+				commonmetrics.NewClusterTotalCapacity(256*1024*1024*1024, "cluster-1", testfixtures.TestPool, "memory", "type-1", "none", testfixtures.TestPool, metrics.CapacityClassDedicated, "", "user"),
+				commonmetrics.NewClusterTotalCapacity(1, "cluster-1", testfixtures.TestPool, "nodes", "type-1", "none", testfixtures.TestPool, metrics.CapacityClassDedicated, "", "user"),
+				commonmetrics.NewClusterTotalCapacity(32, "cluster-1", testfixtures.TestPool, "cpu", "type-1", "none", testfixtures.TestPool, metrics.CapacityClassDedicated, "", "platform"),
+				commonmetrics.NewClusterTotalCapacity(256*1024*1024*1024, "cluster-1", testfixtures.TestPool, "memory", "type-1", "none", testfixtures.TestPool, metrics.CapacityClassDedicated, "", "platform"),
+				commonmetrics.NewClusterTotalCapacity(1, "cluster-1", testfixtures.TestPool, "nodes", "type-1", "none", testfixtures.TestPool, metrics.CapacityClassDedicated, "", "platform"),
+				commonmetrics.NewClusterFarmCapacity(32, "cluster-1", testfixtures.TestPool, "cpu", "type-1", "none", testfixtures.TestPool, metrics.CapacityClassDedicated, "", "none"),
+				commonmetrics.NewClusterFarmCapacity(256*1024*1024*1024, "cluster-1", testfixtures.TestPool, "memory", "type-1", "none", testfixtures.TestPool, metrics.CapacityClassDedicated, "", "none"),
+				commonmetrics.NewClusterFarmCapacity(32, "cluster-1", testfixtures.TestPool, "cpu", "type-1", "none", testfixtures.TestPool, metrics.CapacityClassDedicated, "", "user"),
+				commonmetrics.NewClusterFarmCapacity(256*1024*1024*1024, "cluster-1", testfixtures.TestPool, "memory", "type-1", "none", testfixtures.TestPool, metrics.CapacityClassDedicated, "", "user"),
+				commonmetrics.NewClusterFarmCapacity(32, "cluster-1", testfixtures.TestPool, "cpu", "type-1", "none", testfixtures.TestPool, metrics.CapacityClassDedicated, "", "platform"),
+				commonmetrics.NewClusterFarmCapacity(256*1024*1024*1024, "cluster-1", testfixtures.TestPool, "memory", "type-1", "none", testfixtures.TestPool, metrics.CapacityClassDedicated, "", "platform"),
+				commonmetrics.NewClusterCordonedStatus(0.0, "cluster-1", "", ""),
+				commonmetrics.NewJobDBCumulativeInternedStrings(0.0),
+			},
+			expectedExecutorSettings: []*schedulerobjects.ExecutorSettings{},
+		},
 		"floating resources": {
 			jobDbJobs:             []*jobdb.Job{},
 			floatingResourceTypes: testfixtures.TestFloatingResources,
@@ -577,67 +620,6 @@ func TestMetricsCollector_TestCollect_ClusterMetrics(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestMetricsCollector_ClusterCapacityByCategory(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	ctx := armadacontext.Background()
-	untaintedNode := createNode("type-1", "none")
-	userNode := createNode("type-1", "none")
-	userNode.NodeTaints = []*schedulerobjects.NodeTaint{{Taint: &v1.Taint{Key: "example.com/user"}, Category: "user", UserFacing: true}}
-	adminNode := createNode("type-1", "none")
-	adminNode.NodeTaints = []*schedulerobjects.NodeTaint{
-		{Taint: &v1.Taint{Key: "example.com/z"}, Category: "platform"},
-		{Taint: &v1.Taint{Key: "example.com/a"}, Category: "platform"},
-	}
-
-	queueCache := schedulermocks.NewMockQueueCache(ctrl)
-	queueCache.EXPECT().GetAll(ctx).Return([]*api.Queue{}, nil)
-	executorRepository := schedulermocks.NewMockExecutorRepository(ctrl)
-	executorRepository.EXPECT().GetExecutors(ctx).Return([]*schedulerobjects.Executor{createExecutor("cluster-1", untaintedNode, userNode, adminNode)}, nil)
-	executorRepository.EXPECT().GetExecutorSettings(ctx).Return([]*schedulerobjects.ExecutorSettings{}, nil)
-	collector := NewMetricsCollector(
-		testfixtures.NewJobDb(testfixtures.TestResourceListFactory),
-		queueCache,
-		pricing.NoopBidPriceProvider{},
-		executorRepository,
-		testfixtures.TestSchedulingConfig().Pools,
-		[]string{testfixtures.TestPool},
-		2*time.Second,
-		testfixtures.TestEmptyFloatingResources,
-		"",
-	)
-	require.NoError(t, collector.refresh(ctx))
-
-	registry := prometheus.NewRegistry()
-	require.NoError(t, registry.Register(collector))
-	families, err := registry.Gather()
-	require.NoError(t, err)
-	values := make(map[string]map[string]float64)
-	for _, family := range families {
-		switch family.GetName() {
-		case "armada_cluster_capacity", "armada_cluster_farm_capacity", "armada_cluster_available_capacity":
-			values[family.GetName()] = make(map[string]float64)
-			for _, metric := range family.GetMetric() {
-				labels := make(map[string]string)
-				for _, label := range metric.GetLabel() {
-					labels[label.GetName()] = label.GetValue()
-				}
-				if labels["resourceType"] == "cpu" || labels["resourceType"] == "nodes" {
-					values[family.GetName()][labels["category"]+"/"+labels["resourceType"]] = metric.GetGauge().GetValue()
-				}
-			}
-		}
-	}
-	capacity := map[string]float64{
-		"none/cpu": 32, "user/cpu": 32, "example.com/a,example.com/z/cpu": 32,
-		"none/nodes": 1, "user/nodes": 1, "example.com/a,example.com/z/nodes": 1,
-	}
-	assert.Equal(t, capacity, values["armada_cluster_capacity"])
-	assert.Equal(t, capacity, values["armada_cluster_available_capacity"])
-	assert.Equal(t, map[string]float64{
-		"none/cpu": 32, "user/cpu": 32, "example.com/a,example.com/z/cpu": 32,
-	}, values["armada_cluster_farm_capacity"])
 }
 
 func TestMetricsCollector_TestCollect_ClusterMetricsAvailableCapacity(t *testing.T) {
