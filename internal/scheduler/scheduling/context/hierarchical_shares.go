@@ -180,6 +180,9 @@ func (h *queueInfoWithHierarchy) toQueueInfos(qctxs map[string]*QueueSchedulingC
 			infos = append(infos, &queueInfo{
 				queueName: node.name,
 				weight:    qctx.Weight, // Queue weight makes less sense under hierarchical allocation
+				//Use the queue's share of the hierarchy as its weight, so that weighted costs (and therefore
+				//scheduling order and preemption) respect the hierarchy rather than just the queue's priority factor.
+				//weight: node.fairShare,
 				fairShareInfo: &fairShareInfo{
 					fairShare: node.fairShare,
 					constrainedDemandShareByPriorityClassLevel:        node.constrainedDemandShareByPriorityClassLevel,
