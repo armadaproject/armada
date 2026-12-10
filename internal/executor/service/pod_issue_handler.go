@@ -142,6 +142,13 @@ func NewPodIssuerHandler(
 	}
 
 	_, err := clusterContext.AddPodEventHandler(cache.ResourceEventHandlerFuncs{
+		// The informer delivers the pods that exist at the start of the executor as add notices, so
+		// the handler also keeps the deadline of a pod that already stops.
+		AddFunc: func(obj interface{}) {
+			if pod, ok := obj.(*v1.Pod); ok {
+				issueHandler.observeDeletionDeadline(pod)
+			}
+		},
 		UpdateFunc: func(_, newObj interface{}) {
 			if pod, ok := newObj.(*v1.Pod); ok {
 				issueHandler.observeDeletionDeadline(pod)
@@ -153,9 +160,9 @@ func NewPodIssuerHandler(
 			// deletion was unexpected, so it does not reach the issue detection below.
 			if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
 				if pod, ok := tombstone.Obj.(*v1.Pod); ok {
-					issueHandler.recordTerminationOverdue(pod)
+					deadline, known := issueHandler.takeDeletionDeadline(util.ExtractJobRunId(pod))
+					issueHandler.recordTerminationOverdue(pod, deadline, known)
 					issueHandler.takeStopRequested(util.ExtractJobRunId(pod))
-					issueHandler.takeDeletionDeadline(util.ExtractJobRunId(pod))
 				}
 				return
 			}
@@ -164,8 +171,8 @@ func NewPodIssuerHandler(
 				log.Errorf("Failed to process pod event due to it being an unexpected type. Failed to process %+v", obj)
 				return
 			}
-			issueHandler.recordTerminationOverdue(pod)
-			deadline, _ := issueHandler.takeDeletionDeadline(util.ExtractJobRunId(pod))
+			deadline, known := issueHandler.takeDeletionDeadline(util.ExtractJobRunId(pod))
+			issueHandler.recordTerminationOverdue(pod, deadline, known)
 			// handleDeletedPod forgets the debug claim of the run, so the stopped pod is reported first.
 			issueHandler.reportStoppedPod(pod, deadline)
 			issueHandler.handleDeletedPod(pod)
@@ -887,14 +894,16 @@ func createStuckPodMessage(retryable bool, originalMessage string) string {
 	return fmt.Sprintf("Unable to start pod - encountered an unrecoverable problem.\n%s", originalMessage)
 }
 
-// Observed where the pod actually disappears rather than where Armada decides to force delete it, so
-// the value describes kubelet and node behaviour rather than Armada's own polling intervals, and
-// every terminating pod is counted - not just the pathological tail that gets force deleted.
-func (p *PodIssueHandler) recordTerminationOverdue(pod *v1.Pod) {
-	if !util.IsManagedPod(pod) || pod.DeletionTimestamp == nil {
+// recordTerminationOverdue runs at the delete notice of a pod. It measures the time from the deletion deadline
+// to the notice. The caller takes the deadline from an earlier update notice, and the handler records nothing
+// without one, because the delete notice holds no deadline. The handler measures every stopping pod at its
+// delete notice, so the value shows kubelet and node behaviour and not only the pods that the executor force
+// deletes.
+func (p *PodIssueHandler) recordTerminationOverdue(pod *v1.Pod, deadline time.Time, known bool) {
+	if !known {
 		return
 	}
-	metrics.RecordPodTerminationOverdue(util.ExtractPool(pod), p.clock.Now().Sub(pod.DeletionTimestamp.Time))
+	metrics.RecordPodTerminationOverdue(util.ExtractPool(pod), p.clock.Now().Sub(deadline))
 }
 
 func (p *PodIssueHandler) handleDeletedPod(pod *v1.Pod) {

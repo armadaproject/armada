@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	v1 "k8s.io/api/core/v1"
@@ -18,6 +19,7 @@ import (
 	clock "k8s.io/utils/clock/testing"
 	"k8s.io/utils/pointer"
 
+	"github.com/armadaproject/armada/internal/common/constants"
 	"github.com/armadaproject/armada/internal/common/errormatch"
 	commonutil "github.com/armadaproject/armada/internal/common/util"
 	"github.com/armadaproject/armada/internal/executor/categorizer"
@@ -837,29 +839,44 @@ func TestPodIssueService_ReportsAPodThatDidNotStopCleanly(t *testing.T) {
 }
 
 func TestPodIssueService_RecordsTerminationOverdue_OnPodDeletion(t *testing.T) {
+	deadline := time.Now().Add(-time.Minute).Truncate(time.Second)
+	running := []v1.ContainerStatus{{Name: "main", State: v1.ContainerState{Running: &v1.ContainerStateRunning{}}}}
+
 	tests := map[string]struct {
-		pod            func() *v1.Pod
-		tombstone      bool
-		expectObserved bool
+		noticeAfterDeadline   time.Duration
+		noDeadlineSeen        bool
+		stoppingAtStart       bool
+		updateWithFinalDelete bool
+		tombstone             bool
+		expectWithinGrace     float64
+		expectOverdueSeconds  *float64
 	}{
-		"terminating managed pod": {
-			pod:            makeTerminatingPod,
-			expectObserved: true,
+		"a pod that disappears before its deadline counts within the grace period": {
+			noticeAfterDeadline: -5 * time.Second,
+			expectWithinGrace:   1,
 		},
-		"terminating managed pod delivered as a tombstone": {
-			pod:            makeTerminatingPod,
-			tombstone:      true,
-			expectObserved: true,
+		"a pod that disappears after its deadline observes the overrun": {
+			noticeAfterDeadline:  17 * time.Second,
+			expectOverdueSeconds: pointer.Float64(17),
 		},
-		"pod that was never asked to terminate": {
-			pod: makeRunningPod,
+		"an update with the final delete keeps the earlier deadline": {
+			noticeAfterDeadline:   17 * time.Second,
+			updateWithFinalDelete: true,
+			expectOverdueSeconds:  pointer.Float64(17),
 		},
-		"unmanaged pod": {
-			pod: func() *v1.Pod {
-				pod := makeTerminatingPod()
-				pod.Labels = map[string]string{}
-				return pod
-			},
+		"a pod that already stops when the executor starts uses the deadline of its add notice": {
+			noticeAfterDeadline:  17 * time.Second,
+			stoppingAtStart:      true,
+			expectOverdueSeconds: pointer.Float64(17),
+		},
+		"a tombstone uses the earlier deadline": {
+			noticeAfterDeadline:  17 * time.Second,
+			tombstone:            true,
+			expectOverdueSeconds: pointer.Float64(17),
+		},
+		"a pod without an earlier deadline records nothing": {
+			noticeAfterDeadline: 17 * time.Second,
+			noDeadlineSeen:      true,
 		},
 	}
 
@@ -867,42 +884,67 @@ func TestPodIssueService_RecordsTerminationOverdue_OnPodDeletion(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			podIssueService, _, fakeClusterContext, _, err := setupTestComponents([]*job.RunState{})
 			require.NoError(t, err)
+			noticeTime := deadline.Add(tc.noticeAfterDeadline)
+			podIssueService.clock = clock.NewFakeClock(noticeTime)
+			pool := uuid.New().String()
 
-			require.NotNil(t, podIssueService)
+			runningPod := makeRunningPod()
+			runningPod.Annotations[constants.PoolAnnotation] = pool
+			runningPod.Status.ContainerStatuses = running
+			stoppingPod := runningPod.DeepCopy()
+			stoppingPod.DeletionTimestamp = &metav1.Time{Time: deadline}
+			stoppingPod.DeletionGracePeriodSeconds = pointer.Int64(30)
+			// From Kubernetes 1.33, the API server sets the deletion timestamp of the final delete to the time of that delete.
+			stoppedPod := stoppingPod.DeepCopy()
+			stoppedPod.DeletionTimestamp = &metav1.Time{Time: noticeTime}
+			stoppedPod.DeletionGracePeriodSeconds = pointer.Int64(0)
 
-			before := terminationOverdueObservations(t)
-			if tc.tombstone {
-				fakeClusterContext.SimulateTombstoneDeletionEvent(tc.pod())
+			if tc.noDeadlineSeen {
+				fakeClusterContext.SimulateUpdateAddEvent(runningPod, stoppedPod)
+			} else if tc.stoppingAtStart {
+				fakeClusterContext.SimulatePodAddEvent(stoppingPod)
 			} else {
-				fakeClusterContext.SimulateDeletionEvent(tc.pod())
+				fakeClusterContext.SimulateUpdateAddEvent(runningPod, stoppingPod)
+				if tc.updateWithFinalDelete {
+					fakeClusterContext.SimulateUpdateAddEvent(stoppingPod, stoppedPod)
+				}
+			}
+			if tc.tombstone {
+				fakeClusterContext.SimulateTombstoneDeletionEvent(stoppedPod)
+			} else {
+				fakeClusterContext.SimulateDeletionEvent(stoppedPod)
 			}
 
-			expected := before
-			if tc.expectObserved {
-				expected++
+			assert.Equal(t, tc.expectWithinGrace, poolMetric(t, "armada_executor_pod_terminated_within_grace_period_total", pool).GetCounter().GetValue())
+			overdue := poolMetric(t, "armada_executor_pod_termination_overdue_seconds", pool).GetHistogram()
+			if tc.expectOverdueSeconds == nil {
+				assert.Equal(t, uint64(0), overdue.GetSampleCount())
+				return
 			}
-			assert.Equal(t, expected, terminationOverdueObservations(t))
+			assert.Equal(t, uint64(1), overdue.GetSampleCount())
+			assert.Equal(t, *tc.expectOverdueSeconds, overdue.GetSampleSum())
 		})
 	}
 }
 
-// Summed across pools, since the test only cares that an observation happened.
-func terminationOverdueObservations(t *testing.T) uint64 {
+func poolMetric(t *testing.T, name string, pool string) *dto.Metric {
 	t.Helper()
 	families, err := prometheus.DefaultGatherer.Gather()
 	require.NoError(t, err)
 
 	for _, family := range families {
-		if family.GetName() != "armada_executor_pod_termination_overdue_seconds" {
+		if family.GetName() != name {
 			continue
 		}
-		total := uint64(0)
 		for _, metric := range family.GetMetric() {
-			total += metric.GetHistogram().GetSampleCount()
+			for _, label := range metric.GetLabel() {
+				if label.GetName() == "pool" && label.GetValue() == pool {
+					return metric
+				}
+			}
 		}
-		return total
 	}
-	return 0
+	return nil
 }
 
 func TestPodIssueService_ReportsFailed_IfPodOfActiveRunGoesMissing(t *testing.T) {
