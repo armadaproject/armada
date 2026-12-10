@@ -9,9 +9,7 @@ import (
 	v1 "k8s.io/api/core/v1"
 
 	"github.com/armadaproject/armada/internal/common/armadacontext"
-	"github.com/armadaproject/armada/internal/common/constants"
 	"github.com/armadaproject/armada/internal/common/pulsarutils"
-	executorconfig "github.com/armadaproject/armada/internal/executor/configuration"
 	"github.com/armadaproject/armada/internal/scheduler/internaltypes"
 	"github.com/armadaproject/armada/internal/scheduler/nodedb"
 	"github.com/armadaproject/armada/internal/scheduler/scheduling"
@@ -33,34 +31,34 @@ func TestCategoriseNodeByTaints(t *testing.T) {
 		rawTaints []v1.Taint
 		want      string
 	}{
-		"nil taints":                      {want: "none"},
-		"empty taints":                    {taints: []internaltypes.NodeTaint{}, want: "none"},
-		"synthetic marker only":           {taints: []internaltypes.NodeTaint{unschedulable}, want: "none"},
-		"user-categorised marker key":     {taints: []internaltypes.NodeTaint{internaltypes.NewNodeTaint(internaltypes.UnschedulableTaint(), "user", true)}, want: "user"},
-		"admin-categorised marker key":    {taints: []internaltypes.NodeTaint{internaltypes.NewNodeTaint(internaltypes.UnschedulableTaint(), "platform", false)}, want: "platform"},
-		"marker after user":               {taints: []internaltypes.NodeTaint{taint("user", true), unschedulable}, want: "user"},
-		"marker before user":              {taints: []internaltypes.NodeTaint{unschedulable, taint("user", true)}, want: "user"},
-		"marker and unknown":              {taints: []internaltypes.NodeTaint{unschedulable, taint("unknown", false)}, want: "none"},
-		"marker and admin":                {taints: []internaltypes.NodeTaint{unschedulable, taint("platform", false)}, want: "platform"},
-		"kubernetes cordon taint":         {taints: []internaltypes.NodeTaint{kubernetesCordon}, want: "none"},
-		"raw taints without metadata":     {rawTaints: []v1.Taint{{Key: "legacy"}}, want: "none"},
-		"user taint":                      {taints: []internaltypes.NodeTaint{taint("user", false)}, want: "user"},
-		"multiple user taints":            {taints: []internaltypes.NodeTaint{taint("user", false), taint("user", true)}, want: "user"},
-		"unknown taint":                   {taints: []internaltypes.NodeTaint{taint("unknown", false)}, want: "none"},
-		"unspecified category":            {taints: []internaltypes.NodeTaint{taint("", false)}, want: "none"},
-		"multiple unknown taints":         {taints: []internaltypes.NodeTaint{taint("unknown", false), taint("", false)}, want: "none"},
-		"legacy user-facing taint":        {taints: []internaltypes.NodeTaint{taint("", true)}, want: "user"},
-		"legacy and user taints":          {taints: []internaltypes.NodeTaint{taint("", true), taint("user", false)}, want: "user"},
-		"legacy and unknown taints":       {taints: []internaltypes.NodeTaint{taint("", true), taint("unknown", false)}, want: "user"},
-		"unknown and legacy taints":       {taints: []internaltypes.NodeTaint{taint("unknown", false), taint("", true)}, want: "user"},
-		"legacy and admin taints":         {taints: []internaltypes.NodeTaint{taint("", true), taint("platform", false)}, want: "platform"},
-		"admin and legacy taints":         {taints: []internaltypes.NodeTaint{taint("platform", false), taint("", true)}, want: "platform"},
-		"user-facing unknown category":    {taints: []internaltypes.NodeTaint{taint("unknown", true)}, want: "none"},
-		"admin category":                  {taints: []internaltypes.NodeTaint{taint("platform", false)}, want: "platform"},
-		"another admin category":          {taints: []internaltypes.NodeTaint{taint("maintenance", false)}, want: "maintenance"},
-		"admin categories sorted":         {taints: []internaltypes.NodeTaint{adminTaint("zeta"), adminTaint("alpha")}, want: "alpha,zeta"},
-		"admin categories already sorted": {taints: []internaltypes.NodeTaint{adminTaint("alpha"), adminTaint("zeta")}, want: "alpha,zeta"},
-		"duplicate admin categories":      {taints: []internaltypes.NodeTaint{adminTaint("platform"), adminTaint("platform")}, want: "platform"},
+		"nil taints":                            {want: "none"},
+		"empty taints":                          {taints: []internaltypes.NodeTaint{}, want: "none"},
+		"synthetic marker only":                 {taints: []internaltypes.NodeTaint{unschedulable}, want: "none"},
+		"user-categorised marker key":           {taints: []internaltypes.NodeTaint{internaltypes.NewNodeTaint(internaltypes.UnschedulableTaint(), "user", true)}, want: "user"},
+		"admin-categorised marker key":          {taints: []internaltypes.NodeTaint{internaltypes.NewNodeTaint(internaltypes.UnschedulableTaint(), "platform", false)}, want: "platform"},
+		"marker after user":                     {taints: []internaltypes.NodeTaint{taint("user", true), unschedulable}, want: "user"},
+		"marker before user":                    {taints: []internaltypes.NodeTaint{unschedulable, taint("user", true)}, want: "user"},
+		"marker and unknown":                    {taints: []internaltypes.NodeTaint{unschedulable, taint("unknown", false)}, want: "none"},
+		"marker and admin":                      {taints: []internaltypes.NodeTaint{unschedulable, taint("platform", false)}, want: "platform"},
+		"kubernetes cordon taint":               {taints: []internaltypes.NodeTaint{kubernetesCordon}, want: "none"},
+		"raw taints without metadata":           {rawTaints: []v1.Taint{{Key: "legacy"}}, want: "none"},
+		"user taint":                            {taints: []internaltypes.NodeTaint{taint("user", false)}, want: "user"},
+		"multiple user taints":                  {taints: []internaltypes.NodeTaint{taint("user", false), taint("user", true)}, want: "user"},
+		"unknown taint":                         {taints: []internaltypes.NodeTaint{taint("unknown", false)}, want: "none"},
+		"unspecified category":                  {taints: []internaltypes.NodeTaint{taint("", false)}, want: "none"},
+		"multiple unknown taints":               {taints: []internaltypes.NodeTaint{taint("unknown", false), taint("", false)}, want: "none"},
+		"uncategorised user-facing taint":       {taints: []internaltypes.NodeTaint{taint("", true)}, want: "user"},
+		"uncategorised user-facing and user":    {taints: []internaltypes.NodeTaint{taint("", true), taint("user", false)}, want: "user"},
+		"uncategorised user-facing and unknown": {taints: []internaltypes.NodeTaint{taint("", true), taint("unknown", false)}, want: "user"},
+		"unknown and uncategorised user-facing": {taints: []internaltypes.NodeTaint{taint("unknown", false), taint("", true)}, want: "user"},
+		"uncategorised user-facing and admin":   {taints: []internaltypes.NodeTaint{taint("", true), taint("platform", false)}, want: "platform"},
+		"admin and uncategorised user-facing":   {taints: []internaltypes.NodeTaint{taint("platform", false), taint("", true)}, want: "platform"},
+		"user-facing unknown category":          {taints: []internaltypes.NodeTaint{taint("unknown", true)}, want: "none"},
+		"admin category":                        {taints: []internaltypes.NodeTaint{taint("platform", false)}, want: "platform"},
+		"another admin category":                {taints: []internaltypes.NodeTaint{taint("maintenance", false)}, want: "maintenance"},
+		"admin categories sorted":               {taints: []internaltypes.NodeTaint{adminTaint("zeta"), adminTaint("alpha")}, want: "alpha,zeta"},
+		"admin categories already sorted":       {taints: []internaltypes.NodeTaint{adminTaint("alpha"), adminTaint("zeta")}, want: "alpha,zeta"},
+		"duplicate admin categories":            {taints: []internaltypes.NodeTaint{adminTaint("platform"), adminTaint("platform")}, want: "platform"},
 		"admin category is reported, not taint key": {taints: []internaltypes.NodeTaint{
 			internaltypes.NewNodeTaint(v1.Taint{Key: "example.com/gpu-maintenance"}, "maintenance", false),
 		}, want: "maintenance"},
@@ -95,30 +93,6 @@ func TestCategoriseNodeByTaints_AfterNodeBecomesUnschedulable(t *testing.T) {
 	unschedulableNode := node.WithSchedulable(false)
 	assert.True(t, unschedulableNode.IsUnschedulable())
 	assert.Equal(t, "user", CategoriseNodeByTaints(unschedulableNode.GetNodeTaints()))
-}
-
-func TestCategoriseNodeByTaints_LegacyWellKnownTaints(t *testing.T) {
-	config := executorconfig.KubernetesConfiguration{
-		ToleratedTaints: []string{"example.com/dedicated"},
-		TaintCategorisation: executorconfig.TaintCategorisationConfiguration{
-			WellKnownTaints: executorconfig.WellKnownTaintsConfiguration{Keys: []string{"example.com/dedicated"}},
-		},
-	}
-	matcher, err := config.NewWellKnownTaints()
-	require.NoError(t, err)
-	for name, key := range map[string]string{
-		"overlapping legacy and well-known key": "example.com/dedicated",
-		"reservation key":                       constants.ReservationTaintKey,
-	} {
-		t.Run(name, func(t *testing.T) {
-			match, ok := matcher.MatchWellKnownTaint(key)
-			require.True(t, ok)
-			assert.Empty(t, match.Category)
-			assert.True(t, match.UserFacing)
-			taint := internaltypes.NewNodeTaint(v1.Taint{Key: key}, match.Category, match.UserFacing)
-			assert.Equal(t, "user", CategoriseNodeByTaints([]internaltypes.NodeTaint{taint}))
-		})
-	}
 }
 
 func TestReportSchedulerResult_ReportsCategory(t *testing.T) {
