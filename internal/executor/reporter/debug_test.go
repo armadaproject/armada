@@ -211,16 +211,43 @@ func TestRender_DescribesTermination(t *testing.T) {
 	assert.Equal(t, []string{"example.com/cleanup"}, info.Pod.Finalizers)
 }
 
-// DeletionGracePeriodSeconds may only be shortened, so zero is the API's record of a force delete.
 func TestRender_ReportsForceTerminated(t *testing.T) {
-	pod := &v1.Pod{ObjectMeta: metav1.ObjectMeta{
-		DeletionTimestamp:          &metav1.Time{Time: renderTime.Add(-time.Minute)},
-		DeletionGracePeriodSeconds: pointer.Int64(0),
-	}}
+	running := v1.ContainerStatus{Name: "main", State: v1.ContainerState{Running: &v1.ContainerStateRunning{}}}
+	exited := v1.ContainerStatus{Name: "main", State: v1.ContainerState{Terminated: &v1.ContainerStateTerminated{ExitCode: 0}}}
+	tests := map[string]struct {
+		gracePeriodSeconds int64
+		statuses           []v1.ContainerStatus
+		expected           bool
+	}{
+		"a delete with a grace period of 0 of a running container is a force delete": {
+			statuses: []v1.ContainerStatus{exited, running},
+			expected: true,
+		},
+		"the final delete after every container ended is not a force delete": {
+			statuses: []v1.ContainerStatus{exited},
+			expected: false,
+		},
+		"a pod that stops within its grace period is not force terminated": {
+			gracePeriodSeconds: 30,
+			statuses:           []v1.ContainerStatus{running},
+			expected:           false,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			pod := &v1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					DeletionTimestamp:          &metav1.Time{Time: renderTime.Add(-time.Minute)},
+					DeletionGracePeriodSeconds: pointer.Int64(tc.gracePeriodSeconds),
+				},
+				Status: v1.PodStatus{Phase: v1.PodRunning, ContainerStatuses: tc.statuses},
+			}
 
-	info := render(t, rendererWithNodes(), pod, nil)
+			info := render(t, rendererWithNodes(), pod, nil)
 
-	assert.True(t, *info.Pod.ForceTerminated)
+			assert.Equal(t, pointer.Bool(tc.expected), info.Pod.ForceTerminated)
+		})
+	}
 }
 
 func TestRender_DescribesNode(t *testing.T) {
