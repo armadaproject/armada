@@ -22,9 +22,9 @@
     <maven-compiler-plugin.version>3.11.0</maven-compiler-plugin.version>
     <protobuf-maven-plugin.version>0.6.1</protobuf-maven-plugin.version>
     <annotation-api.version>1.3.2</annotation-api.version>
-    <exec-maven-plugin.version>3.0.0</exec-maven-plugin.version>
     <org.junit.jupiter.version>5.11.1</org.junit.jupiter.version>
     <maven-resources-plugin.version>3.3.1</maven-resources-plugin.version>
+    <maven-clean-plugin.version>3.2.0</maven-clean-plugin.version>
     <mockito.version>5.5.0</mockito.version>
   </properties>
 
@@ -63,61 +63,22 @@
       </activation>
       <build>
         <plugins>
-          <!-- get proto files -->
+          <!-- the copied protos are not in target/, so clean removes them too: a proto that was deleted or renamed in
+               pkg/api would otherwise stay here, and be compiled -->
           <plugin>
-            <groupId>org.codehaus.mojo</groupId>
-            <artifactId>exec-maven-plugin</artifactId>
-            <version>${exec-maven-plugin.version}</version>
-            <executions>
-              <execution>
-                <id>clone-armada-repo</id>
-                <phase>generate-sources</phase>
-                <goals>
-                  <goal>exec</goal>
-                </goals>
-                <configuration>
-                  <executable>git</executable>
-                  <arguments>
-                    <argument>clone</argument>
-                    <argument>https://github.com/armadaproject/armada.git</argument>
-                    <argument>${project.build.directory}/armada</argument>
-                  </arguments>
-                </configuration>
-              </execution>
-              <execution>
-                <id>clone-api-repo</id>
-                <phase>generate-sources</phase>
-                <goals>
-                  <goal>exec</goal>
-                </goals>
-                <configuration>
-                  <executable>git</executable>
-                  <arguments>
-                    <argument>clone</argument>
-                    <argument>https://github.com/kubernetes/api.git</argument>
-                    <argument>${project.build.directory}/k8s.io/api</argument>
-                  </arguments>
-                </configuration>
-              </execution>
-              <execution>
-                <id>clone-apimachinery-repo</id>
-                <phase>generate-sources</phase>
-                <goals>
-                  <goal>exec</goal>
-                </goals>
-                <configuration>
-                  <executable>git</executable>
-                  <arguments>
-                    <argument>clone</argument>
-                    <argument>https://github.com/kubernetes/apimachinery.git</argument>
-                    <argument>${project.build.directory}/k8s.io/apimachinery</argument>
-                  </arguments>
-                </configuration>
-              </execution>
-            </executions>
+            <artifactId>maven-clean-plugin</artifactId>
+            <version>${maven-clean-plugin.version}</version>
+            <configuration>
+              <filesets>
+                <fileset>
+                  <directory>${project.basedir}/src/main/proto</directory>
+                </fileset>
+              </filesets>
+            </configuration>
           </plugin>
 
-          <!-- copy proto files -->
+          <!-- copy proto files: the ones of this checkout, as the other clients do. The k8s.io ones are in the proto
+               directory of the repository, which `mage BootstrapProto` fills. -->
           <plugin>
             <artifactId>maven-resources-plugin</artifactId>
             <version>${maven-resources-plugin.version}</version>
@@ -132,14 +93,14 @@
                   <outputDirectory>${project.basedir}/src/main/proto</outputDirectory>
                   <resources>
                     <resource>
-                      <directory>${project.build.directory}/armada</directory>
+                      <directory>${project.basedir}/../..</directory>
                       <includes>
                         <include>pkg/api/*.proto</include>
                         <include>pkg/api/binoculars/*.proto</include>
                       </includes>
                     </resource>
                     <resource>
-                      <directory>${project.build.directory}</directory>
+                      <directory>${project.basedir}/../../proto</directory>
                       <includes>
                         <include>k8s.io/api/core/v1/generated.proto</include>
                         <include>k8s.io/api/networking/v1/generated.proto</include>
