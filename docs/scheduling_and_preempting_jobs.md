@@ -6,6 +6,7 @@
 	- [Gang scheduling](#gang-scheduling)
 	- [Node selection and bin-packing](#node-selection-and-bin-packing)
 	- [Graceful termination](#graceful-termination)
+		- [End a job after its pod stops](#end-a-job-after-its-pod-stops)
 	- [Job deadlines](#job-deadlines)
 	- [Scheduler: implementation](#scheduler-implementation)
 		- [Eviction](#eviction)
@@ -130,6 +131,47 @@ Armada implements graceful termination periods as follows:
 Jobs that set a termination period of 0s will be updated in-place at submission to have a 1s termination period. This is to ensure that current workflows, some of which unnecessarily set a 0s termination period, are not disrupted.
 
 Jobs that explicitly set a termination period higher than the limit will be rejected at submission. Jobs that set a termination period greater than 0s but less than 1s will also be rejected at submission.
+
+### End a job after its pod stops
+
+The scheduler setting `scheduling.awaitPodTermination` controls when a preempted or cancelled job ends. When the setting is false, the scheduler ends the job in the cycle of the decision, and the pod stops later. When the setting is true, the scheduler requests the stop of the run and ends the job after the pod stops. A cancelled job holds its resources until the pod stops, and a preempted job gives them to the preempting job at the decision. Watchers receive `JobPreemptedEvent` or `JobCancelledEvent` after the `SIGTERM` handler of the pod ends. The default is false. For the events of each step, see [End after the pod stops](developer/job-lifecycle-events.md#end-after-the-pod-stops).
+
+#### Rollout
+
+Deploy the components in this order:
+
+1. Deploy the executor. It needs nothing from the scheduler, so you can deploy it at any time.
+2. Run the scheduler database migrations. The migration that adds the column `runs.stop_request` needs a short exclusive lock on `runs`. Run it while the scheduler ingester is stopped, or set a `lock_timeout`. The migration that creates the index `idx_runs_awaiting_stop` builds the index concurrently, and can run for a long time on a large `runs` table.
+3. Deploy the scheduler ingester.
+4. Deploy the Lookout ingester and the event ingester.
+5. Deploy the server. If a client still waits for `JobFailedEvent` after a preemption, set the server setting `experimentalEmitJobFailedEventOnPreemption` to true before you deploy the server. Upgrade the clients, then set the setting to false.
+6. Deploy the scheduler with `awaitPodTermination: false`. Wait until every replica runs the new version.
+7. Set `awaitPodTermination: true` and restart every scheduler replica.
+
+Set the setting to true only after step 3. A scheduler ingester of an earlier version does not write the stop request to the database, so the pod keeps running.
+
+#### Rollback
+
+Roll back in this order:
+
+1. Set `awaitPodTermination: false` and restart the scheduler. The scheduler ends a job at once for each new preemption or cancellation.
+2. Wait until no job waits for its pod. The gauge `armada_scheduler_stopping_jobs` has no series while no job waits, so wait until `sum(max by (pool, cause) (armada_scheduler_stopping_jobs)) or vector(0)` is 0. The jobs that already wait for their pod end when the pod stops.
+3. Roll back the scheduler if necessary.
+
+Do step 2 before step 3. A scheduler of an earlier version leases a run with a stop request again after its pod stops, and the executor creates a second pod. Do not roll back the scheduler ingester while a job waits for its pod. A scheduler ingester of an earlier version does not write the stop time, so the job does not end.
+
+#### Metrics
+
+| Metric | Meaning | Alert when |
+| ------ | ------- | ---------- |
+| `armada_scheduler_stopping_jobs{pool, cause}` | The number of jobs that wait for their pod to stop. `cause` is `preemption` or `cancellation`. A pool has no series while no job in it waits. Each scheduler replica reports the gauge from its own copy of the jobs, as for the queue gauges, so take the maximum over the replicas. | The value stays above 0 for longer than the longest grace period, plus `kubernetes.podKillTimeout` of the executor, plus the lag of the scheduler ingester. The gauge has no age per job, so while new stops keep arriving, the value can stay above 0 although no job is stuck. |
+
+#### Operator notes
+
+- A job whose pod has a finalizer waits until the finalizer is removed. Armada adds no finalizers.
+- A force delete removes a pod before the kubelet confirms that the pod stopped. The containers of the pod can then run after the job ends.
+- When an operator deletes an executor, the scheduler ends at once each job on it that waits for its pod.
+- Run one executor process for each executor ID. If two processes use the same ID, the scheduler can end a job whose pod still runs.
 
 ## Job deadlines
 

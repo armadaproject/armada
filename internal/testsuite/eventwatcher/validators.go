@@ -2,9 +2,11 @@ package eventwatcher
 
 import (
 	"regexp"
+	"time"
 
 	"github.com/pkg/errors"
 
+	protoutil "github.com/armadaproject/armada/internal/common/proto"
 	"github.com/armadaproject/armada/pkg/api"
 )
 
@@ -52,5 +54,30 @@ func assertEventFailed(expected *api.EventMessage_Failed, actual *api.EventMessa
 			expected.Failed.GetRetryable(), actual.Failed.GetRetryable())
 	}
 
+	return nil
+}
+
+// assertMinSecondsAfterPrevious returns an error when actual was created less than minSeconds after previous.
+// previous is the event that matched the previous expected event of the same job.
+// It is nil only for the first expected event, which has no minimum.
+func assertMinSecondsAfterPrevious(minSeconds uint32, previous *api.EventMessage, actual *api.EventMessage) error {
+	if minSeconds == 0 {
+		return nil
+	}
+	previousEvent, err := api.UnwrapEvent(previous)
+	if err != nil {
+		return err
+	}
+	actualEvent, err := api.UnwrapEvent(actual)
+	if err != nil {
+		return err
+	}
+	gap := protoutil.ToStdTime(actualEvent.GetCreated()).Sub(protoutil.ToStdTime(previousEvent.GetCreated()))
+	if gap < time.Duration(minSeconds)*time.Second {
+		return errors.Errorf(
+			"expected %s to be created at least %ds after %s, but the gap is %s",
+			actual.ShortString(), minSeconds, previous.ShortString(), gap,
+		)
+	}
 	return nil
 }
