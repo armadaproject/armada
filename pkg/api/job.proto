@@ -261,6 +261,19 @@ message ListJobsResponse {
   repeated JobSummary jobs = 1;
 }
 
+message GetJobRequest {
+  string job_id = 1;
+}
+
+// One job with everything that is known of it.
+message GetJobResponse {
+  // The job as ListJobs lists it, with what it requests, who owns it and its runs.
+  JobSummary job = 1;
+  // The job as GetJobDetails gives it, with its job spec, why its runs did not succeed, and why it was rejected if it
+  // was. It is of the same moment as job: the two are read together.
+  JobDetails details = 2;
+}
+
 service Jobs {
   rpc GetJobStatus (JobStatusRequest) returns (JobStatusResponse) {
     option (google.api.http) = {
@@ -303,6 +316,13 @@ service Jobs {
     option (google.api.http) = {
       post: "/v1/jobs/list"
       body: "*"
+    };
+  }
+  // Gets one job, with what ListJobs lists of it and what GetJobDetails gives of it, read together. It fails with
+  // NOT_FOUND if the server does not know the job, as GetQueue does for a queue.
+  rpc GetJob (GetJobRequest) returns (GetJobResponse) {
+    option (google.api.http) = {
+      get: "/v1/jobs/{job_id}"
     };
   }
 }
