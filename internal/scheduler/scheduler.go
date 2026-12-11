@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"strings"
 	"time"
@@ -120,6 +121,9 @@ type Scheduler struct {
 	// Compiled retry-policy lookup, populated by the cache loop.
 	retryPolicyCache retry.PolicyCache
 	retryEngine      *retry.Engine
+	// The executors that had a database row in the last expiry check. It is nil before the first check of a leader term.
+	// When an executor leaves this set, the expiry check scans all leased jobs.
+	knownExecutors map[string]time.Time
 }
 
 func NewScheduler(
@@ -354,6 +358,9 @@ func (s *Scheduler) cycle(ctx *armadacontext.Context, updateAll bool, leaderToke
 	defer txn.Abort()
 	if updateAll {
 		updatedJobs = txn.GetAll()
+		// A new leader term does not know which executors left or joined, so the executor list starts again. The stop
+		// check of a stopping job reads this list, and the first expiry check of the term fills it.
+		s.knownExecutors = nil
 	}
 
 	// Load error messages for any failed runs.
@@ -817,6 +824,7 @@ func AppendEventSequencesFromPreemptedJobs(eventSequences []*armadaevents.EventS
 				requestor,
 				jctx.PreemptionType,
 				time,
+				time,
 			),
 		})
 	}
@@ -902,13 +910,15 @@ func createEventsForLeaseExpiredRetry(job *jobdb.Job, leaseExpiredError *armadae
 	}
 }
 
-func createEventsForPreemptedJob(jobId string, runId string, preemptingJobId string, reason string, requestor string, preemptionType schedulercontext.PreemptionType, time time.Time) []*armadaevents.EventSequence_Event {
+// createEventsForPreemptedJob returns the events that end a preempted job. The two run-level events
+// carry runEnd and JobErrors carries jobEnd.
+func createEventsForPreemptedJob(jobId string, runId string, preemptingJobId string, reason string, requestor string, preemptionType schedulercontext.PreemptionType, runEnd time.Time, jobEnd time.Time) []*armadaevents.EventSequence_Event {
 	if preemptionType == "" {
 		preemptionType = schedulercontext.Unknown
 	}
 	return []*armadaevents.EventSequence_Event{
 		{
-			Created: protoutil.ToTimestamp(time),
+			Created: protoutil.ToTimestamp(runEnd),
 			Event: &armadaevents.EventSequence_Event_JobRunPreempted{
 				JobRunPreempted: &armadaevents.JobRunPreempted{
 					PreemptedRunId:  runId,
@@ -920,7 +930,7 @@ func createEventsForPreemptedJob(jobId string, runId string, preemptingJobId str
 			},
 		},
 		{
-			Created: protoutil.ToTimestamp(time),
+			Created: protoutil.ToTimestamp(runEnd),
 			Event: &armadaevents.EventSequence_Event_JobRunErrors{
 				JobRunErrors: &armadaevents.JobRunErrors{
 					RunId: runId,
@@ -941,7 +951,7 @@ func createEventsForPreemptedJob(jobId string, runId string, preemptingJobId str
 			},
 		},
 		{
-			Created: protoutil.ToTimestamp(time),
+			Created: protoutil.ToTimestamp(jobEnd),
 			Event: &armadaevents.EventSequence_Event_JobErrors{
 				JobErrors: &armadaevents.JobErrors{
 					JobId: jobId,
@@ -998,7 +1008,7 @@ func AppendEventSequencesFromReconciliationFailureJobs(eventSequences []*armadae
 			Queue:      jobInfo.Job.Queue(),
 			JobSetName: jobInfo.Job.Jobset(),
 			UserId:     requestor,
-			Events:     createEventsForPreemptedJob(jobInfo.Job.Id(), run.Id(), "", jobInfo.Reason, requestor, schedulercontext.PreemptedViaNodeReconciler, time),
+			Events:     createEventsForPreemptedJob(jobInfo.Job.Id(), run.Id(), "", jobInfo.Reason, requestor, schedulercontext.PreemptedViaNodeReconciler, time, time),
 		}
 		eventSequences = append(eventSequences, es)
 	}
@@ -1193,6 +1203,11 @@ func (s *Scheduler) generateUpdateMessagesFromJob(ctx *armadacontext.Context, jo
 	// Is the job already in a terminal state? If so then don't send any more messages
 	if job.InTerminalState() {
 		return nil, nil
+	}
+
+	// The scheduler made its last decision about a job with a stop request. Only the stop of the run ends it.
+	if job.Stopping() {
+		return s.generateUpdateMessagesFromStoppingJob(job, txn)
 	}
 
 	origJob := job
@@ -1490,7 +1505,7 @@ func (s *Scheduler) generateUpdateMessagesFromJob(ctx *armadacontext.Context, jo
 				reason = *lastRun.PreemptReason()
 			}
 			requestor := ptr.Deref(lastRun.PreemptUser(), "")
-			events = append(events, createEventsForPreemptedJob(job.Id(), lastRun.Id(), "", reason, requestor, schedulercontext.PreemptedViaApi, s.clock.Now())...)
+			events = append(events, createEventsForPreemptedJob(job.Id(), lastRun.Id(), "", reason, requestor, schedulercontext.PreemptedViaApi, now, now)...)
 			s.metrics.ReportJobPreemptedStateTransition(job, schedulercontext.PreemptedViaApi)
 			s.metrics.ReportJobPreemptedWithType(job, schedulercontext.PreemptedViaApi)
 		}
@@ -1516,22 +1531,114 @@ func (s *Scheduler) generateUpdateMessagesFromJob(ctx *armadacontext.Context, jo
 	return nil, nil
 }
 
-// expireJobsIfNecessary removes any jobs from the JobDb which are running on stale executors.
-// It also generates an EventSequence for each job, indicating that both the run and the job has failed
-// Note that this is different behaviour from the old scheduler which would allow expired jobs to be rerun
+// generateUpdateMessagesFromStoppingJob ends a job with a stop request when its run has a stop time or
+// is terminal. The job ends with the cause of the stop request, also when the run succeeds or fails.
+// A run on an executor without a database row never reports its stop, so its job ends at once.
+// This covers a stop request that arrives after the executor lost its row.
+func (s *Scheduler) generateUpdateMessagesFromStoppingJob(job *jobdb.Job, txn *jobdb.Txn) (*armadaevents.EventSequence, error) {
+	run := job.LatestRun()
+	_, executorHasRow := s.knownExecutors[run.Executor()]
+	executorLost := s.knownExecutors != nil && !executorHasRow
+	if run.TerminatedTime() == nil && !run.InTerminalState() && !executorLost {
+		return nil, nil
+	}
+	endedJob, sequence := s.endStoppedJob(job, s.clock.Now())
+	if err := txn.Upsert([]*jobdb.Job{endedJob}); err != nil {
+		return nil, err
+	}
+	return sequence, nil
+}
+
+// endStoppedJob ends a job with the cause of the stop request of its latest run. The retry policies do
+// not apply. The run-level events carry the stored end time of the run, and the job-level events carry
+// now. A run without a stored end time, for example on a lost executor, ends at now.
+func (s *Scheduler) endStoppedJob(job *jobdb.Job, now time.Time) (*jobdb.Job, *armadaevents.EventSequence) {
+	run := job.LatestRun()
+	stopRequest := run.StopRequest()
+	runEnd := now
+	if terminatedTime := run.TerminatedTime(); terminatedTime != nil {
+		runEnd = *terminatedTime
+	}
+	sequence := &armadaevents.EventSequence{
+		Queue:      job.Queue(),
+		JobSetName: job.Jobset(),
+	}
+
+	if stopRequest.Cause == armadaevents.StopCause_STOP_CAUSE_PREEMPTION {
+		preemptionType := schedulercontext.PreemptionType(stopRequest.PreemptionType)
+		if preemptionType == "" {
+			preemptionType = schedulercontext.Unknown
+		}
+		job = job.WithFailed(true).WithUpdatedRun(run.WithoutTerminal().WithRunning(false).WithFailed(true).WithPreemptedTime(&runEnd))
+		sequence.UserId = stopRequest.Requestor
+		sequence.Events = createEventsForPreemptedJob(
+			job.Id(),
+			run.Id(),
+			stopRequest.PreemptingJobId,
+			stopRequest.Reason,
+			stopRequest.Requestor,
+			preemptionType,
+			runEnd,
+			now,
+		)
+		s.metrics.ReportJobPreemptedStateTransition(job, preemptionType)
+		s.shortJobPenalty.ReportFinishedJob(job)
+		return job, sequence
+	}
+
+	// A run can be returned while its pod stops. A cancelled run cannot also be returned, so the end clears the flag.
+	job = job.WithCancelled(true).WithUpdatedRun(run.WithoutTerminal().WithReturned(false).WithRunning(false).WithCancelled(true))
+	sequence.Events = []*armadaevents.EventSequence_Event{
+		{
+			Created: protoutil.ToTimestamp(runEnd),
+			Event: &armadaevents.EventSequence_Event_JobRunCancelled{
+				JobRunCancelled: &armadaevents.JobRunCancelled{
+					RunId:     run.Id(),
+					JobId:     job.Id(),
+					Requestor: stopRequest.Requestor,
+					Reason:    stopRequest.Reason,
+				},
+			},
+		},
+		{
+			Created: protoutil.ToTimestamp(now),
+			Event: &armadaevents.EventSequence_Event_CancelledJob{
+				CancelledJob: &armadaevents.CancelledJob{
+					JobId:     job.Id(),
+					Requestor: stopRequest.Requestor,
+				},
+			},
+		},
+	}
+	s.shortJobPenalty.ReportFinishedJob(job)
+	return job, sequence
+}
+
+// expireJobsIfNecessary ends the jobs that run on stale executors, and generates an EventSequence for each job.
+// A job without a stop request fails with its run. A job with a stop request ends with the cause of the stop
+// request, also when its executor has no database row. The check scans all leased jobs when an executor loses
+// its row. It also scans them in the first check of a leader term, because a new leader does not know which
+// executors left.
 func (s *Scheduler) expireJobsIfNecessary(ctx *armadacontext.Context, txn *jobdb.Txn) ([]*armadaevents.EventSequence, error) {
 	heartbeatTimes, err := s.executorRepository.GetLastUpdateTimes(ctx)
 	if err != nil {
 		return nil, err
 	}
+	firstCheck := s.knownExecutors == nil
+	executorRemoved := false
+	for executor := range s.knownExecutors {
+		if _, ok := heartbeatTimes[executor]; !ok {
+			ctx.Warnf("Executor %s has no database row. Will end the jobs with a stop request on this executor", executor)
+			executorRemoved = true
+		}
+	}
+	s.knownExecutors = maps.Clone(heartbeatTimes)
 	staleExecutors := make(map[string]bool)
 	cutOff := s.clock.Now().Add(-s.executorTimeout)
 
 	jobsToUpdate := make([]*jobdb.Job, 0)
 
-	// TODO: this will only detect stale clusters if they exist in the database
-	// Right now this is fine because nothing will delete this jobs, but we should consider the case where an executor
-	// has been completely removed
+	// TODO: a job without a stop request on an executor without a database row does not expire.
 	for executor, heartbeat := range heartbeatTimes {
 		if heartbeat.Before(cutOff) {
 			ctx.Warnf("Executor %s has not reported a heartbeat since %v. Will expire all jobs running on this executor", executor, heartbeat)
@@ -1539,8 +1646,8 @@ func (s *Scheduler) expireJobsIfNecessary(ctx *armadacontext.Context, txn *jobdb
 		}
 	}
 
-	// All clusters have had a heartbeat recently.  No need to expire any jobs
-	if len(staleExecutors) == 0 {
+	// No executor is stale or lost its row, and an earlier check filled knownExecutors. No job needs to end.
+	if len(staleExecutors) == 0 && !executorRemoved && !firstCheck {
 		ctx.Infof("No stale executors found. No jobs need to be expired")
 		return nil, nil
 	}
@@ -1560,6 +1667,15 @@ func (s *Scheduler) expireJobsIfNecessary(ctx *armadacontext.Context, txn *jobdb
 		}
 
 		run := job.LatestRun()
+		if job.Stopping() {
+			if _, ok := heartbeatTimes[run.Executor()]; !ok || staleExecutors[run.Executor()] {
+				ctx.Warnf("Ending job %s with a stop request as it is running on lost executor %s", job.Id(), run.Executor())
+				endedJob, sequence := s.endStoppedJob(job, s.clock.Now())
+				jobsToUpdate = append(jobsToUpdate, endedJob)
+				events = append(events, sequence)
+				continue
+			}
+		}
 		if run != nil && !job.Queued() && staleExecutors[run.Executor()] {
 			leaseExpiredError := &armadaevents.Error{
 				Terminal:           true,
