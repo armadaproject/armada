@@ -1,11 +1,15 @@
 package scheduler
 
 import (
+	"bytes"
+	"context"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/gogo/protobuf/proto"
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -21,6 +25,7 @@ import (
 	"github.com/armadaproject/armada/internal/common/auth/permission"
 	"github.com/armadaproject/armada/internal/common/compress"
 	"github.com/armadaproject/armada/internal/common/constants"
+	"github.com/armadaproject/armada/internal/common/logging"
 	"github.com/armadaproject/armada/internal/common/mocks"
 	protoutil "github.com/armadaproject/armada/internal/common/proto"
 	"github.com/armadaproject/armada/internal/common/slices"
@@ -69,7 +74,7 @@ func TestExecutorApi_LeaseJobRuns(t *testing.T) {
 					runId2: api.JobState_RUNNING,
 				},
 				NodeType:                    "node-type-1",
-				Taints:                      []*v1.Taint{{Key: constants.ReservationTaintKey, Value: "test-reservation", Effect: v1.TaintEffectNoSchedule}},
+				NodeTaints:                  []*executorapi.NodeTaint{{Taint: &v1.Taint{Key: constants.ReservationTaintKey, Value: "test-reservation", Effect: v1.TaintEffectNoSchedule}, UserFacing: true}},
 				ResourceUsageByQueueAndPool: []*executorapi.PoolQueueResource{},
 			},
 		},
@@ -90,6 +95,7 @@ func TestExecutorApi_LeaseJobRuns(t *testing.T) {
 				ResourceUsageByQueueAndPool: []*schedulerobjects.PoolQueueResource{},
 				LastSeen:                    protoutil.ToTimestamp(testClock.Now().UTC()),
 				Taints:                      []*v1.Taint{{Key: constants.ReservationTaintKey, Value: "test-reservation", Effect: v1.TaintEffectNoSchedule}},
+				NodeTaints:                  []*schedulerobjects.NodeTaint{{Taint: &v1.Taint{Key: constants.ReservationTaintKey, Value: "test-reservation", Effect: v1.TaintEffectNoSchedule}, UserFacing: true}},
 				ReportingNodeType:           "node-type-1",
 				Reservation:                 "test-reservation",
 			},
@@ -353,6 +359,48 @@ func TestExecutorApi_LeaseJobRuns(t *testing.T) {
 			cancel()
 		})
 	}
+}
+
+func TestExecutorFromLeaseRequestSkipsNodesWithMalformedTaints(t *testing.T) {
+	var logs bytes.Buffer
+	logger := logging.FromZerolog(zerolog.New(&logs))
+	ctx := armadacontext.New(context.Background(), logger)
+	server := &ExecutorApi{clock: clock.NewFakeClock(time.Now()), nodeIdLabel: nodeIdName}
+	valid := &v1.Taint{Key: "example.com/dedicated", Value: "gpu", Effect: v1.TaintEffectNoSchedule}
+	req := &executorapi.LeaseRequest{
+		ExecutorId: "executor-1",
+		Nodes: []*executorapi.NodeInfo{
+			{
+				Name:       "node-missing-entry",
+				Labels:     map[string]string{nodeIdName: "node-missing-entry"},
+				NodeTaints: []*executorapi.NodeTaint{{Taint: valid}, nil},
+			},
+			{
+				Name:       "node-missing-taint",
+				Labels:     map[string]string{nodeIdName: "node-missing-taint"},
+				NodeTaints: []*executorapi.NodeTaint{{}},
+			},
+			{
+				Name:       "valid-node",
+				Labels:     map[string]string{nodeIdName: "valid-node"},
+				NodeTaints: []*executorapi.NodeTaint{{Taint: valid, Category: "user", UserFacing: true}},
+			},
+			{Name: "untainted-node", Labels: map[string]string{nodeIdName: "untainted-node"}},
+		},
+	}
+
+	executor := server.executorFromLeaseRequest(ctx, req)
+
+	require.Len(t, executor.Nodes, 2)
+	assert.Equal(t, []*v1.Taint{valid}, executor.Nodes[0].Taints)
+	assert.Equal(t, []*schedulerobjects.NodeTaint{{Taint: valid, Category: "user", UserFacing: true}}, executor.Nodes[0].NodeTaints)
+	assert.Empty(t, executor.Nodes[1].Taints)
+	assert.Empty(t, executor.Nodes[1].NodeTaints)
+	assert.Equal(t, 2, strings.Count(logs.String(), `"level":"warn"`))
+	assert.Contains(t, logs.String(), "executor-1")
+	assert.Contains(t, logs.String(), "node-missing-entry")
+	assert.Contains(t, logs.String(), "node-missing-taint")
+	assert.NotContains(t, logs.String(), "untainted-node")
 }
 
 func TestExecutorApi_LeaseJobRuns_Unauthorised(t *testing.T) {

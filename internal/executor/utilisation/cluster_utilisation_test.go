@@ -63,7 +63,7 @@ func TestGetAvailableClusterCapacity_ReportsAllNodeTaints(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, report.Nodes, 1)
 			assert.True(t, report.Nodes[0].Unschedulable)
-			assert.Equal(t, []*v1.Taint{user, admin, reservation, other}, report.Nodes[0].Taints)
+			assert.Empty(t, report.Nodes[0].Taints)
 			assert.Equal(t, []*executorapi.NodeTaint{
 				{Taint: user, Category: configuration.UserWellKnownTaintCategory, UserFacing: true},
 				{Taint: admin, Category: "platform"},
