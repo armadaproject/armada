@@ -366,6 +366,18 @@ func TestKubernetesClusterContext_GetIngresses_NonExistent(t *testing.T) {
 	assert.Equal(t, len(result), 0)
 }
 
+func TestKubernetesClusterContext_GetPod(t *testing.T) {
+	clusterContext, _ := setupTest()
+	pod := createSubmittedBatchPod(t, clusterContext)
+
+	result, err := clusterContext.GetPod(pod.Namespace, pod.Name)
+	require.NoError(t, err)
+	assert.Equal(t, pod.UID, result.UID)
+
+	_, err = clusterContext.GetPod(pod.Namespace, "missing")
+	assert.True(t, errors2.IsNotFound(err))
+}
+
 func TestKubernetesClusterContext_DeletePodWithCondition(t *testing.T) {
 	clusterContext, client := setupTest()
 	pod := createSubmittedBatchPod(t, clusterContext)
@@ -734,12 +746,22 @@ func TestKubernetesClusterContext_ProcessPodsToDelete_AllowsRepeatedDeleteCallTo
 }
 
 func TestKubernetesClusterContext_AddAnnotation(t *testing.T) {
-	clusterContext, _ := setupTest()
+	clusterContext, client := setupTest()
 	pod := createSubmittedBatchPod(t, clusterContext)
+	client.Fake.ClearActions()
 
 	annotationsToAdd := map[string]string{"test": "annotation"}
 	err := clusterContext.AddAnnotation(pod, annotationsToAdd)
 	assert.Nil(t, err)
+
+	// The patch applies only to this pod, not to a replacement with the same name
+	actions := nonWatchActions(client.Fake.Actions())
+	require.Len(t, actions, 1)
+	patchAction, ok := actions[0].(clientTesting.PatchAction)
+	require.True(t, ok)
+	patch := &domain.Patch{}
+	require.NoError(t, json.Unmarshal(patchAction.GetPatch(), patch))
+	assert.Equal(t, pod.UID, patch.MetaData.UID)
 
 	updateOccurred := waitForCondition(func() bool {
 		pods, err := clusterContext.GetActiveBatchPods()

@@ -120,6 +120,20 @@ func (stateReporter *JobStateReporter) reportCurrentStatus(pod *v1.Pod) {
 		return
 	}
 
+	// Set when this observation handles a failed pod's failure. It must be called once the failure is
+	// reported, or cannot be.
+	endFailedPodReport := func(sent bool) {}
+	if pod.Status.Phase == v1.PodFailed {
+		switch stateReporter.podIssueHandler.BeginFailedPodReport(pod) {
+		case FailedPodReportHandledElsewhere:
+			return
+		case FailedPodReportSent:
+			stateReporter.markFailureReported(pod)
+			return
+		}
+		endFailedPodReport = func(sent bool) { stateReporter.podIssueHandler.EndFailedPodReport(pod, sent) }
+	}
+
 	var classifyResult categorizer.ClassifyResult
 	var debugMessage string
 	var startUpInfo *armadaevents.PodStartUpInfo
@@ -146,14 +160,10 @@ func (stateReporter *JobStateReporter) reportCurrentStatus(pod *v1.Pod) {
 		// category for the pod, whatever the action of the category.
 		classifyResult = stateReporter.classifier.Classify(pod, util.ExtractPodFailedReason(pod), podEvents)
 
-		hasIssue := stateReporter.podIssueHandler.HasIssue(util.ExtractJobRunId(pod))
-		if hasIssue {
-			// Pod already being handled by issue handler
-			return
-		}
 		issueAdded, err := stateReporter.podIssueHandler.DetectAndRegisterIssuesForFailedPod(pod)
-		if issueAdded {
-			// Pod already being handled by issue handler
+		if issueAdded || stateReporter.podIssueHandler.HasIssue(util.ExtractJobRunId(pod)) {
+			// Pod being handled by issue handler
+			endFailedPodReport(false)
 			return
 		}
 		if err != nil {
@@ -169,14 +179,18 @@ func (stateReporter *JobStateReporter) reportCurrentStatus(pod *v1.Pod) {
 	event, err := reporter.CreateEventForCurrentState(pod, stateReporter.clusterContext.GetClusterId(), classifyResult, debugMessage, startUpInfo)
 	if err != nil {
 		log.Errorf("Failed to report event: %v", err)
+		endFailedPodReport(false)
 		return
 	}
 
 	stateReporter.eventReporter.QueueEvent(reporter.EventMessage{Event: event, JobRunId: util.ExtractJobRunId(pod)}, func(err error) {
 		if err != nil {
 			log.Errorf("Failed to report event: %s", err)
+			endFailedPodReport(false)
 			return
 		}
+		// A later observation only marks the pod as reported if this observation cannot.
+		endFailedPodReport(true)
 		// Increment only after successful emission so failed sends do not inflate the counter.
 		// RecordJobFailure is a no-op for non-failure phases and for nil classifiers (empty category).
 		metrics.RecordJobFailure(classifyResult.Category, classifyResult.Subcategory)
@@ -193,6 +207,13 @@ func (stateReporter *JobStateReporter) reportCurrentStatus(pod *v1.Pod) {
 
 	if pod.Status.Phase == v1.PodRunning && requiresIngressToBeReported(pod) {
 		stateReporter.attemptToReportIngressInfoEvent(pod)
+	}
+}
+
+// markFailureReported marks a failed pod whose failure was already reported.
+func (stateReporter *JobStateReporter) markFailureReported(pod *v1.Pod) {
+	if err := stateReporter.addAnnotationToMarkStateReported(pod); err != nil {
+		log.Errorf("Failed to add state annotation %s to pod %s: %v", string(pod.Status.Phase), pod.Name, err)
 	}
 }
 
