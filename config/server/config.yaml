@@ -89,7 +89,10 @@ postgres:
     dbname: lookout
     sslmode: disable
 queryapi:
+  # The most items that a request may ask for: job ids, or jobs in a listing.
   maxQueryItems: 500
+  # How long a listing of jobs (ListJobs) may take before its query is stopped in the database.
+  listJobsTimeout: 30s
   # Optionally give the Query API a connection pool of its own. Without this it shares the pool of the
   # postgres setting above, with queues, retry policies and job deduplication, so slow queries can use up the
   # connections those need. The Query API only reads, so this may point at a read replica. The size of a pool is
