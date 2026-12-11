@@ -48,6 +48,33 @@ func TestPrintSummaryShowsRequestorAsUser(t *testing.T) {
 	assert.False(t, strings.Contains(buf.String(), "actor: alice"), "expected output not to contain old actor label, got %q", buf.String())
 }
 
+func TestPrintEvent(t *testing.T) {
+	created := protoutil.ToTimestamp(time.Unix(0, 0))
+	tests := map[string]struct {
+		event    api.Event
+		expected string
+	}{
+		"Preempted event prints the reason": {
+			event:    &api.JobPreemptedEvent{JobId: "job-1", Created: created, Reason: "preempted by a job of a higher priority"},
+			expected: "Job preempted: preempted by a job of a higher priority\n",
+		},
+		"Failed event prints the reason": {
+			event:    &api.JobFailedEvent{JobId: "job-1", Created: created, Reason: "exit code 1"},
+			expected: "Job failed: exit code 1\n",
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			buf := new(bytes.Buffer)
+			app := &App{Out: buf}
+
+			app.printEvent(domain.NewWatchContext(), tc.event)
+
+			assert.True(t, strings.HasSuffix(buf.String(), tc.expected), "expected output to end with %q, got %q", tc.expected, buf.String())
+		})
+	}
+}
+
 func TestKubectlLogsHint(t *testing.T) {
 	const jobId = "01hcq4x7d2k9m3n5p8r0s1t2v4"
 	knownJob := &domain.JobInfo{ClusterId: "cluster-1", Job: &api.Job{Namespace: "ns"}}

@@ -7,6 +7,7 @@ import (
 	"github.com/gogo/protobuf/proto"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/armadaproject/armada/internal/common/armadacontext"
 	"github.com/armadaproject/armada/internal/common/compress"
@@ -215,6 +216,73 @@ func TestStreamExists(t *testing.T) {
 	})
 }
 
+func TestReadEvents_ResumeOnAServerWithAnotherPreemptionSetting(t *testing.T) {
+	ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	preemption := func(jobId string) []*armadaevents.EventSequence_Event {
+		return []*armadaevents.EventSequence_Event{
+			{
+				Created: baseTimeProto,
+				Event:   &armadaevents.EventSequence_Event_JobRunPreempted{JobRunPreempted: &armadaevents.JobRunPreempted{PreemptedJobId: jobId, PreemptedRunId: runId}},
+			},
+			{
+				Created: baseTimeProto,
+				Event: &armadaevents.EventSequence_Event_JobErrors{JobErrors: &armadaevents.JobErrors{JobId: jobId, Errors: []*armadaevents.Error{{
+					Terminal: true,
+					Reason:   &armadaevents.Error_JobRunPreemptedError{JobRunPreemptedError: &armadaevents.JobRunPreemptedError{}},
+				}}}},
+			},
+		}
+	}
+	withRedisEventRepository(ctx, func(withoutFailed *RedisEventRepository) {
+		withFailed := NewEventRepository(withoutFailed.db, true)
+		require.NoError(t, storeEvents(ctx, withoutFailed, append(preemption("job-1"), preemption("job-2")...)...))
+
+		all, lastWithFailed, err := withFailed.ReadEvents(ctx, testQueue, jobSetName, "", 500, time.Second)
+		require.NoError(t, err)
+		require.Len(t, all, 4)
+		withoutFailedEvents, lastWithoutFailed, err := withoutFailed.ReadEvents(ctx, testQueue, jobSetName, "", 500, time.Second)
+		require.NoError(t, err)
+		assert.Equal(t, []string{all[0].Id, all[2].Id}, []string{withoutFailedEvents[0].Id, withoutFailedEvents[1].Id})
+		assert.Equal(t, all[3].Id, lastWithFailed.String())
+		assert.Equal(t, all[3].Id, lastWithoutFailed.String(), "the last message ID points to the end of the message")
+
+		next, _, err := withoutFailed.ReadEvents(ctx, testQueue, jobSetName, lastWithoutFailed.String(), 500, 100*time.Millisecond)
+		require.NoError(t, err)
+		assert.Empty(t, next, "a read from the last message ID gives no event again")
+
+		tests := map[string]struct {
+			from          string
+			expectedIds   []string
+			expectedJobId string
+		}{
+			"a client that read up to the JobFailedEvent of job-1 on the other server": {
+				from:          all[1].Id,
+				expectedIds:   []string{all[2].Id},
+				expectedJobId: "job-2",
+			},
+			"a client that read up to the JobPreemptedEvent of job-1 on this server": {
+				from:          withoutFailedEvents[0].Id,
+				expectedIds:   []string{all[2].Id},
+				expectedJobId: "job-2",
+			},
+		}
+		for name, tc := range tests {
+			t.Run(name, func(t *testing.T) {
+				resumed, _, err := withoutFailed.ReadEvents(ctx, testQueue, jobSetName, tc.from, 500, time.Second)
+				require.NoError(t, err)
+				require.Len(t, resumed, len(tc.expectedIds))
+				assert.Equal(t, tc.expectedIds[0], resumed[0].Id)
+				assert.Equal(t, tc.expectedJobId, resumed[0].Message.GetPreempted().GetJobId())
+			})
+		}
+
+		lastId, err := withoutFailed.GetLastMessageId(ctx, testQueue, jobSetName)
+		require.NoError(t, err)
+		assert.Equal(t, all[3].Id, lastId)
+	})
+}
+
 func withRedisEventRepository(ctx *armadacontext.Context, action func(r *RedisEventRepository)) {
 	client := redis.NewClient(&redis.Options{Addr: "localhost:6379", DB: 10})
 	defer client.FlushDB(ctx)
@@ -222,7 +290,7 @@ func withRedisEventRepository(ctx *armadacontext.Context, action func(r *RedisEv
 
 	client.FlushDB(ctx)
 
-	repo := NewEventRepository(client)
+	repo := NewEventRepository(client, false)
 	action(repo)
 }
 

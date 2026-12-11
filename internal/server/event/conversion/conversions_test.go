@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	v1 "k8s.io/api/core/v1"
 	v11 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -109,7 +110,7 @@ func TestConvertSubmitted(t *testing.T) {
 			}},
 		},
 	}
-	apiEvents, err := FromEventSequence(toEventSeq(submit))
+	apiEvents, err := FromEventSequence(toEventSeq(submit), false)
 	assert.NoError(t, err)
 	assert.Equal(t, expected, apiEvents)
 }
@@ -138,7 +139,7 @@ func TestConvertCancel(t *testing.T) {
 		},
 	}
 
-	apiEvents, err := FromEventSequence(toEventSeq(cancel))
+	apiEvents, err := FromEventSequence(toEventSeq(cancel), false)
 	assert.NoError(t, err)
 	assert.Equal(t, expected, apiEvents)
 }
@@ -168,7 +169,7 @@ func TestConvertCancelled(t *testing.T) {
 		},
 	}
 
-	apiEvents, err := FromEventSequence(toEventSeq(cancel))
+	apiEvents, err := FromEventSequence(toEventSeq(cancel), false)
 	assert.NoError(t, err)
 	assert.Equal(t, expected, apiEvents)
 }
@@ -197,7 +198,7 @@ func TestConvertReprioritising(t *testing.T) {
 		},
 	}
 
-	apiEvents, err := FromEventSequence(toEventSeq(reprioritising))
+	apiEvents, err := FromEventSequence(toEventSeq(reprioritising), false)
 	assert.NoError(t, err)
 	assert.Equal(t, expected, apiEvents)
 }
@@ -214,7 +215,7 @@ func TestConvertJobRunCancelled(t *testing.T) {
 		},
 	}
 
-	apiEvents, err := FromEventSequence(toEventSeq(runCancel))
+	apiEvents, err := FromEventSequence(toEventSeq(runCancel), false)
 	assert.NoError(t, err)
 	assert.Empty(t, apiEvents)
 }
@@ -244,7 +245,7 @@ func TestConvertReprioritised(t *testing.T) {
 		},
 	}
 
-	apiEvents, err := FromEventSequence(toEventSeq(reprioritised))
+	apiEvents, err := FromEventSequence(toEventSeq(reprioritised), false)
 	assert.NoError(t, err)
 	assert.Equal(t, expected, apiEvents)
 }
@@ -285,7 +286,7 @@ func TestConvertLeased(t *testing.T) {
 		},
 	}
 
-	apiEvents, err := FromEventSequence(toEventSeq(leased))
+	apiEvents, err := FromEventSequence(toEventSeq(leased), false)
 	assert.NoError(t, err)
 	assert.Equal(t, expected, apiEvents)
 }
@@ -322,7 +323,7 @@ func TestConvertLeaseExpired(t *testing.T) {
 		},
 	}
 
-	apiEvents, err := FromEventSequence(toEventSeq(leaseExpired))
+	apiEvents, err := FromEventSequence(toEventSeq(leaseExpired), false)
 	assert.NoError(t, err)
 	assert.Equal(t, expected, apiEvents)
 }
@@ -339,7 +340,7 @@ func TestConvertNilJobRunError(t *testing.T) {
 		},
 	}
 
-	apiEvents, err := FromEventSequence(toEventSeq(jobRunErrors))
+	apiEvents, err := FromEventSequence(toEventSeq(jobRunErrors), false)
 	assert.NoError(t, err)
 	assert.Empty(t, apiEvents)
 }
@@ -379,7 +380,7 @@ func TestConvertJobReconciliationError(t *testing.T) {
 		},
 	}
 
-	apiEvents, err := FromEventSequence(toEventSeq(jobReconciliationError))
+	apiEvents, err := FromEventSequence(toEventSeq(jobReconciliationError), false)
 	assert.NoError(t, err)
 	assert.Equal(t, expected, apiEvents)
 
@@ -394,7 +395,7 @@ func TestConvertJobReconciliationError(t *testing.T) {
 		},
 	}
 
-	apiEvents, err = FromEventSequence(toEventSeq(jobRunReconciliationError))
+	apiEvents, err = FromEventSequence(toEventSeq(jobRunReconciliationError), false)
 	assert.NoError(t, err)
 	assert.Empty(t, apiEvents)
 }
@@ -423,7 +424,7 @@ func TestConvertRetryableJobError(t *testing.T) {
 		},
 	}
 
-	apiEvents, err := FromEventSequence(toEventSeq(retryableJobError))
+	apiEvents, err := FromEventSequence(toEventSeq(retryableJobError), false)
 	assert.NoError(t, err)
 	assert.Len(t, apiEvents, 1)
 	failed := apiEvents[0].GetFailed()
@@ -481,7 +482,7 @@ func TestConvertPodLeaseReturned(t *testing.T) {
 		},
 	}
 
-	apiEvents, err := FromEventSequence(toEventSeq(leaseReturned))
+	apiEvents, err := FromEventSequence(toEventSeq(leaseReturned), false)
 	assert.NoError(t, err)
 	assert.Equal(t, expected, apiEvents)
 }
@@ -594,9 +595,92 @@ func TestConvertJobError(t *testing.T) {
 		},
 	}
 
-	apiEvents, err := FromEventSequence(toEventSeq(errored, maxRunsExceeded))
+	apiEvents, err := FromEventSequence(toEventSeq(errored, maxRunsExceeded), false)
 	assert.NoError(t, err)
 	assert.Equal(t, expected, apiEvents)
+}
+
+func TestConvertJobErrorOnPreemption(t *testing.T) {
+	preemptedError := &armadaevents.Error{
+		Terminal:           true,
+		FailureCategory:    "preemption",
+		FailureSubcategory: "fairshare",
+		Reason: &armadaevents.Error_JobRunPreemptedError{
+			JobRunPreemptedError: &armadaevents.JobRunPreemptedError{
+				Reason: "preempted by a job of a higher priority",
+			},
+		},
+	}
+	podError := &armadaevents.Error{
+		Terminal: true,
+		Reason: &armadaevents.Error_PodError{
+			PodError: &armadaevents.PodError{
+				Message:          "The pod was terminated",
+				KubernetesReason: armadaevents.KubernetesReason_AppError,
+			},
+		},
+	}
+	failedOnPreemption := &api.JobFailedEvent{
+		JobId:              jobId,
+		JobSetId:           jobSetName,
+		Queue:              queue,
+		Created:            protoutil.ToTimestamp(baseTime),
+		Reason:             "preempted by a job of a higher priority",
+		Cause:              api.Cause_Error,
+		FailureCategory:    "preemption",
+		FailureSubcategory: "fairshare",
+	}
+	failedOnPodError := &api.JobFailedEvent{
+		JobId:             jobId,
+		JobSetId:          jobSetName,
+		Queue:             queue,
+		Created:           protoutil.ToTimestamp(baseTime),
+		Reason:            "The pod was terminated",
+		Cause:             api.Cause_Error,
+		ContainerStatuses: []*api.ContainerStatus{},
+	}
+
+	tests := map[string]struct {
+		err                            *armadaevents.Error
+		emitJobFailedEventOnPreemption bool
+		expected                       *api.JobFailedEvent
+	}{
+		"Preemption gives no event when the setting is off": {
+			err:                            preemptedError,
+			emitJobFailedEventOnPreemption: false,
+		},
+		"Preemption gives JobFailedEvent when the setting is on": {
+			err:                            preemptedError,
+			emitJobFailedEventOnPreemption: true,
+			expected:                       failedOnPreemption,
+		},
+		"Pod error gives JobFailedEvent when the setting is on": {
+			err:                            podError,
+			emitJobFailedEventOnPreemption: true,
+			expected:                       failedOnPodError,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			jobErrors := &armadaevents.EventSequence_Event{
+				Created: baseTimeProto,
+				Event: &armadaevents.EventSequence_Event_JobErrors{
+					JobErrors: &armadaevents.JobErrors{
+						JobId:  jobId,
+						Errors: []*armadaevents.Error{tc.err},
+					},
+				},
+			}
+
+			apiEvents, err := FromEventSequence(toEventSeq(jobErrors), tc.emitJobFailedEventOnPreemption)
+			assert.NoError(t, err)
+			expected := []*api.EventMessage{}
+			if tc.expected != nil {
+				expected = append(expected, &api.EventMessage{Events: &api.EventMessage_Failed{Failed: tc.expected}})
+			}
+			assert.Equal(t, expected, apiEvents)
+		})
+	}
 }
 
 func TestConvertJobSucceeded(t *testing.T) {
@@ -644,7 +728,7 @@ func TestConvertJobSucceeded(t *testing.T) {
 		},
 	}
 
-	apiEvents, err := FromEventSequence(toEventSeq(succeeded))
+	apiEvents, err := FromEventSequence(toEventSeq(succeeded), false)
 	assert.NoError(t, err)
 	assert.Equal(t, expected, apiEvents)
 }
@@ -697,7 +781,7 @@ func TestConvertJobRunning(t *testing.T) {
 		},
 	}
 
-	apiEvents, err := FromEventSequence(toEventSeq(running))
+	apiEvents, err := FromEventSequence(toEventSeq(running), false)
 	assert.NoError(t, err)
 	assert.Equal(t, expected, apiEvents)
 }
@@ -762,7 +846,7 @@ func TestConvertedAndIgnoredEventsDontDuplicate(t *testing.T) {
 		},
 	}
 
-	apiEvents, err := FromEventSequence(toEventSeq(leaseExpired, preempted, cancel))
+	apiEvents, err := FromEventSequence(toEventSeq(leaseExpired, preempted, cancel), false)
 	assert.NoError(t, err)
 	assert.Equal(t, expected, apiEvents)
 }
@@ -814,7 +898,7 @@ func TestConvertJobAssigned(t *testing.T) {
 		},
 	}
 
-	apiEvents, err := FromEventSequence(toEventSeq(running))
+	apiEvents, err := FromEventSequence(toEventSeq(running), false)
 	assert.NoError(t, err)
 	assert.Equal(t, expected, apiEvents)
 }
@@ -887,7 +971,7 @@ func TestConvertResourceUtilisation(t *testing.T) {
 		},
 	}
 
-	apiEvents, err := FromEventSequence(toEventSeq(utilisation))
+	apiEvents, err := FromEventSequence(toEventSeq(utilisation), false)
 	assert.NoError(t, err)
 	assert.Equal(t, expected, apiEvents)
 }
@@ -938,7 +1022,7 @@ func TestConvertIngressInfo(t *testing.T) {
 		},
 	}
 
-	apiEvents, err := FromEventSequence(toEventSeq(utilisation))
+	apiEvents, err := FromEventSequence(toEventSeq(utilisation), false)
 	assert.NoError(t, err)
 	assert.Equal(t, expected, apiEvents)
 }
@@ -969,9 +1053,90 @@ func TestConvertJobPreemptionRequested(t *testing.T) {
 		},
 	}
 
-	apiEvents, err := FromEventSequence(toEventSeq(preemptRequest))
+	apiEvents, err := FromEventSequence(toEventSeq(preemptRequest), false)
 	assert.NoError(t, err)
 	assert.Equal(t, expected, apiEvents)
+}
+
+func TestFromEventSequenceWithPositions(t *testing.T) {
+	preemption := func(jobId string) []*armadaevents.EventSequence_Event {
+		return []*armadaevents.EventSequence_Event{
+			{
+				Created: protoutil.ToTimestamp(baseTime),
+				Event:   &armadaevents.EventSequence_Event_JobRunPreempted{JobRunPreempted: &armadaevents.JobRunPreempted{PreemptedJobId: jobId, PreemptedRunId: runId}},
+			},
+			{
+				Created: protoutil.ToTimestamp(baseTime),
+				Event: &armadaevents.EventSequence_Event_JobErrors{JobErrors: &armadaevents.JobErrors{JobId: jobId, Errors: []*armadaevents.Error{{
+					Terminal: true,
+					Reason:   &armadaevents.Error_JobRunPreemptedError{JobRunPreemptedError: &armadaevents.JobRunPreemptedError{}},
+				}}}},
+			},
+		}
+	}
+	preemptionAndPodError := &armadaevents.EventSequence_Event{
+		Created: protoutil.ToTimestamp(baseTime),
+		Event: &armadaevents.EventSequence_Event_JobErrors{JobErrors: &armadaevents.JobErrors{JobId: "job-1", Errors: []*armadaevents.Error{
+			{Terminal: true, Reason: &armadaevents.Error_JobRunPreemptedError{JobRunPreemptedError: &armadaevents.JobRunPreemptedError{}}},
+			{Terminal: true, Reason: &armadaevents.Error_PodError{PodError: &armadaevents.PodError{}}},
+		}}},
+	}
+	tests := map[string]struct {
+		sequence                       *armadaevents.EventSequence
+		emitJobFailedEventOnPreemption bool
+		expectedEvents                 []string
+		expectedPositions              []int
+		expectedTotal                  int
+	}{
+		"without the JobFailedEvent of a preemption, the other events keep their positions": {
+			sequence:          toEventSeq(append(preemption("job-1"), preemption("job-2")...)...),
+			expectedEvents:    []string{"preempted job-1", "preempted job-2"},
+			expectedPositions: []int{0, 2},
+			expectedTotal:     4,
+		},
+		"with the JobFailedEvent of a preemption, every event has its own position": {
+			sequence:                       toEventSeq(append(preemption("job-1"), preemption("job-2")...)...),
+			emitJobFailedEventOnPreemption: true,
+			expectedEvents:                 []string{"preempted job-1", "failed job-1", "preempted job-2", "failed job-2"},
+			expectedPositions:              []int{0, 1, 2, 3},
+			expectedTotal:                  4,
+		},
+		"without the JobFailedEvent of a preemption, the event of another error in the same JobErrors keeps its position": {
+			sequence:          toEventSeq(preemptionAndPodError),
+			expectedEvents:    []string{"failed job-1"},
+			expectedPositions: []int{1},
+			expectedTotal:     2,
+		},
+		"with the JobFailedEvent of a preemption, each error of the same JobErrors has its own position": {
+			sequence:                       toEventSeq(preemptionAndPodError),
+			emitJobFailedEventOnPreemption: true,
+			expectedEvents:                 []string{"failed job-1", "failed job-1"},
+			expectedPositions:              []int{0, 1},
+			expectedTotal:                  2,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			positionedEvents, total, err := FromEventSequenceWithPositions(tc.sequence, tc.emitJobFailedEventOnPreemption)
+			require.NoError(t, err)
+			events := make([]string, 0, len(positionedEvents))
+			positions := make([]int, 0, len(positionedEvents))
+			for _, positionedEvent := range positionedEvents {
+				positions = append(positions, positionedEvent.Position)
+				assert.Equal(t, positionedEvent.Position == total-1, positionedEvent.Last)
+				event := positionedEvent.Event
+				switch {
+				case event.GetPreempted() != nil:
+					events = append(events, "preempted "+event.GetPreempted().GetJobId())
+				case event.GetFailed() != nil:
+					events = append(events, "failed "+event.GetFailed().GetJobId())
+				}
+			}
+			assert.Equal(t, tc.expectedEvents, events)
+			assert.Equal(t, tc.expectedPositions, positions)
+			assert.Equal(t, tc.expectedTotal, total)
+		})
+	}
 }
 
 func toEventSeq(event ...*armadaevents.EventSequence_Event) *armadaevents.EventSequence {
