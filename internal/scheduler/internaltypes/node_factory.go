@@ -62,7 +62,6 @@ func (f *NodeFactory) CreateNodeAndType(
 	unschedulable bool,
 	taints []v1.Taint,
 	nodeTaints []NodeTaint,
-	hasCompleteNodeTaintMetadata bool,
 	labels map[string]string,
 	totalResources ResourceList,
 	allocatableResources ResourceList,
@@ -77,7 +76,6 @@ func (f *NodeFactory) CreateNodeAndType(
 		unschedulable,
 		taints,
 		nodeTaints,
-		hasCompleteNodeTaintMetadata,
 		labels,
 		f.indexedTaints,
 		f.indexedNodeLabels,
@@ -136,9 +134,8 @@ func (f *NodeFactory) AddTaints(nodes []*Node, extraTaints []v1.Taint) []*Node {
 }
 
 // RemoveCordonTaints strips cordon taints (see IsCordonTaint) and clears the unschedulable flag.
-// With complete metadata, it also strips categorised, non-user-facing taints, except control-plane
-// taints. Uncategorised and user-facing taints are preserved.
-// Without complete metadata, it preserves non-cordon taints and leaves schedulable nodes unchanged.
+// It also strips categorised, non-user-facing taints, except control-plane taints.
+// Uncategorised and user-facing taints are preserved.
 //
 // The submit checker uses it so that jobs targeting a node type whose
 // nodes are all cordoned (via `kubectl cordon`, or otherwise reported unschedulable by the executor)
@@ -154,30 +151,12 @@ func (f *NodeFactory) AddTaints(nodes []*Node, extraTaints []v1.Taint) []*Node {
 func (f *NodeFactory) RemoveCordonTaints(nodes []*Node) []*Node {
 	result := make([]*Node, len(nodes))
 	for i, node := range nodes {
-		if node.hasCompleteNodeTaintMetadata {
-			result[i] = removeCordonTaintsWithMetadata(node)
-		} else if node.IsUnschedulable() {
-			result[i] = removeLegacyCordonTaints(node)
-		} else {
-			// Not cordoned. Freshly built node, not yet inserted into a NodeDb, so reuse it as-is.
-			result[i] = node
-		}
+		result[i] = removeCordonTaints(node)
 	}
 	return result
 }
 
-func removeLegacyCordonTaints(node *Node) *Node {
-	taints := node.GetTaints()
-	nonCordonTaints := make([]v1.Taint, 0, len(taints))
-	for _, taint := range taints {
-		if !IsCordonTaint(taint) {
-			nonCordonTaints = append(nonCordonTaints, taint)
-		}
-	}
-	return node.WithTaints(nonCordonTaints).WithSchedulable(true)
-}
-
-func removeCordonTaintsWithMetadata(node *Node) *Node {
+func removeCordonTaints(node *Node) *Node {
 	nonCordonTaints := make([]v1.Taint, 0, len(node.GetTaints()))
 	nodeTaints := node.GetNodeTaints()
 	nonCordonNodeTaints := make([]NodeTaint, 0, len(nodeTaints))

@@ -51,7 +51,6 @@ func makeTestNode(id string) *internaltypes.Node {
 		"type",
 		[]v1.Taint{},
 		nil,
-		false,
 		map[string]string{},
 		map[string]bool{},
 		map[string]bool{},
