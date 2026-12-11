@@ -210,6 +210,10 @@ applicationConfig:
         keys:
         - taintName1
         - taintName2
+        admin:
+        - category: platform
+          keys:
+          - example.com/maintenance
     minimumJobSize:
       memory: 0.25
       cpu: 0.25
