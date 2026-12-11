@@ -1,8 +1,12 @@
 package scheduler
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
+
+	"k8s.io/utils/ptr"
 
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -987,4 +991,431 @@ func TestRetryPolicy_FFOff_LeaseExpiryIgnoresPopulatedPolicy(t *testing.T) {
 	require.NotNil(t, updated)
 	assert.True(t, updated.Failed(), "flag off must terminally fail the lease-expired job even when the default policy would retry it")
 	assert.False(t, updated.Queued(), "flag off must not requeue via the engine on lease expiry")
+}
+
+func TestRetryPolicy_DecidesAPreemptionAtTheStop(t *testing.T) {
+	retryPreemptions := &api.RetryRule{Action: api.RetryAction_RETRY_ACTION_RETRY, OnCategory: errormatch.CategoryPreemption}
+	const preemptionReason = "preempted by a job of a higher priority"
+	stopRequest := func(cause armadaevents.StopCause) *jobdb.StopRequest {
+		return &jobdb.StopRequest{Cause: cause, Reason: preemptionReason, PreemptionType: "fairshare"}
+	}
+	globalMaxRetries := uint(10)
+	tests := map[string]struct {
+		ffEnabled bool
+		policy    *retry.Policy
+		// noPolicy leaves the policy of the queue out of the policy cache.
+		noPolicy                bool
+		globalMaxRetries        *uint
+		schedulingInfo          *schedulerobjects.JobSchedulingInfo
+		failedRuns              int
+		cause                   armadaevents.StopCause
+		cancelRequested         bool
+		cancelByJobSetRequested bool
+		runSucceeded            bool
+		runReturned             bool
+		requestedPriority       uint32
+		expectedEvents          []string
+		expectedTerminal        bool
+		expectedPolicyName      string
+		expectedReason          string
+		expectedQueued          bool
+		expectedJobFailed       bool
+		expectedJobCancelled    bool
+		expectedMemory          string
+	}{
+		"a policy that retries preemptions queues the job again": {
+			ffEnabled:          true,
+			policy:             mkPolicy(t, 3, api.RetryAction_RETRY_ACTION_FAIL, retryPreemptions),
+			cause:              armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+			expectedEvents:     []string{"JobRunPreempted", "JobRunErrors", "JobErrors", "JobRequeued"},
+			expectedTerminal:   false,
+			expectedPolicyName: "test-policy",
+			expectedQueued:     true,
+		},
+		"a policy whose default action is retry queues the job again": {
+			ffEnabled:          true,
+			policy:             mkPolicy(t, 3, api.RetryAction_RETRY_ACTION_RETRY),
+			cause:              armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+			expectedEvents:     []string{"JobRunPreempted", "JobRunErrors", "JobErrors", "JobRequeued"},
+			expectedTerminal:   false,
+			expectedPolicyName: "test-policy",
+			expectedQueued:     true,
+		},
+		"a policy without a matching rule ends the job as preempted and gives its reason": {
+			ffEnabled:          true,
+			policy:             mkPolicy(t, 3, api.RetryAction_RETRY_ACTION_FAIL),
+			cause:              armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+			expectedEvents:     []string{"JobRunPreempted", "JobRunErrors", "JobErrors"},
+			expectedTerminal:   true,
+			expectedPolicyName: "test-policy",
+			expectedReason:     preemptionReason + "\n\nRetry policy: no rule matched, using default action",
+			expectedJobFailed:  true,
+		},
+		"a rule for another preemption type does not match": {
+			ffEnabled: true,
+			policy: mkPolicy(t, 3, api.RetryAction_RETRY_ACTION_FAIL, &api.RetryRule{
+				Action:        api.RetryAction_RETRY_ACTION_RETRY,
+				OnCategory:    errormatch.CategoryPreemption,
+				OnSubcategory: "api",
+			}),
+			cause:              armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+			expectedEvents:     []string{"JobRunPreempted", "JobRunErrors", "JobErrors"},
+			expectedTerminal:   true,
+			expectedPolicyName: "test-policy",
+			expectedReason:     preemptionReason + "\n\nRetry policy: no rule matched, using default action",
+			expectedJobFailed:  true,
+		},
+		"a policy at its retry limit ends the job as preempted": {
+			ffEnabled:          true,
+			policy:             mkPolicy(t, 1, api.RetryAction_RETRY_ACTION_FAIL, retryPreemptions),
+			failedRuns:         1,
+			cause:              armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+			expectedEvents:     []string{"JobRunPreempted", "JobRunErrors", "JobErrors"},
+			expectedTerminal:   true,
+			expectedPolicyName: "test-policy",
+			expectedReason:     preemptionReason + "\n\nRetry policy: policy retry limit exceeded (1/1)",
+			expectedJobFailed:  true,
+		},
+		"the stopped run counts once against the retry limit": {
+			ffEnabled:          true,
+			policy:             mkPolicy(t, 1, api.RetryAction_RETRY_ACTION_FAIL, retryPreemptions),
+			cause:              armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+			expectedEvents:     []string{"JobRunPreempted", "JobRunErrors", "JobErrors", "JobRequeued"},
+			expectedTerminal:   false,
+			expectedPolicyName: "test-policy",
+			expectedQueued:     true,
+		},
+		"a run that was returned while it stopped counts against the retry limit": {
+			ffEnabled:          true,
+			policy:             mkPolicy(t, 1, api.RetryAction_RETRY_ACTION_FAIL, retryPreemptions),
+			failedRuns:         1,
+			runReturned:        true,
+			cause:              armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+			expectedEvents:     []string{"JobRunPreempted", "JobRunErrors", "JobErrors"},
+			expectedTerminal:   true,
+			expectedPolicyName: "test-policy",
+			expectedReason:     preemptionReason + "\n\nRetry policy: policy retry limit exceeded (1/1)",
+			expectedJobFailed:  true,
+		},
+		"a global max of 0 ends the job as preempted": {
+			ffEnabled:          true,
+			policy:             mkPolicy(t, 3, api.RetryAction_RETRY_ACTION_FAIL, retryPreemptions),
+			globalMaxRetries:   ptr.To(uint(0)),
+			cause:              armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+			expectedEvents:     []string{"JobRunPreempted", "JobRunErrors", "JobErrors"},
+			expectedTerminal:   true,
+			expectedPolicyName: "test-policy",
+			expectedReason:     preemptionReason + "\n\nRetry policy: global max retries is 0, retries disabled",
+			expectedJobFailed:  true,
+		},
+		"a queue whose policy does not exist ends the job as preempted": {
+			ffEnabled:         true,
+			noPolicy:          true,
+			cause:             armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+			expectedEvents:    []string{"JobRunPreempted", "JobRunErrors", "JobErrors"},
+			expectedTerminal:  true,
+			expectedReason:    preemptionReason,
+			expectedJobFailed: true,
+		},
+		"a fail-fast job ends as preempted": {
+			ffEnabled:         true,
+			policy:            mkPolicy(t, 3, api.RetryAction_RETRY_ACTION_FAIL, retryPreemptions),
+			schedulingInfo:    failFastSchedulingInfo,
+			cause:             armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+			expectedEvents:    []string{"JobRunPreempted", "JobRunErrors", "JobErrors"},
+			expectedTerminal:  true,
+			expectedReason:    preemptionReason,
+			expectedJobFailed: true,
+		},
+		"a gang job ends as preempted": {
+			ffEnabled:         true,
+			policy:            mkPolicy(t, 3, api.RetryAction_RETRY_ACTION_FAIL, retryPreemptions),
+			schedulingInfo:    preemptibleGangSchedulingInfo,
+			cause:             armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+			expectedEvents:    []string{"JobRunPreempted", "JobRunErrors", "JobErrors"},
+			expectedTerminal:  true,
+			expectedReason:    preemptionReason,
+			expectedJobFailed: true,
+		},
+		"a retry with a memory bump grows the requeued job": {
+			ffEnabled: true,
+			policy: mkPolicy(t, 3, api.RetryAction_RETRY_ACTION_FAIL, &api.RetryRule{
+				Action:     api.RetryAction_RETRY_ACTION_RETRY,
+				OnCategory: errormatch.CategoryPreemption,
+				Mutate:     &api.RetryMutation{Resources: &api.RetryResourceMutation{Memory: &api.RetryResourceBump{Factor: 1.5}}},
+			}),
+			schedulingInfo:     memorySchedulingInfoFixture(),
+			cause:              armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+			expectedEvents:     []string{"JobRunPreempted", "JobRunErrors", "JobErrors", "JobRequeued"},
+			expectedTerminal:   false,
+			expectedPolicyName: "test-policy",
+			expectedQueued:     true,
+			expectedMemory:     "1536Mi",
+		},
+		"with the retry engine off a preemption ends the job": {
+			ffEnabled:         false,
+			policy:            mkPolicy(t, 3, api.RetryAction_RETRY_ACTION_FAIL, retryPreemptions),
+			cause:             armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+			expectedEvents:    []string{"JobRunPreempted", "JobRunErrors", "JobErrors"},
+			expectedTerminal:  true,
+			expectedReason:    preemptionReason,
+			expectedJobFailed: true,
+		},
+		"a job with a cancel request ends as preempted": {
+			ffEnabled:         true,
+			policy:            mkPolicy(t, 3, api.RetryAction_RETRY_ACTION_FAIL, retryPreemptions),
+			cause:             armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+			cancelRequested:   true,
+			expectedEvents:    []string{"JobRunPreempted", "JobRunErrors", "JobErrors"},
+			expectedTerminal:  true,
+			expectedReason:    preemptionReason,
+			expectedJobFailed: true,
+		},
+		"a job with a job set cancel request ends as preempted": {
+			ffEnabled:               true,
+			policy:                  mkPolicy(t, 3, api.RetryAction_RETRY_ACTION_FAIL, retryPreemptions),
+			cause:                   armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+			cancelByJobSetRequested: true,
+			expectedEvents:          []string{"JobRunPreempted", "JobRunErrors", "JobErrors"},
+			expectedTerminal:        true,
+			expectedReason:          preemptionReason,
+			expectedJobFailed:       true,
+		},
+		"a run that succeeded before its stop is not retried": {
+			ffEnabled:         true,
+			policy:            mkPolicy(t, 3, api.RetryAction_RETRY_ACTION_FAIL, retryPreemptions),
+			cause:             armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+			runSucceeded:      true,
+			expectedEvents:    []string{"JobRunPreempted", "JobRunErrors", "JobErrors"},
+			expectedTerminal:  true,
+			expectedReason:    preemptionReason,
+			expectedJobFailed: true,
+		},
+		"a retried job takes its requested priority": {
+			ffEnabled:          true,
+			policy:             mkPolicy(t, 3, api.RetryAction_RETRY_ACTION_FAIL, retryPreemptions),
+			cause:              armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+			requestedPriority:  7,
+			expectedEvents:     []string{"JobRunPreempted", "JobRunErrors", "JobErrors", "ReprioritisedJob", "JobRequeued"},
+			expectedTerminal:   false,
+			expectedPolicyName: "test-policy",
+			expectedQueued:     true,
+		},
+		"a cancellation is never retried": {
+			ffEnabled:            true,
+			policy:               mkPolicy(t, 3, api.RetryAction_RETRY_ACTION_RETRY, retryPreemptions),
+			cause:                armadaevents.StopCause_STOP_CAUSE_CANCELLATION,
+			expectedEvents:       []string{"JobRunCancelled", "CancelledJob"},
+			expectedJobCancelled: true,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			policies := fakePolicyCache{"test-policy": tc.policy}
+			if tc.noPolicy {
+				policies = fakePolicyCache{}
+			}
+			sched := makeRetryTestSchedulerWithGlobalMax(t, tc.ffEnabled, policies, ptr.Deref(tc.globalMaxRetries, globalMaxRetries))
+			jobSchedulingInfo := schedulingInfo
+			if tc.schedulingInfo != nil {
+				jobSchedulingInfo = tc.schedulingInfo
+			}
+			job := makeRetryJob(t, sched, jobRunOpts{schedulingInfo: jobSchedulingInfo, leased: true, running: true, failedRuns: tc.failedRuns})
+			stopTime := sched.clock.Now().Add(-time.Second)
+			job = job.WithUpdatedRun(job.LatestRun().WithStopRequest(stopRequest(tc.cause)).WithTerminatedTime(&stopTime))
+			if tc.cancelRequested {
+				job = job.WithCancelRequested(true)
+			}
+			if tc.cancelByJobSetRequested {
+				job = job.WithCancelByJobsetRequested(true)
+			}
+			if tc.runReturned {
+				job = job.WithUpdatedRun(job.LatestRun().WithReturned(true))
+			}
+			if tc.runSucceeded {
+				job = job.WithUpdatedRun(job.LatestRun().WithSucceeded(true))
+			}
+			if tc.requestedPriority != 0 {
+				job = job.WithRequestedPriority(tc.requestedPriority)
+			}
+
+			sequence, txn := runFailurePath(t, sched, job, nil)
+			defer txn.Abort()
+
+			updated := txn.GetById(job.Id())
+			require.NotNil(t, updated)
+			var eventTypes []string
+			var jobError *armadaevents.Error
+			for _, event := range sequence.Events {
+				eventTypes = append(eventTypes, eventTypeName(event))
+				if jobErrors := event.GetJobErrors(); jobErrors != nil {
+					jobError = jobErrors.Errors[0]
+				}
+				if runPreempted := event.GetJobRunPreempted(); runPreempted != nil {
+					assert.Equal(t, tc.expectedQueued, runPreempted.Retryable)
+				}
+				if reprioritised := event.GetReprioritisedJob(); reprioritised != nil {
+					assert.Equal(t, tc.requestedPriority, reprioritised.Priority)
+				}
+				if requeued := event.GetJobRequeued(); requeued != nil {
+					assert.Equal(t, updated.QueuedVersion(), requeued.UpdateSequenceNumber)
+				}
+			}
+			assert.Equal(t, tc.expectedEvents, eventTypes)
+			if jobError != nil {
+				assert.Equal(t, tc.expectedTerminal, jobError.Terminal)
+				assert.Equal(t, tc.expectedPolicyName, jobError.RetryPolicyName)
+				require.NotNil(t, jobError.GetJobRunPreemptedError())
+				if tc.expectedTerminal {
+					assert.Equal(t, tc.expectedReason, jobError.GetJobRunPreemptedError().Reason)
+				}
+				assert.Equal(t, errormatch.CategoryPreemption, jobError.FailureCategory)
+			}
+			if tc.expectedMemory != "" {
+				expected := resource.MustParse(tc.expectedMemory)
+				request := requeuedSchedulingInfo(t, sequence.Events).GetPodRequirements().ResourceRequirements.Requests["memory"]
+				assert.Equal(t, expected.Value(), request.Value())
+			}
+			assert.Equal(t, tc.expectedQueued, updated.Queued())
+			assert.Equal(t, tc.expectedJobFailed, updated.Failed())
+			assert.Equal(t, tc.expectedJobCancelled, updated.Cancelled())
+			assert.False(t, updated.LatestRun().Running())
+			if tc.expectedQueued {
+				assert.Equal(t, job.QueuedVersion()+1, updated.QueuedVersion())
+				assert.False(t, updated.Stopping())
+				assert.Equal(t, job.RequestedPriority(), updated.Priority())
+			}
+		})
+	}
+}
+
+func TestRetryPolicy_DecidesAPreemptionOnALostExecutor(t *testing.T) {
+	policy := mkPolicy(t, 3, api.RetryAction_RETRY_ACTION_FAIL, &api.RetryRule{Action: api.RetryAction_RETRY_ACTION_RETRY, OnCategory: errormatch.CategoryPreemption})
+	sched := makeRetryTestScheduler(t, true, fakePolicyCache{"test-policy": policy})
+	job := makeRunningJobOnExecutor(t, sched)
+	job = job.WithUpdatedRun(job.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION, PreemptionType: "fairshare"}))
+
+	eventSequences, txn := runLeaseExpiryPath(t, sched, job)
+	defer txn.Abort()
+
+	require.Len(t, eventSequences, 1)
+	var eventTypes []string
+	for _, event := range eventSequences[0].Events {
+		eventTypes = append(eventTypes, eventTypeName(event))
+		if runPreempted := event.GetJobRunPreempted(); runPreempted != nil {
+			assert.True(t, runPreempted.Retryable)
+		}
+	}
+	assert.Equal(t, []string{"JobRunPreempted", "JobRunErrors", "JobErrors", "JobRequeued"}, eventTypes)
+	updated := txn.GetById(job.Id())
+	require.NotNil(t, updated)
+	assert.True(t, updated.Queued())
+	assert.False(t, updated.Failed())
+	preemptedRun := updated.RunById(job.LatestRun().Id())
+	require.NotNil(t, preemptedRun)
+	assert.Equal(t, sched.clock.Now(), *preemptedRun.PreemptedTime(), "a run without a stored end time ends at now")
+}
+
+func TestRetryPolicy_APreemptionOnALostExecutorAppliesNoRetryMutations(t *testing.T) {
+	policy := mkPolicy(t, 3, api.RetryAction_RETRY_ACTION_FAIL, &api.RetryRule{
+		Action:     api.RetryAction_RETRY_ACTION_RETRY,
+		OnCategory: errormatch.CategoryPreemption,
+		Mutate:     &api.RetryMutation{Resources: &api.RetryResourceMutation{Memory: &api.RetryResourceBump{Factor: 1.5}}},
+	})
+	tests := map[string]func(t *testing.T, sched *Scheduler, job *jobdb.Job) ([]*armadaevents.EventSequence_Event, *jobdb.Txn){
+		"the expiry sweep of a stale executor": func(t *testing.T, sched *Scheduler, job *jobdb.Job) ([]*armadaevents.EventSequence_Event, *jobdb.Txn) {
+			eventSequences, txn := runLeaseExpiryPath(t, sched, job)
+			require.Len(t, eventSequences, 1)
+			return eventSequences[0].Events, txn
+		},
+		"a stop of a run whose executor has no database row": func(t *testing.T, sched *Scheduler, job *jobdb.Job) ([]*armadaevents.EventSequence_Event, *jobdb.Txn) {
+			sched.knownExecutors = map[string]time.Time{}
+			sequence, txn := runFailurePath(t, sched, job, nil)
+			return sequence.Events, txn
+		},
+	}
+	for name, endStop := range tests {
+		t.Run(name, func(t *testing.T) {
+			sched := makeRetryTestScheduler(t, true, fakePolicyCache{"test-policy": policy})
+			job := makeRetryJob(t, sched, jobRunOpts{schedulingInfo: memorySchedulingInfoFixture(), leased: true, running: true})
+			job = job.WithUpdatedRun(job.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION, PreemptionType: "fairshare"}))
+
+			events, txn := endStop(t, sched, job)
+			defer txn.Abort()
+
+			request := requeuedSchedulingInfo(t, events).GetPodRequirements().ResourceRequirements.Requests["memory"]
+			expected := resource.MustParse("1Gi")
+			assert.Equal(t, expected.Value(), request.Value(), "a lost executor gets no memory bump")
+		})
+	}
+}
+
+// eventTypeName returns the name of the event in the oneof of an event sequence, for example "JobRequeued".
+func eventTypeName(event *armadaevents.EventSequence_Event) string {
+	return strings.TrimPrefix(fmt.Sprintf("%T", event.GetEvent()), "*armadaevents.EventSequence_Event_")
+}
+
+func TestRetryPolicy_APreemptionRequestOnARetriedRunHasNoEffect(t *testing.T) {
+	sched := makeRetryTestScheduler(t, true, fakePolicyCache{"test-policy": mkPolicy(t, 3, api.RetryAction_RETRY_ACTION_RETRY)})
+	job := makeRetryJob(t, sched, jobRunOpts{schedulingInfo: preemptibleSchedulingInfo, leased: true, running: true, preemptRequested: true})
+	stopRequest := &jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION, PreemptionType: string(schedulercontext.PreemptedViaApi)}
+	job = job.WithQueued(true).WithQueuedVersion(job.QueuedVersion() + 1).WithUpdatedRun(job.LatestRun().WithStopRequest(stopRequest).WithRunning(false).WithFailed(true))
+
+	txn := sched.jobDb.WriteTxn()
+	defer txn.Abort()
+	require.NoError(t, txn.Upsert([]*jobdb.Job{job}))
+	sequence, err := sched.generateUpdateMessagesFromJob(armadacontext.Background(), job, map[string]*armadaevents.Error{}, map[string]string{"testQueue": "test-policy"}, txn)
+	require.NoError(t, err)
+
+	assert.Nil(t, sequence)
+	updated := txn.GetById(job.Id())
+	require.NotNil(t, updated)
+	assert.True(t, updated.Queued())
+	assert.False(t, updated.Failed())
+}
+
+func TestRetryPolicy_APreemptionRetryAppliesTheRetryGates(t *testing.T) {
+	policy := mkPolicy(t, 3, api.RetryAction_RETRY_ACTION_FAIL, &api.RetryRule{
+		Action:     api.RetryAction_RETRY_ACTION_RETRY,
+		OnCategory: errormatch.CategoryPreemption,
+		Mutate:     &api.RetryMutation{Affinity: &api.RetryAffinityMutation{AvoidSameNode: true}},
+	})
+	tests := map[string]struct {
+		schedulable          bool
+		expectedQueued       bool
+		expectedAntiAffinity []string
+	}{
+		"a rule that avoids the same node adds a node anti-affinity": {
+			schedulable:          true,
+			expectedQueued:       true,
+			expectedAntiAffinity: []string{"testNode"},
+		},
+		"a retry that the anti-affinity makes unschedulable ends the job as preempted": {
+			schedulable:    false,
+			expectedQueued: false,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			sched := makeRetryTestScheduler(t, true, fakePolicyCache{"test-policy": policy})
+			sched.submitChecker = &testSubmitChecker{checkSuccess: tc.schedulable}
+			job := makeRetryJob(t, sched, jobRunOpts{schedulingInfo: schedulingInfo, leased: true, running: true})
+			stopTime := sched.clock.Now().Add(-time.Second)
+			stopRequest := &jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION, PreemptionType: "fairshare"}
+			job = job.WithUpdatedRun(job.LatestRun().WithStopRequest(stopRequest).WithTerminatedTime(&stopTime))
+
+			sequence, txn := runFailurePath(t, sched, job, nil)
+			defer txn.Abort()
+
+			assert.Equal(t, tc.expectedQueued, hasRequeued(sequence.Events))
+			if tc.expectedQueued {
+				assert.Equal(t, tc.expectedAntiAffinity, nodeAntiAffinityValues(requeuedSchedulingInfo(t, sequence.Events)))
+			} else {
+				terminal := terminalError(sequence.Events)
+				require.NotNil(t, terminal)
+				assert.NotNil(t, terminal.GetJobRunPreemptedError())
+				assert.Equal(t, "test-policy", terminal.RetryPolicyName)
+			}
+		})
+	}
 }
