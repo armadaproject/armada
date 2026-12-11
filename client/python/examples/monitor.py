@@ -76,11 +76,12 @@ def watch_job_set(client: ArmadaClient, queue: str, job_set_id, no_of_jobs):
 
                 print(f"Job {event.message.job_id} - {event.type}")
 
+                # A retryable preemption queues the job again, so it does not end the job.
                 if event.type in [
                     EventType.succeeded,
                     EventType.cancelled,
                     EventType.preempted,
-                ]:
+                ] and not getattr(event.message, "retryable", False):
                     print(f"Job {event.message.job_id} Terminated")
                     total_succeeded += 1
 
