@@ -362,45 +362,68 @@ func TestExecutorApi_LeaseJobRuns(t *testing.T) {
 }
 
 func TestExecutorFromLeaseRequestSkipsNodesWithMalformedTaints(t *testing.T) {
-	var logs bytes.Buffer
-	logger := logging.FromZerolog(zerolog.New(&logs))
-	ctx := armadacontext.New(context.Background(), logger)
-	server := &ExecutorApi{clock: clock.NewFakeClock(time.Now()), nodeIdLabel: nodeIdName}
 	valid := &v1.Taint{Key: "example.com/dedicated", Value: "gpu", Effect: v1.TaintEffectNoSchedule}
-	req := &executorapi.LeaseRequest{
-		ExecutorId: "executor-1",
-		Nodes: []*executorapi.NodeInfo{
-			{
-				Name:       "node-missing-entry",
-				Labels:     map[string]string{nodeIdName: "node-missing-entry"},
-				NodeTaints: []*executorapi.NodeTaint{{Taint: valid}, nil},
-			},
-			{
-				Name:       "node-missing-taint",
-				Labels:     map[string]string{nodeIdName: "node-missing-taint"},
-				NodeTaints: []*executorapi.NodeTaint{{}},
-			},
-			{
-				Name:       "valid-node",
-				Labels:     map[string]string{nodeIdName: "valid-node"},
-				NodeTaints: []*executorapi.NodeTaint{{Taint: valid, Category: "user", UserFacing: true}},
-			},
-			{Name: "untainted-node", Labels: map[string]string{nodeIdName: "untainted-node"}},
+	tests := map[string]struct {
+		nodeTaints         []*executorapi.NodeTaint
+		expectSkipped      bool
+		expectedTaints     []*v1.Taint
+		expectedNodeTaints []*schedulerobjects.NodeTaint
+	}{
+		"node-missing-entry": {
+			nodeTaints:    []*executorapi.NodeTaint{{Taint: valid}, nil},
+			expectSkipped: true,
 		},
+		"node-missing-taint": {
+			nodeTaints:    []*executorapi.NodeTaint{{}},
+			expectSkipped: true,
+		},
+		"valid-node": {
+			nodeTaints:         []*executorapi.NodeTaint{{Taint: valid, Category: "user", UserFacing: true}},
+			expectedTaints:     []*v1.Taint{valid},
+			expectedNodeTaints: []*schedulerobjects.NodeTaint{{Taint: valid, Category: "user", UserFacing: true}},
+		},
+		"node-without-taints": {},
 	}
 
-	executor := server.executorFromLeaseRequest(ctx, req)
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			logger := logging.FromZerolog(zerolog.New(&logs))
+			ctx := armadacontext.New(context.Background(), logger)
+			server := &ExecutorApi{clock: clock.NewFakeClock(time.Now()), nodeIdLabel: nodeIdName}
+			req := &executorapi.LeaseRequest{
+				ExecutorId: "executor-1",
+				Nodes: []*executorapi.NodeInfo{
+					{
+						Name:       name,
+						Labels:     map[string]string{nodeIdName: name},
+						NodeTaints: tc.nodeTaints,
+					},
+					{Name: "untainted-node", Labels: map[string]string{nodeIdName: "untainted-node"}},
+				},
+			}
 
-	require.Len(t, executor.Nodes, 2)
-	assert.Equal(t, []*v1.Taint{valid}, executor.Nodes[0].Taints)
-	assert.Equal(t, []*schedulerobjects.NodeTaint{{Taint: valid, Category: "user", UserFacing: true}}, executor.Nodes[0].NodeTaints)
-	assert.Empty(t, executor.Nodes[1].Taints)
-	assert.Empty(t, executor.Nodes[1].NodeTaints)
-	assert.Equal(t, 2, strings.Count(logs.String(), `"level":"warn"`))
-	assert.Contains(t, logs.String(), "executor-1")
-	assert.Contains(t, logs.String(), "node-missing-entry")
-	assert.Contains(t, logs.String(), "node-missing-taint")
-	assert.NotContains(t, logs.String(), "untainted-node")
+			executor := server.executorFromLeaseRequest(ctx, req)
+
+			if tc.expectSkipped {
+				require.Len(t, executor.Nodes, 1)
+				assert.Equal(t, 1, strings.Count(logs.String(), `"level":"warn"`))
+				assert.Contains(t, logs.String(), "executor-1")
+				assert.Contains(t, logs.String(), name)
+			} else {
+				require.Len(t, executor.Nodes, 2)
+				assert.Equal(t, name, executor.Nodes[0].Name)
+				assert.Equal(t, tc.expectedTaints, executor.Nodes[0].Taints)
+				assert.Equal(t, tc.expectedNodeTaints, executor.Nodes[0].NodeTaints)
+				assert.Empty(t, logs.String())
+			}
+			untainted := executor.Nodes[len(executor.Nodes)-1]
+			assert.Equal(t, "untainted-node", untainted.Name)
+			assert.Empty(t, untainted.Taints)
+			assert.Empty(t, untainted.NodeTaints)
+			assert.NotContains(t, logs.String(), "untainted-node")
+		})
+	}
 }
 
 func TestExecutorApi_LeaseJobRuns_Unauthorised(t *testing.T) {

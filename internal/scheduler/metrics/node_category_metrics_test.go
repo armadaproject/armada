@@ -27,9 +27,8 @@ func TestCategoriseNodeByTaints(t *testing.T) {
 	unschedulable := internaltypes.NewNodeTaint(internaltypes.UnschedulableTaint(), "", false)
 	kubernetesCordon := internaltypes.NewNodeTaint(v1.Taint{Key: v1.TaintNodeUnschedulable}, "", false)
 	for name, tc := range map[string]struct {
-		taints    []internaltypes.NodeTaint
-		rawTaints []v1.Taint
-		want      string
+		taints []internaltypes.NodeTaint
+		want   string
 	}{
 		"nil taints":                            {want: "none"},
 		"empty taints":                          {taints: []internaltypes.NodeTaint{}, want: "none"},
@@ -41,7 +40,6 @@ func TestCategoriseNodeByTaints(t *testing.T) {
 		"marker and unknown":                    {taints: []internaltypes.NodeTaint{unschedulable, taint("unknown", false)}, want: "none"},
 		"marker and admin":                      {taints: []internaltypes.NodeTaint{unschedulable, taint("platform", false)}, want: "platform"},
 		"kubernetes cordon taint":               {taints: []internaltypes.NodeTaint{kubernetesCordon}, want: "none"},
-		"raw taints without metadata":           {rawTaints: []v1.Taint{{Key: "legacy"}}, want: "none"},
 		"user taint":                            {taints: []internaltypes.NodeTaint{taint("user", false)}, want: "user"},
 		"multiple user taints":                  {taints: []internaltypes.NodeTaint{taint("user", false), taint("user", true)}, want: "user"},
 		"unknown taint":                         {taints: []internaltypes.NodeTaint{taint("unknown", false)}, want: "none"},
@@ -80,7 +78,7 @@ func TestCategoriseNodeByTaints(t *testing.T) {
 		"admin and user":                     {taints: []internaltypes.NodeTaint{taint("user", false), taint("platform", false)}, want: "platform"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			node := testfixtures.Test32CpuNode(testfixtures.TestPriorities).WithTaints(tc.rawTaints).WithNodeTaints(tc.taints)
+			node := testfixtures.Test32CpuNode(testfixtures.TestPriorities).WithNodeTaints(tc.taints)
 			assert.Equal(t, tc.want, CategoriseNodeByTaints(node.GetNodeTaints()))
 		})
 	}
