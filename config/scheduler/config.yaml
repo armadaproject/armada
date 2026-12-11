@@ -128,6 +128,7 @@ scheduling:
     - name: "ephemeral-storage"
       resolution: "1Gi"
   executorTimeout: "10m"
+  awaitPodTermination: false
   maxUnacknowledgedJobsPerExecutor: 2500
   executorUpdateFrequency: "60s"
   experimentalIndicativePricing:

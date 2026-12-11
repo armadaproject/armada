@@ -458,6 +458,7 @@ func Run(config schedulerconfig.Configuration) error {
 		queueCache,
 		config.Scheduling.RetryPolicy,
 		retryPolicyCache,
+		config.Scheduling.AwaitPodTermination,
 	)
 	if err != nil {
 		return errors.WithMessage(err, "error creating scheduler")

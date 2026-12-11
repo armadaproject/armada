@@ -164,6 +164,22 @@ func TestJob_TestCancelRequested(t *testing.T) {
 	assert.Equal(t, true, newJob.CancelRequested())
 }
 
+func TestJob_Equal_CancelReason(t *testing.T) {
+	tests := []struct {
+		name     string
+		a, b     string
+		expected bool
+	}{
+		{name: "equal reasons in different pointers are equal", a: "cancelled by user", b: "cancelled by user", expected: true},
+		{name: "a different reason makes a job different", a: "cancelled by user", b: "other", expected: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, baseJob.WithCancelReason(&tc.a).Equal(baseJob.WithCancelReason(&tc.b)))
+		})
+	}
+}
+
 func TestJob_TestCancelByJobsetRequested(t *testing.T) {
 	newJob := baseJob.WithCancelByJobsetRequested(true)
 	assert.Equal(t, false, baseJob.CancelByJobsetRequested())
@@ -608,6 +624,26 @@ func quantity(val int) k8sResource.Quantity {
 
 func milliQuantity(millis int) k8sResource.Quantity {
 	return *k8sResource.NewMilliQuantity(int64(millis), k8sResource.DecimalSI)
+}
+
+func TestJob_HasActiveRun(t *testing.T) {
+	activeJob := baseJob.WithQueued(false)
+	tests := []struct {
+		name     string
+		job      *Job
+		expected bool
+	}{
+		{name: "a job without runs has no active run", job: activeJob},
+		{name: "a job whose run has not ended has an active run", job: activeJob.WithUpdatedRun(baseJobRun), expected: true},
+		{name: "a job whose run failed has no active run", job: activeJob.WithUpdatedRun(baseJobRun.WithFailed(true))},
+		{name: "a job whose run was returned has no active run", job: activeJob.WithUpdatedRun(baseJobRun.WithReturned(true))},
+		{name: "a queued job has no active run", job: activeJob.WithUpdatedRun(baseJobRun).WithQueued(true)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, tc.job.HasActiveRun())
+		})
+	}
 }
 
 func TestJob_Stopping(t *testing.T) {
