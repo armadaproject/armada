@@ -382,8 +382,8 @@ func newHierarchy(teamShare float64, teamQueueShares map[string]float64) *config
 
 func TestCalculateHierarchicalFairShares(t *testing.T) {
 	equalGroups := newHierarchy(0.5, nil)
-	zeroShareTeam := newHierarchy(0, nil)
-	fullyAllocatedDefaultGroup := newHierarchy(1, nil)
+	smallShareTeam := newHierarchy(0.04, nil)
+	fullyAllocatedDefaultGroup := newHierarchy(0.5, nil)
 	fullyAllocatedDefaultGroup.Hierarchy.Groups["other"] = configuration.QueueHierarchyGroup{
 		Shares: map[string]float64{"team-c": 0.5, "team-d": 0.5},
 		Groups: map[string]configuration.QueueHierarchyGroup{
@@ -522,38 +522,38 @@ func TestCalculateHierarchicalFairShares(t *testing.T) {
 			expectedDemandCappedAdjustedFairShares: map[string]float64{"a": 0.0005, "b": 0.0005, "c": 0.999},
 			expectedUncappedAdjustedFairShares:     map[string]float64{"a": 0.0005, "b": 0.0005, "c": 0.999},
 		},
-		"zero-share group splits the pool by queue weight when the full-share group is idle": {
-			hierarchy: zeroShareTeam,
+		"small group splits the pool by queue weight when the larger group is idle": {
+			hierarchy: smallShareTeam,
 			queueCtxs: map[string]*QueueSchedulingContext{
 				"a": {Weight: 1, Demand: cpu(100)},
 				"b": {Weight: 3, Demand: cpu(100)},
 				"c": {Weight: 1, Demand: cpu(0)},
 			},
-			expectedFairShares:                     map[string]float64{"a": 0, "b": 0, "c": 1},
+			expectedFairShares:                     map[string]float64{"a": 0.01, "b": 0.03, "c": 0.96},
 			expectedDemandCappedAdjustedFairShares: map[string]float64{"a": 0.25, "b": 0.75, "c": 0},
-			expectedUncappedAdjustedFairShares:     map[string]float64{"a": 0.25, "b": 0.75, "c": 1},
+			expectedUncappedAdjustedFairShares:     map[string]float64{"a": 0.25, "b": 0.75, "c": 0.96},
 		},
-		"zero-share group splits only the capacity left after the full-share group meets demand": {
-			hierarchy: zeroShareTeam,
+		"small group splits the capacity left after the larger group meets demand": {
+			hierarchy: smallShareTeam,
 			queueCtxs: map[string]*QueueSchedulingContext{
 				"a": {Weight: 1, Demand: cpu(100)},
 				"b": {Weight: 3, Demand: cpu(100)},
 				"c": {Weight: 1, Demand: cpu(60)},
 			},
-			expectedFairShares:                     map[string]float64{"a": 0, "b": 0, "c": 1},
+			expectedFairShares:                     map[string]float64{"a": 0.01, "b": 0.03, "c": 0.96},
 			expectedDemandCappedAdjustedFairShares: map[string]float64{"a": 0.1, "b": 0.3, "c": 0.6},
-			expectedUncappedAdjustedFairShares:     map[string]float64{"a": 0.1, "b": 0.3, "c": 1},
+			expectedUncappedAdjustedFairShares:     map[string]float64{"a": 0.1, "b": 0.3, "c": 0.96},
 		},
-		"zero-share group receives nothing when the full-share group uses the pool": {
-			hierarchy: zeroShareTeam,
+		"small group retains its base share when both groups are contended": {
+			hierarchy: smallShareTeam,
 			queueCtxs: map[string]*QueueSchedulingContext{
 				"a": {Weight: 1, Demand: cpu(100)},
 				"b": {Weight: 3, Demand: cpu(100)},
 				"c": {Weight: 1, Demand: cpu(100)},
 			},
-			expectedFairShares:                     map[string]float64{"a": 0, "b": 0, "c": 1},
-			expectedDemandCappedAdjustedFairShares: map[string]float64{"a": 0, "b": 0, "c": 1},
-			expectedUncappedAdjustedFairShares:     map[string]float64{"a": 0, "b": 0, "c": 1},
+			expectedFairShares:                     map[string]float64{"a": 0.01, "b": 0.03, "c": 0.96},
+			expectedDemandCappedAdjustedFairShares: map[string]float64{"a": 0.01, "b": 0.03, "c": 0.96},
+			expectedUncappedAdjustedFairShares:     map[string]float64{"a": 0.01, "b": 0.03, "c": 0.96},
 		},
 	}
 	for name, tc := range tests {
@@ -571,6 +571,10 @@ func TestCalculateHierarchicalFairShares(t *testing.T) {
 				err := sctx.AddQueueSchedulingContext(
 					qName, q.Weight, q.Weight, nil, q.Demand, demandAtDefaultPriorityClass(q.Demand), internaltypes.ResourceList{}, nil)
 				require.NoError(t, err)
+			}
+			hierarchy := sctx.updateFairSharesViaHierarchy(sctx.QueueSchedulingContexts)
+			for _, q := range hierarchy.toQueueInfos() {
+				assert.InDelta(t, tc.expectedFairShares[q.queueName], q.weight, 1e-8, "Weight for queue %s", q.queueName)
 			}
 			require.NotPanics(t, sctx.UpdateFairShares)
 			require.Len(t, sctx.QueueSchedulingContexts, len(tc.expectedFairShares))

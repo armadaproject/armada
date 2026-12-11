@@ -10,9 +10,9 @@ import (
 
 	"github.com/armadaproject/armada/internal/common/armadacontext"
 	log "github.com/armadaproject/armada/internal/common/logging"
+	"github.com/armadaproject/armada/internal/scheduler/configuration"
 	"github.com/armadaproject/armada/internal/scheduler/simulator"
 	"github.com/armadaproject/armada/internal/scheduler/simulator/sink"
-	"github.com/armadaproject/armada/internal/scheduler/testfixtures"
 )
 
 func RootCmd() *cobra.Command {
@@ -106,12 +106,14 @@ func runSimulations(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	schedulingConfig := testfixtures.TestSchedulingConfig()
+	var schedulingConfig configuration.SchedulingConfig
 	if configFile != "" {
 		schedulingConfig, err = simulator.SchedulingConfigFromFilePath(configFile)
 		if err != nil {
 			return err
 		}
+	} else {
+		schedulingConfig = simulator.DefaultSchedulingConfig(clusterSpec)
 	}
 
 	ctx := armadacontext.Background()
