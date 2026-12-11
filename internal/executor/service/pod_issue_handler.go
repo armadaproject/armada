@@ -96,9 +96,16 @@ type PodIssueHandler struct {
 	// Run ids a terminated-run debug event has already been reported for. The event is diagnostic,
 	// so losing this across an executor restart is acceptable.
 	reportedTerminationDebugRunIds map[string]struct{}
-	reportedTerminationDebugLock   sync.Mutex
-	jobRunState                    job.RunStateStore
-	clock                          clock.Clock
+	// Run ids of the pods that the executor deletes for a cancel request. The delete notice of the pod
+	// removes the run id. The data is diagnostic, so its loss across an executor restart is acceptable.
+	stopRequestedRunIds map[string]struct{}
+	// The deletion deadline, by run id, for each managed pod that stops. The handler keeps the deadline
+	// from an update notice, because the deletion timestamp of the delete notice is not the deadline.
+	// The data is diagnostic, so its loss across an executor restart is acceptable.
+	deletionDeadlines    map[string]time.Time
+	terminationDebugLock sync.Mutex
+	jobRunState          job.RunStateStore
+	clock                clock.Clock
 }
 
 func NewPodIssuerHandler(
@@ -129,10 +136,17 @@ func NewPodIssuerHandler(
 		clock:                     clock.RealClock{},
 
 		reportedTerminationDebugRunIds: map[string]struct{}{},
-		reportedTerminationDebugLock:   sync.Mutex{},
+		stopRequestedRunIds:            map[string]struct{}{},
+		deletionDeadlines:              map[string]time.Time{},
+		terminationDebugLock:           sync.Mutex{},
 	}
 
 	_, err := clusterContext.AddPodEventHandler(cache.ResourceEventHandlerFuncs{
+		UpdateFunc: func(_, newObj interface{}) {
+			if pod, ok := newObj.(*v1.Pod); ok {
+				issueHandler.observeDeletionDeadline(pod)
+			}
+		},
 		DeleteFunc: func(obj interface{}) {
 			// A deletion the watch missed arrives as a tombstone holding the last observed pod
 			// state. That is good enough to measure termination, but too stale to judge whether the
@@ -140,6 +154,8 @@ func NewPodIssuerHandler(
 			if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
 				if pod, ok := tombstone.Obj.(*v1.Pod); ok {
 					issueHandler.recordTerminationOverdue(pod)
+					issueHandler.takeStopRequested(util.ExtractJobRunId(pod))
+					issueHandler.takeDeletionDeadline(util.ExtractJobRunId(pod))
 				}
 				return
 			}
@@ -149,6 +165,9 @@ func NewPodIssuerHandler(
 				return
 			}
 			issueHandler.recordTerminationOverdue(pod)
+			deadline, _ := issueHandler.takeDeletionDeadline(util.ExtractJobRunId(pod))
+			// handleDeletedPod forgets the debug claim of the run, so the stopped pod is reported first.
+			issueHandler.reportStoppedPod(pod, deadline)
 			issueHandler.handleDeletedPod(pod)
 		},
 	})
@@ -417,26 +436,83 @@ func (p *PodIssueHandler) reportTerminationDebugIfOverdue(pod *v1.Pod) {
 	if runId == "" {
 		return
 	}
-	// This event exists only to carry the payload, so there is nothing to report without one - which
-	// is also how capture being disabled reaches here.
-	debugMessage := p.renderTerminationDebugMessage(pod, reporter.TriggerStuckTerminating)
-	if debugMessage == "" {
-		return
-	}
-	if !p.claimRunForTerminationDebug(runId) {
-		return
-	}
+	p.queueTerminationDebug(pod, runId, p.renderTerminationDebugMessage(pod, reporter.TriggerStuckTerminating))
+}
 
+// RecordStopRequested records a pod that the executor deletes for a cancel request.
+func (p *PodIssueHandler) RecordStopRequested(pod *v1.Pod) {
+	runId := util.ExtractJobRunId(pod)
+	if runId == "" {
+		return
+	}
+	p.terminationDebugLock.Lock()
+	defer p.terminationDebugLock.Unlock()
+	p.stopRequestedRunIds[runId] = struct{}{}
+}
+
+func (p *PodIssueHandler) takeStopRequested(runId string) bool {
+	p.terminationDebugLock.Lock()
+	defer p.terminationDebugLock.Unlock()
+
+	_, recorded := p.stopRequestedRunIds[runId]
+	delete(p.stopRequestedRunIds, runId)
+	return recorded
+}
+
+// reportStoppedPod runs at the delete notice of a pod. For a pod that the executor deleted for a cancel
+// request, it reports the pod state when an app container did not exit with 0 or 143. A clean shutdown
+// has nothing to diagnose, and a mass cancellation deletes many pods. A pod whose state the executor
+// already reported ended on its own before the delete, so it keeps the payload of that report.
+func (p *PodIssueHandler) reportStoppedPod(pod *v1.Pod, deadline time.Time) {
+	runId := util.ExtractJobRunId(pod)
+	if !p.takeStopRequested(runId) || util.IsShutdownClean(pod) || util.IsPodFinishedAndReported(pod) {
+		return
+	}
+	p.queueTerminationDebug(pod, runId, p.debugRenderer.RenderStopped(pod, p.terminationPodEvents(pod), deadline))
+}
+
+// observeDeletionDeadline keeps the deletion deadline of a managed pod that stops. A state with a
+// grace period of 0 comes from a final delete or a force delete. Its deletion timestamp is the time of
+// that delete or, before Kubernetes 1.33, the request time. So the handler ignores it and keeps the
+// earlier deadline.
+func (p *PodIssueHandler) observeDeletionDeadline(pod *v1.Pod) {
+	runId := util.ExtractJobRunId(pod)
+	stopping := pod.DeletionTimestamp != nil
+	hasGracePeriod := pod.DeletionGracePeriodSeconds != nil && *pod.DeletionGracePeriodSeconds > 0
+	if !util.IsManagedPod(pod) || runId == "" || !stopping || !hasGracePeriod {
+		return
+	}
+	p.terminationDebugLock.Lock()
+	defer p.terminationDebugLock.Unlock()
+
+	p.deletionDeadlines[runId] = pod.DeletionTimestamp.Time
+}
+
+func (p *PodIssueHandler) takeDeletionDeadline(runId string) (time.Time, bool) {
+	p.terminationDebugLock.Lock()
+	defer p.terminationDebugLock.Unlock()
+
+	deadline, known := p.deletionDeadlines[runId]
+	delete(p.deletionDeadlines, runId)
+	return deadline, known
+}
+
+// queueTerminationDebug sends the termination debug event of a run once. It queues the event, because a
+// node failure or a mass cancellation gives many pods at once, and the issue loop and the informer
+// handler must not wait for a send for each pod.
+func (p *PodIssueHandler) queueTerminationDebug(pod *v1.Pod, runId string, debugMessage string) {
+	// The event carries only the payload. The renderer gives no payload when debug capture is disabled.
+	if debugMessage == "" || !p.claimRunForTerminationDebug(runId) {
+		return
+	}
 	debugEvent, err := reporter.CreateJobRunTerminatedDebugEvent(pod, debugMessage)
 	if err != nil {
-		log.Errorf("Failed creating debug event for terminating pod %s: %v", pod.Name, err)
+		log.Errorf("Failed creating debug event for pod %s: %v", pod.Name, err)
 		return
 	}
-	// Queued rather than reported synchronously: a node failure can strand hundreds of pods in this
-	// state at once, and detectPodIssues is a single loop that must not stall on a round trip per pod.
 	p.eventReporter.QueueEvent(reporter.EventMessage{Event: debugEvent, JobRunId: runId}, func(err error) {
 		if err != nil {
-			log.Errorf("Failed reporting debug event for terminating pod %s: %v", pod.Name, err)
+			log.Errorf("Failed reporting debug event for pod %s: %v", pod.Name, err)
 		}
 	})
 }
@@ -444,8 +520,8 @@ func (p *PodIssueHandler) reportTerminationDebugIfOverdue(pod *v1.Pod) {
 // Returns true the first time it is called for a run id. A pod that will not terminate is
 // re-detected on every pod issue handling interval.
 func (p *PodIssueHandler) claimRunForTerminationDebug(runId string) bool {
-	p.reportedTerminationDebugLock.Lock()
-	defer p.reportedTerminationDebugLock.Unlock()
+	p.terminationDebugLock.Lock()
+	defer p.terminationDebugLock.Unlock()
 
 	if _, reported := p.reportedTerminationDebugRunIds[runId]; reported {
 		return false
@@ -455,20 +531,24 @@ func (p *PodIssueHandler) claimRunForTerminationDebug(runId string) bool {
 }
 
 func (p *PodIssueHandler) forgetTerminationDebug(runId string) {
-	p.reportedTerminationDebugLock.Lock()
-	defer p.reportedTerminationDebugLock.Unlock()
+	p.terminationDebugLock.Lock()
+	defer p.terminationDebugLock.Unlock()
 	delete(p.reportedTerminationDebugRunIds, runId)
 }
 
 func (p *PodIssueHandler) renderTerminationDebugMessage(pod *v1.Pod, trigger reporter.DebugTrigger) string {
+	return p.debugRenderer.Render(pod, p.terminationPodEvents(pod), trigger)
+}
+
+func (p *PodIssueHandler) terminationPodEvents(pod *v1.Pod) []*v1.Event {
 	podEvents, err := p.clusterContext.GetPodEvents(pod)
 	if err != nil {
 		// The events are the richest part of the payload but the pod, node and termination state
 		// still diagnose a stuck teardown, so render without them.
 		log.Warnf("Failed retrieving pod events for terminating pod %s: %v", pod.Name, err)
-		podEvents = nil
+		return nil
 	}
-	return p.debugRenderer.Render(pod, podEvents, trigger)
+	return podEvents
 }
 
 // Returns true if the pod has been running longer than its activeDeadlineSeconds + grace period

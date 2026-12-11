@@ -152,7 +152,7 @@ func newPerCycleMetrics() *perCycleMetrics {
 	queueWeight := prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Name: ArmadaSchedulerMetricsPrefix + "queue_weight",
-			Help: "Weight of the queue after multipliers have been applied",
+			Help: "Queue weight after overrides, or base share of the pool for hierarchical queues",
 		},
 		poolAndQueueLabels,
 	)
