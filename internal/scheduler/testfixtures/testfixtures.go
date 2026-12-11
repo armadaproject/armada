@@ -941,7 +941,6 @@ func TestSimpleNode(id string) *internaltypes.Node {
 		"",
 		nil,
 		nil,
-		false,
 		nil,
 		nil,
 		nil,
@@ -967,7 +966,6 @@ func TestNodeInPool(pool string, resources map[string]*resource.Quantity) *inter
 		false,
 		[]v1.Taint{},
 		nil,
-		false,
 		map[string]string{
 			TestHostnameLabel:                  id,
 			schedulerconfiguration.NodeIdLabel: id,
