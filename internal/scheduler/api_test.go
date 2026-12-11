@@ -1,11 +1,13 @@
 package scheduler
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/gogo/protobuf/proto"
 	"github.com/google/uuid"
+	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -322,7 +324,7 @@ func TestExecutorApi_LeaseJobRuns(t *testing.T) {
 				assert.Equal(t, tc.expectedExecutor, executor)
 				return nil
 			}).Times(1)
-			mockJobRepository.EXPECT().FindInactiveRuns(gomock.Any(), schedulermocks.SliceMatcher{Expected: runIds}).Return(tc.runsToCancel, nil).Times(1)
+			mockJobRepository.EXPECT().CheckExecutorRuns(gomock.Any(), tc.request.ExecutorId, schedulermocks.SliceMatcher{Expected: runIds}).Return(&database.ExecutorRunCheck{RunsToCancel: tc.runsToCancel}, nil).Times(1)
 			mockJobRepository.EXPECT().FetchJobRunLeases(gomock.Any(), tc.request.ExecutorId, maxJobsPerCall, runIds).Return(tc.leases, nil).Times(1)
 			mockAuthorizer.EXPECT().AuthorizeAction(gomock.Any(), permission.Permission(permissions.ExecuteJobs)).Return(nil).Times(1)
 
@@ -353,6 +355,174 @@ func TestExecutorApi_LeaseJobRuns(t *testing.T) {
 			cancel()
 		})
 	}
+}
+
+func TestExecutorApi_LeaseJobRuns_PublishesEachStoppedRunOnce(t *testing.T) {
+	stopped := func(runIds ...string) []database.StoppedRun {
+		runs := make([]database.StoppedRun, 0, len(runIds))
+		for _, runId := range runIds {
+			runs = append(runs, database.StoppedRun{RunId: runId, JobId: "job-" + runId, Queue: "queue", JobSet: "job-set-" + runId})
+		}
+		return runs
+	}
+	manyRunIds := make([]string, stoppedRunsPerPublish+1)
+	for i := range manyRunIds {
+		manyRunIds[i] = fmt.Sprintf("run-%d", i)
+	}
+	type leaseCall struct {
+		executor    string
+		stoppedRuns []database.StoppedRun
+		// failingPublish is the number of the publish call of this request that fails, starting at 1.
+		failingPublish    int
+		expectedPublished []database.StoppedRun
+	}
+	tests := map[string][]leaseCall{
+		"a stopped run is published once": {
+			{executor: "executor-1", stoppedRuns: stopped("run-1", "run-2"), expectedPublished: stopped("run-1", "run-2")},
+			{executor: "executor-1", stoppedRuns: stopped("run-1", "run-2")},
+		},
+		"a run that leaves the stop check and returns is published again": {
+			{executor: "executor-1", stoppedRuns: stopped("run-1"), expectedPublished: stopped("run-1")},
+			{executor: "executor-1"},
+			{executor: "executor-1", stoppedRuns: stopped("run-1"), expectedPublished: stopped("run-1")},
+		},
+		"a run whose publish fails is published again by the next request": {
+			{executor: "executor-1", stoppedRuns: stopped("run-1"), failingPublish: 1, expectedPublished: stopped("run-1")},
+			{executor: "executor-1", stoppedRuns: stopped("run-1"), expectedPublished: stopped("run-1")},
+		},
+		"a failed publish of a large stop is followed by a publish of only its own runs": {
+			{executor: "executor-1", stoppedRuns: stopped(manyRunIds...), failingPublish: 2, expectedPublished: stopped(manyRunIds...)},
+			{executor: "executor-1", stoppedRuns: stopped(manyRunIds...), expectedPublished: stopped(manyRunIds[stoppedRunsPerPublish:]...)},
+		},
+		"two executors keep separate sets": {
+			{executor: "executor-1", stoppedRuns: stopped("run-1"), expectedPublished: stopped("run-1")},
+			{executor: "executor-2", stoppedRuns: stopped("run-2"), expectedPublished: stopped("run-2")},
+			{executor: "executor-1", stoppedRuns: stopped("run-1")},
+		},
+	}
+	for name, calls := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 5*time.Second)
+			t.Cleanup(cancel)
+			ctrl := gomock.NewController(t)
+			mockPulsarPublisher := mocks.NewMockPublisher[*armadaevents.EventSequence](ctrl)
+			mockJobRepository := schedulermocks.NewMockJobRepository(ctrl)
+			mockExecutorRepository := schedulermocks.NewMockExecutorRepository(ctrl)
+			mockAuthorizer := servermocks.NewMockActionAuthorizer(ctrl)
+			mockAuthorizer.EXPECT().AuthorizeAction(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+			mockExecutorRepository.EXPECT().StoreExecutor(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+			mockJobRepository.EXPECT().FetchJobRunLeases(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
+
+			server, err := NewExecutorApi(mockPulsarPublisher, mockJobRepository, mockExecutorRepository, []int32{1000, 2000},
+				testResourceNames(), "kubernetes.io/hostname", nil, priorityClasses, mockAuthorizer)
+			require.NoError(t, err)
+			now := time.Now().UTC().Truncate(time.Second)
+			server.clock = clock.NewFakeClock(now)
+
+			for i, call := range calls {
+				mockJobRepository.EXPECT().CheckExecutorRuns(gomock.Any(), call.executor, gomock.Any()).
+					Return(&database.ExecutorRunCheck{StoppedRuns: call.stoppedRuns}, nil).Times(1)
+				var published []database.StoppedRun
+				var sent []*executorapi.LeaseStreamMessage
+				publishCalls := 0
+				expectedPublishCalls := (len(call.expectedPublished) + stoppedRunsPerPublish - 1) / stoppedRunsPerPublish
+				if call.failingPublish > 0 {
+					expectedPublishCalls = call.failingPublish
+				}
+				if len(call.expectedPublished) > 0 {
+					mockPulsarPublisher.EXPECT().PublishMessages(gomock.Any(), gomock.Any()).
+						DoAndReturn(func(_ *armadacontext.Context, sequences ...*armadaevents.EventSequence) error {
+							require.NotEmpty(t, sent, "call %d", i)
+							assert.NotNil(t, sent[len(sent)-1].GetEnd(), "call %d publishes after the end marker", i)
+							for _, sequence := range sequences {
+								for _, event := range sequence.Events {
+									stoppedEvent := event.GetJobRunStopped()
+									assert.Equal(t, now, protoutil.ToStdTime(event.Created), "call %d stamps the stop time", i)
+									published = append(published, database.StoppedRun{RunId: stoppedEvent.GetRunId(), JobId: stoppedEvent.GetJobId(), Queue: sequence.Queue, JobSet: sequence.JobSetName})
+								}
+							}
+							publishCalls++
+							if publishCalls == call.failingPublish {
+								return errors.New("publish failed")
+							}
+							return nil
+						}).Times(expectedPublishCalls)
+				}
+				mockStream := schedulermocks.NewMockExecutorApi_LeaseJobRunsServer(ctrl)
+				mockStream.EXPECT().Context().Return(ctx).AnyTimes()
+				mockStream.EXPECT().Recv().Return(&executorapi.LeaseRequest{ExecutorId: call.executor, Pool: "pool"}, nil).Times(1)
+				mockStream.EXPECT().Send(gomock.Any()).Do(func(msg *executorapi.LeaseStreamMessage) { sent = append(sent, msg) }).AnyTimes()
+
+				require.NoError(t, server.LeaseJobRuns(mockStream), "call %d", i)
+				server.stoppedRunPublishes.Wait()
+				assert.Equal(t, call.expectedPublished, published, "call %d", i)
+			}
+		})
+	}
+}
+
+func TestExecutorApi_LeaseJobRuns_RunsOnePublishAtATimePerExecutor(t *testing.T) {
+	ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+	ctrl := gomock.NewController(t)
+	mockPulsarPublisher := mocks.NewMockPublisher[*armadaevents.EventSequence](ctrl)
+	mockJobRepository := schedulermocks.NewMockJobRepository(ctrl)
+	mockExecutorRepository := schedulermocks.NewMockExecutorRepository(ctrl)
+	mockAuthorizer := servermocks.NewMockActionAuthorizer(ctrl)
+	mockAuthorizer.EXPECT().AuthorizeAction(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	mockExecutorRepository.EXPECT().StoreExecutor(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	mockJobRepository.EXPECT().FetchJobRunLeases(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
+	server, err := NewExecutorApi(mockPulsarPublisher, mockJobRepository, mockExecutorRepository, []int32{1000, 2000},
+		testResourceNames(), "kubernetes.io/hostname", nil, priorityClasses, mockAuthorizer)
+	require.NoError(t, err)
+
+	leaseRequest := func(stoppedRuns ...string) {
+		runs := make([]database.StoppedRun, 0, len(stoppedRuns))
+		for _, runId := range stoppedRuns {
+			runs = append(runs, database.StoppedRun{RunId: runId, JobId: "job-" + runId, Queue: "queue", JobSet: "job-set"})
+		}
+		mockJobRepository.EXPECT().CheckExecutorRuns(gomock.Any(), "executor-1", gomock.Any()).
+			Return(&database.ExecutorRunCheck{StoppedRuns: runs}, nil).Times(1)
+		mockStream := schedulermocks.NewMockExecutorApi_LeaseJobRunsServer(ctrl)
+		mockStream.EXPECT().Context().Return(ctx).AnyTimes()
+		mockStream.EXPECT().Recv().Return(&executorapi.LeaseRequest{ExecutorId: "executor-1", Pool: "pool"}, nil).Times(1)
+		mockStream.EXPECT().Send(gomock.Any()).Return(nil).AnyTimes()
+		require.NoError(t, server.LeaseJobRuns(mockStream))
+	}
+	publishedRunIds := func(sequences []*armadaevents.EventSequence) []string {
+		var runIds []string
+		for _, sequence := range sequences {
+			for _, event := range sequence.Events {
+				runIds = append(runIds, event.GetJobRunStopped().GetRunId())
+			}
+		}
+		return runIds
+	}
+
+	started := make(chan []string, 1)
+	release := make(chan struct{})
+	mockPulsarPublisher.EXPECT().PublishMessages(gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ *armadacontext.Context, sequences ...*armadaevents.EventSequence) error {
+			started <- publishedRunIds(sequences)
+			<-release
+			return nil
+		}).Times(1)
+	leaseRequest("run-1")
+	assert.Equal(t, []string{"run-1"}, <-started, "the request returns while its publish runs")
+
+	leaseRequest("run-1", "run-2")
+	close(release)
+	server.stoppedRunPublishes.Wait()
+
+	var published []string
+	mockPulsarPublisher.EXPECT().PublishMessages(gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ *armadacontext.Context, sequences ...*armadaevents.EventSequence) error {
+			published = publishedRunIds(sequences)
+			return nil
+		}).Times(1)
+	leaseRequest("run-1", "run-2")
+	server.stoppedRunPublishes.Wait()
+	assert.Equal(t, []string{"run-2"}, published, "the request after the publish publishes the run that waited")
 }
 
 func TestExecutorApi_LeaseJobRuns_Unauthorised(t *testing.T) {
