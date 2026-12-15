@@ -481,9 +481,27 @@ func (l *FairSchedulingAlgo) newFairSchedulingAlgoContext(ctx *armadacontext.Con
 	activeExecutorsSet := armadamaps.FromSlice(executors,
 		func(ex *schedulerobjects.Executor) string { return ex.Id },
 		func(_ *schedulerobjects.Executor) bool { return true })
+
+	crossPoolNames := currentPool.GetCrossPoolSchedulingPools()
+	// Only needed for away allocation, which requires other pools to schedule onto this one.
+	var poolNodeIdsSet map[string]bool
+	if len(poolsSchedulingOntoCurrentPool) > 0 {
+		executorNodes := armadaslices.Flatten(armadaslices.Map(executors,
+			func(ex *schedulerobjects.Executor) []*schedulerobjects.Node {
+				return armadaslices.Filter(ex.GetNodes(), func(node *schedulerobjects.Node) bool { return node.Executor == ex.Id })
+			}))
+		poolExecutorNodes := armadaslices.Filter(executorNodes, func(node *schedulerobjects.Node) bool {
+			return node.GetPool() == currentPool.Name || slices.Contains(crossPoolNames, node.GetPool())
+		})
+		poolNodeIdsSet = armadamaps.FromSlice(poolExecutorNodes,
+			func(node *schedulerobjects.Node) string { return node.GetId() },
+			func(_ *schedulerobjects.Node) bool { return true })
+	}
+
 	jobSchedulingInfo, err := l.newCalculateJobSchedulingInfo(ctx,
 		txn,
 		activeExecutorsSet,
+		poolNodeIdsSet,
 		queueByName,
 		allJobs,
 		currentPool.Name,
@@ -538,7 +556,6 @@ func (l *FairSchedulingAlgo) newFairSchedulingAlgoContext(ctx *armadacontext.Con
 		}
 	}
 
-	crossPoolNames := currentPool.GetCrossPoolSchedulingPools()
 	poolNodes := armadaslices.Filter(nodes, func(node *internaltypes.Node) bool {
 		return node.GetPool() == currentPool.Name || slices.Contains(crossPoolNames, node.GetPool())
 	})
@@ -634,6 +651,7 @@ func (l *FairSchedulingAlgo) newCalculateJobSchedulingInfo(
 	ctx *armadacontext.Context,
 	txn *jobdb.Txn,
 	activeExecutorsSet map[string]bool,
+	poolNodeIdsSet map[string]bool,
 	queues map[string]*api.Queue,
 	jobs []*jobdb.Job,
 	currentPool string,
@@ -651,7 +669,7 @@ func (l *FairSchedulingAlgo) newCalculateJobSchedulingInfo(
 		observeJobAggregateLookupDuration(currentPool, time.Since(lookupStart).Seconds())
 	}
 
-	info, err := l.calculateJobSchedulingInfo(ctx, activeExecutorsSet, queues, jobs, currentPool, awayAllocationPools, allPools, shortJobPenalty)
+	info, err := l.calculateJobSchedulingInfo(ctx, activeExecutorsSet, poolNodeIdsSet, queues, jobs, currentPool, awayAllocationPools, allPools, shortJobPenalty)
 	if err != nil {
 		return nil, err
 	}
@@ -671,7 +689,7 @@ func (l *FairSchedulingAlgo) newCalculateJobSchedulingInfo(
 	return info, nil
 }
 
-func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Context, activeExecutorsSet map[string]bool,
+func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Context, activeExecutorsSet map[string]bool, poolNodeIdsSet map[string]bool,
 	queues map[string]*api.Queue, jobs []*jobdb.Job, currentPool string, awayAllocationPools []string, allPools []string,
 	shortJobPenalty *ShortJobPenaltySnapshot,
 ) (*jobSchedulingInfo, error) {
@@ -767,7 +785,7 @@ func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Conte
 					allocatedByQueueAndPriorityClass[queue.Name] = allocation
 				}
 				allocation[job.PriorityClassName()] = allocation[job.PriorityClassName()].Add(job.AllResourceRequirements())
-			} else if awayAllocationPoolsSet[pool] {
+			} else if awayAllocationPoolsSet[pool] && poolNodeIdsSet[nodeId] {
 				awayAllocation := awayAllocatedByQueueAndPriorityClass[queue.Name]
 				if awayAllocation == nil {
 					awayAllocation = make(map[string]internaltypes.ResourceList, len(l.schedulingConfig.PriorityClasses))
