@@ -15,10 +15,11 @@ import (
 
 const (
 	invalidDefaultGroup   = "default group must be a direct child group of the hierarchy root"
+	groupNamedAfterPool   = "group name must not match the pool name"
 	duplicateChildName    = "queue and group names must be unique within a pool hierarchy"
 	missingGroupShare     = "child group must have an explicit share in its parent"
 	unknownShareName      = "share must reference a queue or child group declared at this level"
-	invalidHierarchyShare = "share must be a fraction between 0 and 1"
+	invalidHierarchyShare = "share must be greater than 0 and at most 1"
 	excessHierarchyShare  = "shares at one level must not add up to more than 1"
 )
 
@@ -82,7 +83,7 @@ func SchedulingConfigValidation(sl validator.StructLevel) {
 			validateCrossPoolScheduling(sl, c, i)
 		}
 		if hierarchy := pool.ExperimentalHierarchicalQueues; hierarchy != nil {
-			validateQueueHierarchy(sl, hierarchy, fmt.Sprintf("Pools[%d].ExperimentalHierarchicalQueues", i))
+			validateQueueHierarchy(sl, pool.Name, hierarchy, fmt.Sprintf("Pools[%d].ExperimentalHierarchicalQueues", i))
 		}
 		// The preemption rate limit relies on rescheduling evicted jobs before new jobs, which the
 		// market-driven scheduler does not support. Reject the combination rather than silently no-op.
@@ -172,16 +173,16 @@ func validateCrossPoolScheduling(sl validator.StructLevel, c SchedulingConfig, p
 	}
 }
 
-func validateQueueHierarchy(sl validator.StructLevel, hierarchy *HierarchicalQueuesConfig, path string) {
+func validateQueueHierarchy(sl validator.StructLevel, poolName string, hierarchy *HierarchicalQueuesConfig, path string) {
 	if hierarchy.Enabled || hierarchy.DefaultGroup != "" {
 		if _, ok := hierarchy.Hierarchy.Groups[hierarchy.DefaultGroup]; !ok {
 			sl.ReportError(hierarchy.DefaultGroup, path+".DefaultGroup", "", invalidDefaultGroup, "")
 		}
 	}
-	validateQueueHierarchyGroup(sl, hierarchy.Hierarchy, path+".Hierarchy", make(map[string]bool))
+	validateQueueHierarchyGroup(sl, poolName, hierarchy.Hierarchy, path+".Hierarchy", make(map[string]bool))
 }
 
-func validateQueueHierarchyGroup(sl validator.StructLevel, group QueueHierarchyGroup, path string, poolNames map[string]bool) {
+func validateQueueHierarchyGroup(sl validator.StructLevel, poolName string, group QueueHierarchyGroup, path string, poolNames map[string]bool) {
 	// Names are unique across the pool, but a share can only refer to a direct child.
 	childNames := make(map[string]bool)
 	declareChild := func(name, field string) {
@@ -197,11 +198,14 @@ func validateQueueHierarchyGroup(sl validator.StructLevel, group QueueHierarchyG
 	}
 	for name, child := range group.Groups {
 		childPath := fmt.Sprintf("%s.Groups[%s]", path, name)
+		if strings.EqualFold(name, poolName) {
+			sl.ReportError(name, childPath, "", groupNamedAfterPool, "")
+		}
 		declareChild(name, childPath)
 		if _, ok := group.Shares[name]; !ok {
 			sl.ReportError(name, childPath, "", missingGroupShare, "")
 		}
-		validateQueueHierarchyGroup(sl, child, childPath, poolNames)
+		validateQueueHierarchyGroup(sl, poolName, child, childPath, poolNames)
 	}
 
 	total := 0.0
@@ -210,7 +214,7 @@ func validateQueueHierarchyGroup(sl validator.StructLevel, group QueueHierarchyG
 		if !childNames[name] {
 			sl.ReportError(name, field, "", unknownShareName, "")
 		}
-		if math.IsNaN(share) || share < 0 || share > 1 {
+		if math.IsNaN(share) || share <= 0 || share > 1 {
 			sl.ReportError(fmt.Sprint(share), field, "", invalidHierarchyShare, "")
 			continue
 		}

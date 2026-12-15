@@ -1256,6 +1256,7 @@ func TestSchedule(t *testing.T) {
 						if existingJobs.acknowledged {
 							run := job.LatestRun()
 							node.StateByJobRunId[run.Id()] = schedulerobjects.JobRunState_RUNNING
+							job = job.WithUpdatedRun(run.WithRunning(true))
 						}
 						jobsToUpsert = append(jobsToUpsert, job)
 						executorIndexByJobId[job.Id()] = executorIndex
@@ -1316,6 +1317,15 @@ func TestSchedule(t *testing.T) {
 			slices.Sort(actualJobIdsPreemptedDueToReconciliation)
 
 			assert.Equal(t, expectedJobIdsPreemptedDueToReconciliation, actualJobIdsPreemptedDueToReconciliation)
+
+			endedJobs := slices.Clone(preemptedJobs)
+			for _, result := range append(schedulerResult.GetCombinedReconciliationResult().FailedJobs, schedulerResult.GetCombinedReconciliationResult().PreemptedJobs...) {
+				endedJobs = append(endedJobs, result.Job)
+			}
+			for _, job := range endedJobs {
+				run := job.LatestRun()
+				assert.False(t, run.Running() && run.InTerminalState(), "an ended run must not be running")
+			}
 
 			if tc.expectGangReconciliationReason {
 				expectedReason := fmt.Sprintf("other jobs in the gang failed reconciliation (%s: reconciling this run with the node failed)", jobIdsToFailReconciliation[0])
@@ -1982,4 +1992,28 @@ func TestReconcilePoolJobs_SkipsGangMembersInStopping(t *testing.T) {
 
 	preemptedJobIds := armadaslices.Map(result.PreemptedJobs, func(r *FailedReconciliationResult) string { return r.Job.Id() })
 	assert.Equal(t, []string{failed.Id()}, preemptedJobIds)
+}
+
+func TestMarkAsFailedReconciliation(t *testing.T) {
+	now := testfixtures.BaseTime
+	tests := []struct {
+		name                  string
+		priorityClass         string
+		expectedPreemptedTime *time.Time
+	}{
+		{name: "a preemptible job stores the preemption time on its run", priorityClass: testfixtures.PriorityClass6Preemptible, expectedPreemptedTime: &now},
+		{name: "a non-preemptible job stores no preemption time", priorityClass: testfixtures.TestDefaultPriorityClass, expectedPreemptedTime: nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			job := testfixtures.Test1Cpu4GiJob(testfixtures.TestQueue, tc.priorityClass).
+				WithQueued(false).WithNewRun("executor", "node", "node", testfixtures.TestPool, 0)
+
+			job = markAsFailedReconciliation(clock.NewFakeClock(now), job)
+
+			assert.True(t, job.Failed())
+			assert.True(t, job.LatestRun().Failed())
+			assert.Equal(t, tc.expectedPreemptedTime, job.LatestRun().PreemptedTime())
+		})
+	}
 }

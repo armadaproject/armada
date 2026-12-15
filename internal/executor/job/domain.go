@@ -44,6 +44,9 @@ const (
 	Invalid RunPhase = iota
 	// Leased is the initial state and occurs before we submit the run to kubernetes
 	Leased
+	// Submitting is when the submitter creates the pod of the run. A run in this phase stays in
+	// the store, so that a cancellation during the creation deletes the new pod.
+	Submitting
 	// SuccessfulSubmission is when a job was successfully sent to the k8s api
 	SuccessfulSubmission
 	// FailedSubmission is when a failed submission has been reported
@@ -61,6 +64,8 @@ func (r RunPhase) String() string {
 		return "invalid"
 	case Leased:
 		return "leased"
+	case Submitting:
+		return "submitting"
 	case SuccessfulSubmission:
 		return "successful-submission"
 	case FailedSubmission:

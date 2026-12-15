@@ -199,6 +199,8 @@ dockers:
       - "{{ .Env.DOCKER_REPO }}armada-bundle:{{ .Version }}"
     build_flag_templates: &BUILD_FLAG_TEMPLATES
       - --builder={{ .Env.DOCKER_BUILDX_BUILDER }}
+      - &SNAPSHOT_DOCKER_OUTPUT >-
+        --output=type=docker{{ if index .Env "DOCKER_FAST_SNAPSHOT_EXPORT" }},compression=zstd,compression-level=1,oci-mediatypes=true{{ end }}
       - --label=org.opencontainers.image.source=https://github.com/armadaproject/armada
       - --label=org.opencontainers.image.version={{ .Version }}
       - --label=org.opencontainers.image.created={{ time "2006-01-02T15:04:05Z07:00" }}
@@ -253,6 +255,7 @@ dockers:
       - "{{ .Env.DOCKER_REPO }}armada-full-bundle:{{ .Version }}"
     build_flag_templates:
       - --builder={{ .Env.DOCKER_BUILDX_BUILDER }}
+      - *SNAPSHOT_DOCKER_OUTPUT
       - --label=org.opencontainers.image.source=https://github.com/armadaproject/armada
       - --label=org.opencontainers.image.version={{ .Version }}
       - --label=org.opencontainers.image.created={{ time "2006-01-02T15:04:05Z07:00" }}
@@ -384,6 +387,7 @@ dockers:
       - "{{ .Env.DOCKER_REPO }}armada-lookout:{{ .Version }}"
     build_flag_templates:
       - --builder={{ .Env.DOCKER_BUILDX_BUILDER }}
+      - *SNAPSHOT_DOCKER_OUTPUT
       - --label=org.opencontainers.image.source=https://github.com/armadaproject/armada
       - --label=org.opencontainers.image.version={{ .Version }}
       - --label=org.opencontainers.image.created={{ time "2006-01-02T15:04:05Z07:00" }}

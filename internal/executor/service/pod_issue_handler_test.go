@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	realclock "k8s.io/utils/clock"
 	clock "k8s.io/utils/clock/testing"
+	"k8s.io/utils/pointer"
 
 	"github.com/armadaproject/armada/internal/common/errormatch"
 	commonutil "github.com/armadaproject/armada/internal/common/util"
@@ -695,6 +696,142 @@ func TestPodIssueService_ReportsDebug_ForExternallyDeletedAndActiveDeadlineExcee
 			require.NotNil(t, payload.Node)
 			require.Len(t, payload.Node.Events, 1)
 			assert.Equal(t, "NodeNotReady", payload.Node.Events[0].Reason)
+		})
+	}
+}
+
+func TestPodIssueService_ReportsAPodThatDidNotStopCleanly(t *testing.T) {
+	exited := func(exitCode int32) v1.ContainerStatus {
+		return v1.ContainerStatus{Name: "main", State: v1.ContainerState{Terminated: &v1.ContainerStateTerminated{ExitCode: exitCode}}}
+	}
+	running := v1.ContainerStatus{Name: "main", State: v1.ContainerState{Running: &v1.ContainerStateRunning{}}}
+
+	tests := map[string]struct {
+		statuses      []v1.ContainerStatus
+		notRecorded   bool
+		endedOnItsOwn bool
+		claimedBefore bool
+		tombstone     bool
+		// noUpdate delivers no update notice with the deadline before the delete notice.
+		noUpdate bool
+		// finalDeleteUpdate delivers the state of the final delete as an update before the delete notice.
+		finalDeleteUpdate     bool
+		expectPayload         bool
+		expectForceTerminated bool
+		expectNoDeadline      bool
+	}{
+		"exit code 0 sends no payload": {
+			statuses: []v1.ContainerStatus{exited(0)},
+		},
+		"exit code 143 from SIGTERM sends no payload": {
+			statuses: []v1.ContainerStatus{exited(143)},
+		},
+		"exit code 1 sends the payload": {
+			statuses:      []v1.ContainerStatus{exited(1)},
+			expectPayload: true,
+		},
+		"exit code 137 from SIGKILL sends the payload": {
+			statuses:      []v1.ContainerStatus{exited(137)},
+			expectPayload: true,
+		},
+		"a container that still runs sends the payload as force terminated": {
+			statuses:              []v1.ContainerStatus{running},
+			expectPayload:         true,
+			expectForceTerminated: true,
+		},
+		"an update with the final delete keeps the earlier deadline": {
+			statuses:          []v1.ContainerStatus{exited(137)},
+			finalDeleteUpdate: true,
+			expectPayload:     true,
+		},
+		"a pod without an earlier update has no deletion timestamp": {
+			statuses:         []v1.ContainerStatus{exited(137)},
+			noUpdate:         true,
+			expectPayload:    true,
+			expectNoDeadline: true,
+		},
+		"one unclean container of two sends the payload": {
+			statuses:      []v1.ContainerStatus{exited(143), {Name: "sidecar", State: v1.ContainerState{Terminated: &v1.ContainerStateTerminated{ExitCode: 2}}}},
+			expectPayload: true,
+		},
+		"a pod that was not recorded sends nothing": {
+			statuses:    []v1.ContainerStatus{exited(1)},
+			notRecorded: true,
+		},
+		"a pod that ended on its own before the delete keeps its own payload": {
+			statuses:      []v1.ContainerStatus{exited(1)},
+			endedOnItsOwn: true,
+		},
+		"a run that another trigger reported sends nothing": {
+			statuses:      []v1.ContainerStatus{exited(1)},
+			claimedBefore: true,
+		},
+		"a tombstone removes the record and sends nothing": {
+			statuses:  []v1.ContainerStatus{exited(1)},
+			tombstone: true,
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			podIssueService, _, fakeClusterContext, eventsReporter, err := setupTestComponents([]*job.RunState{})
+			require.NoError(t, err)
+
+			deadline := time.Now().Add(-time.Minute).Truncate(time.Second)
+			runningPod := makeRunningPod()
+			runningPod.Annotations[domain.MarkedForDeletion] = time.Now().String()
+			runningPod.Status.ContainerStatuses = []v1.ContainerStatus{running}
+			stoppingPod := runningPod.DeepCopy()
+			stoppingPod.DeletionTimestamp = &metav1.Time{Time: deadline}
+			stoppingPod.DeletionGracePeriodSeconds = pointer.Int64(30)
+			// The final delete has a grace period of 0 and the time of that delete, so the payload must not use it.
+			stoppedPod := runningPod.DeepCopy()
+			stoppedPod.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+			stoppedPod.DeletionGracePeriodSeconds = pointer.Int64(0)
+			stoppedPod.Status.ContainerStatuses = tc.statuses
+			if tc.endedOnItsOwn {
+				stoppedPod.Status.Phase = v1.PodFailed
+				stoppedPod.Annotations[string(v1.PodFailed)] = time.Now().String()
+			}
+			runId := util.ExtractJobRunId(runningPod)
+
+			if !tc.notRecorded {
+				podIssueService.RecordStopRequested(runningPod)
+			}
+			if !tc.noUpdate {
+				fakeClusterContext.SimulateUpdateAddEvent(runningPod, stoppingPod)
+			}
+			if tc.finalDeleteUpdate {
+				fakeClusterContext.SimulateUpdateAddEvent(stoppingPod, stoppedPod)
+			}
+			if tc.claimedBefore {
+				podIssueService.claimRunForTerminationDebug(runId)
+			}
+			if tc.tombstone {
+				fakeClusterContext.SimulateTombstoneDeletionEvent(stoppedPod)
+			} else {
+				fakeClusterContext.SimulateDeletionEvent(stoppedPod)
+			}
+			assert.Empty(t, podIssueService.stopRequestedRunIds, "the delete notice must remove the record")
+			assert.Empty(t, podIssueService.deletionDeadlines, "the delete notice must remove the deadline")
+
+			if !tc.expectPayload {
+				assert.Empty(t, eventsReporter.ReceivedEvents)
+				return
+			}
+			require.Len(t, eventsReporter.ReceivedEvents, 1)
+			assert.Equal(t, runId, eventsReporter.ReceivedEvents[0].JobRunId)
+			debugInfo, ok := eventsReporter.ReceivedEvents[0].Event.Events[0].Event.(*armadaevents.EventSequence_Event_JobRunTerminatedDebugInfo)
+			require.True(t, ok, "expected a JobRunTerminatedDebugInfo event")
+			payload := &reporter.PodDebugInfo{}
+			require.NoError(t, json.Unmarshal([]byte(debugInfo.JobRunTerminatedDebugInfo.DebugMessage), payload))
+			assert.Equal(t, reporter.TriggerStopRequested, payload.Trigger)
+			expectedDeletionTimestamp := deadline.UTC().Format(time.RFC3339)
+			if tc.expectNoDeadline {
+				expectedDeletionTimestamp = ""
+			}
+			assert.Equal(t, expectedDeletionTimestamp, payload.Pod.DeletionTimestamp)
+			assert.Equal(t, pointer.Bool(tc.expectForceTerminated), payload.Pod.ForceTerminated)
 		})
 	}
 }

@@ -160,8 +160,8 @@ func setupClusterAllocationServiceTest(initialJobRuns []*job.RunState) (
 ) {
 	clusterId := fakecontext.NewFakeClusterIdentity("cluster-1", "pool-1")
 	eventReporter := mocks2.NewFakeEventReporter()
-	submitter := &mocks.FakeSubmitter{}
 	jobRunStateManager := job.NewJobRunStateStoreWithInitialState(initialJobRuns)
+	submitter := &mocks.FakeSubmitter{RunStateStore: jobRunStateManager}
 	healthMonitor := &healthmonitor.ManualHealthMonitor{}
 	healthMonitor.SetHealthStatus(true)
 
