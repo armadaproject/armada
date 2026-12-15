@@ -9,29 +9,39 @@ import (
 	lookouthcschema "github.com/armadaproject/armada/internal/lookouthc/schema"
 )
 
-// WithLookoutDb spins up two Lookout test databases in sequence and runs
-// action against each:
-//
-//  1. a fresh database with the lookout migration chain applied;
-//  2. a fresh database with the lookout migration chain applied, then
-//     converted to the partitioned hot-cold shape via ApplyPartitioner.
-//
-// This exercises shared test logic against both the non-partitioned and
-// the experimental partitioned schema.
-func WithLookoutDb(action func(db *pgxpool.Pool) error) error {
-	lookoutMigrations, err := lookoutschema.LookoutMigrations()
+// WithUnpartitionedLookoutDb runs action on a fresh clone of the migrated
+// Lookout schema.
+func WithUnpartitionedLookoutDb(action func(*pgxpool.Pool) error) error {
+	migrations, err := lookoutschema.LookoutMigrations()
 	if err != nil {
 		return err
 	}
+	return database.WithTestDb(migrations, action)
+}
 
-	if err := database.WithTestDb(lookoutMigrations, action); err != nil {
+// WithLookoutDb runs action on separate ordinary and hot/cold Lookout databases.
+func WithLookoutDb(action func(*pgxpool.Pool) error) error {
+	if err := WithUnpartitionedLookoutDb(action); err != nil {
 		return err
 	}
+	return withHotColdLookoutDb(action)
+}
 
-	return database.WithTestDb(lookoutMigrations, func(db *pgxpool.Pool) error {
-		if err := lookouthcschema.ApplyPartitioner(armadacontext.Background(), db); err != nil {
-			return err
-		}
-		return action(db)
+// WithLookoutDbs makes both isolated schemas available to one test fixture.
+func WithLookoutDbs(action func(ordinary, hotCold *pgxpool.Pool) error) error {
+	return WithUnpartitionedLookoutDb(func(ordinary *pgxpool.Pool) error {
+		return withHotColdLookoutDb(func(hotCold *pgxpool.Pool) error {
+			return action(ordinary, hotCold)
+		})
 	})
+}
+
+func withHotColdLookoutDb(action func(*pgxpool.Pool) error) error {
+	migrations, err := lookoutschema.LookoutMigrations()
+	if err != nil {
+		return err
+	}
+	return database.WithPreparedTestDb(migrations, "lookout-hot-cold", func(db *pgxpool.Pool) error {
+		return lookouthcschema.ApplyPartitioner(armadacontext.Background(), db)
+	}, action)
 }

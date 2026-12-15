@@ -1,17 +1,19 @@
 import { QueryClientProvider } from "@tanstack/react-query"
 import { render, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { http, HttpResponse } from "msw"
 import { SnackbarProvider } from "notistack"
 
 import { queryClient } from "../../../../app/App"
 import { makeTestJob } from "../../../../common/fakeJobsUtils"
-import { Job, JobRunState, JobState } from "../../../../models/lookoutModels"
+import { Job, JobRun, JobRunState, JobState } from "../../../../models/lookoutModels"
 import { ApiClientsProvider } from "../../../../services/apiClients"
 import { MockServer } from "../../../../services/lookout/mocks/mockServer"
 
 import { Sidebar } from "./Sidebar"
 
 const mockServer = new MockServer()
+const schedulerTerminationReasonEndpoint = "/api/v1/jobRunSchedulerTerminationReason"
 
 describe("Sidebar", () => {
   let job: Job, onClose: () => undefined
@@ -42,8 +44,15 @@ describe("Sidebar", () => {
         },
       ],
     )
+    // Differs from the run's pending time (now) so a Submitted row showing the wrong time is caught
+    job.submitted = "2020-06-15T12:00:00Z"
     mockServer.setPostJobRunErrorResponseForRunId("1234-5678", "job run error")
     mockServer.setPostJobRunDebugMessageResponseForRunId("1234-5678", { errorString: "job run debug message" })
+    mockServer.use(
+      http.post(schedulerTerminationReasonEndpoint, () =>
+        HttpResponse.json({ error: "No scheduler termination reason found for run" }, { status: 400 }),
+      ),
+    )
     mockServer.setPostJobSpecResponse({
       // eslint-disable-next-line @cspell/spellchecker
       clientId: "01gvgjbr0jrzvschp2f8jhk6n5",
@@ -83,7 +92,7 @@ describe("Sidebar", () => {
   })
 
   afterEach(() => {
-    mockServer.reset()
+    mockServer.resetHandlers()
     // The query client is shared across tests, so drop what one test fetched before the next test asks again
     queryClient.clear()
   })
@@ -91,6 +100,14 @@ describe("Sidebar", () => {
   afterAll(() => {
     mockServer.close()
   })
+
+  // Every run's card fetches its error and debug message, even while collapsed, so each run needs its own responses
+  const mockResponsesForRuns = (runs: JobRun[]) => {
+    for (const run of runs) {
+      mockServer.setPostJobRunErrorResponseForRunId(run.runId, "job run error")
+      mockServer.setPostJobRunDebugMessageResponseForRunId(run.runId, { errorString: "job run debug message" })
+    }
+  }
 
   const renderComponent = () =>
     render(
@@ -124,12 +141,100 @@ describe("Sidebar", () => {
     // First run should already be expanded
     within(getByRole("row", { name: /Run ID/ })).getByText(run.runId)
     within(getByRole("row", { name: /Cluster/ })).getByText(run.cluster)
+    // The time is shown with the user's timestamp settings, so only the year is stable here
+    within(getByRole("row", { name: /Submitted/ })).getByText(/2020/)
+  })
+
+  it("should show when each run of a retried job started waiting in the queue", async () => {
+    // The job is submitted in 2020, and its first run is preempted in 2022 and requeued, so the wait for the second
+    // run is measured from then and not from submission
+    job.runs = [
+      {
+        jobId: "abcde",
+        runId: "1234-5678",
+        cluster: "demo-a",
+        leased: "2021-06-15T12:00:00Z",
+        finished: "2022-06-15T12:00:00Z",
+        jobRunState: JobRunState.RunPreempted,
+      },
+      {
+        jobId: "abcde",
+        runId: "9999-0000",
+        cluster: "demo-b",
+        leased: "2023-06-15T12:00:00Z",
+        jobRunState: JobRunState.RunLeased,
+      },
+    ]
+    mockResponsesForRuns(job.runs)
+    const { getByRole, queryByRole } = renderComponent()
+
+    await userEvent.click(getByRole("tab", { name: /Result/ }))
+
+    // The newest run is expanded first
+    within(getByRole("row", { name: /Requeued/ })).getByText(/2022/)
+    expect(queryByRole("row", { name: /Submitted/ })).toBeNull()
+
+    await userEvent.click(getByRole("button", { name: /Run 1/ }))
+    within(getByRole("row", { name: /Submitted/ })).getByText(/2020/)
+  })
+
+  it("should measure each run's wait from the end of the run before it", async () => {
+    // Each run is requeued when the one before it ends, so a later run must not use the first run's end
+    job.runs = [
+      {
+        jobId: "abcde",
+        runId: "1111-1111",
+        cluster: "demo-a",
+        leased: "2021-06-15T12:00:00Z",
+        finished: "2022-06-15T12:00:00Z",
+        jobRunState: JobRunState.RunPreempted,
+      },
+      {
+        jobId: "abcde",
+        runId: "2222-2222",
+        cluster: "demo-a",
+        leased: "2023-06-15T12:00:00Z",
+        finished: "2024-06-15T12:00:00Z",
+        jobRunState: JobRunState.RunPreempted,
+      },
+      {
+        jobId: "abcde",
+        runId: "3333-3333",
+        cluster: "demo-a",
+        leased: "2025-06-15T12:00:00Z",
+        jobRunState: JobRunState.RunLeased,
+      },
+    ]
+    mockResponsesForRuns(job.runs)
+    const { getByRole, getAllByRole } = renderComponent()
+
+    await userEvent.click(getByRole("tab", { name: /Result/ }))
+    await userEvent.click(getByRole("button", { name: /Run 2/ }))
+    await userEvent.click(getByRole("button", { name: /Run 1/ }))
+
+    // Runs are listed newest first
+    const requeuedRows = getAllByRole("row", { name: /Requeued/ })
+    expect(requeuedRows).toHaveLength(2)
+    within(requeuedRows[0]).getByText(/2024/)
+    within(requeuedRows[1]).getByText(/2022/)
+    within(getByRole("row", { name: /Submitted/ })).getByText(/2020/)
   })
 
   it("should handle runs with errors", async () => {
-    const { getByRole } = renderComponent()
     const run = job.runs[0]
     run.exitCode = 137
+    run.jobRunState = JobRunState.RunPreempted
+
+    const reason = "Job preempted to reclaim queue capacity"
+    mockServer.use(
+      http.post<object, { runId: string }>(schedulerTerminationReasonEndpoint, async ({ request }) => {
+        const { runId } = await request.json()
+        if (runId === run.runId) {
+          return HttpResponse.json({ schedulerTerminationReason: JSON.stringify({ reason }) })
+        }
+      }),
+    )
+    const { getByRole, findByRole, findByText } = renderComponent()
 
     // Switch to runs tab
     await userEvent.click(getByRole("tab", { name: /Result/ }))
@@ -137,6 +242,15 @@ describe("Sidebar", () => {
     // First run should already be expanded
     within(getByRole("row", { name: /Run ID/ })).getByText(run.runId)
     within(getByRole("row", { name: /Exit code/ })).getByText(137)
+
+    await userEvent.click(await findByRole("button", { name: "Scheduler Termination Reason" }))
+    const reasonCode = await findByText(
+      (_, element) => element?.textContent?.includes(JSON.stringify(reason)) ?? false,
+      {
+        selector: "code",
+      },
+    )
+    expect(reasonCode).toBeVisible()
   })
 
   it("should show the pod events table when the run has structured debug info", async () => {
@@ -181,6 +295,29 @@ describe("Sidebar", () => {
 
     expect(await findByText("job run debug message")).toBeInTheDocument()
     expect(queryByRole("table", { name: "Pod events" })).toBeNull()
+  })
+
+  it("should display the run error", async () => {
+    const run = job.runs[0]
+    job.state = JobState.Queued
+    run.jobRunState = JobRunState.RunFailed
+
+    const runError = "Container exceeded its memory limit"
+    mockServer.setPostJobRunErrorResponseForRunId(run.runId, runError)
+    mockServer.use(
+      http.post("/api/v1/jobRunSchedulerTerminationReason", () =>
+        HttpResponse.json({ error: "No scheduler termination reason found for run" }, { status: 400 }),
+      ),
+    )
+    const { getByRole, findByRole, findByText } = renderComponent()
+
+    await userEvent.click(getByRole("tab", { name: /Result/ }))
+    await userEvent.click(await findByRole("button", { name: "Error" }))
+
+    const runErrorCode = await findByText((_, element) => element?.textContent === runError, {
+      selector: '[role="region"] code',
+    })
+    expect(runErrorCode).toBeVisible()
   })
 
   it("should handle no runs", async () => {

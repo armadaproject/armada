@@ -562,8 +562,13 @@ func (s *Simulator) handleScheduleEvent(ctx *armadacontext.Context) error {
 		if err != nil {
 			return err
 		}
+		poolConfig := s.schedulingConfig.GetPoolConfig(pool)
+		if poolConfig == nil {
+			// A pool in the cluster spec need not have a scheduling config entry.
+			poolConfig = &configuration.PoolConfig{Name: pool}
+		}
 		sctx := schedulercontext.NewSchedulingContextAt(
-			pool,
+			*poolConfig,
 			fairnessCostProvider,
 			s.limiter,
 			nil, // no fairshare preemption rate limit in the simulator

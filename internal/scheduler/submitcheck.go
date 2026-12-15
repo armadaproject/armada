@@ -164,8 +164,8 @@ func (srv *SubmitChecker) updateExecutors(ctx *armadacontext.Context) error {
 	for _, pool := range srv.schedulingConfig.Pools {
 		poolNodes := nodesByPool[pool.Name]
 
-		for _, awayPool := range pool.AwayPools {
-			poolNodes = append(poolNodes, nodesByPool[awayPool.Name]...)
+		for _, crossPool := range pool.GetCrossPoolSchedulingPools() {
+			poolNodes = append(poolNodes, nodesByPool[crossPool]...)
 		}
 
 		nodeDbConfig := scheduling.NodeDbIndexConfiguration{
@@ -310,9 +310,14 @@ func (srv *SubmitChecker) getSchedulingResult(originalGangCtx *context.GangSched
 		sb.WriteString(fmt.Sprintf("pool %s:\n", pool.Name))
 
 		if originalGangCtx.RequestsFloatingResources {
-			rr := originalGangCtx.TotalResourceRequests
-			if ok, reason := srv.floatingResourceTypes.WithinLimits(pool.Name, rr); !ok {
-				sb.WriteString(fmt.Sprintf("job/gang requests floating resources %s but %s\n", rr.OfType(internaltypes.Floating).String(), reason))
+			resourceRequests := originalGangCtx.TotalResourceRequests
+			if ok, reason := srv.floatingResourceTypes.IsConfiguredForPool(pool.Name, resourceRequests); !ok {
+				sb.WriteString(fmt.Sprintf("job/gang requests floating resources %s but %s\n", resourceRequests.OfType(internaltypes.Floating).String(), reason))
+				sb.WriteString("\n---\n")
+				continue
+			}
+			if ok, reason, _ := srv.floatingResourceTypes.WithinLimits(pool.Name, resourceRequests); !ok {
+				sb.WriteString(fmt.Sprintf("job/gang requests floating resources %s but %s\n", resourceRequests.OfType(internaltypes.Floating).String(), reason))
 				sb.WriteString("\n---\n")
 				continue
 			}
@@ -342,7 +347,7 @@ func (srv *SubmitChecker) getSchedulingResult(originalGangCtx *context.GangSched
 		}
 
 		if ok {
-			if !gctx.JobSchedulingContexts[0].PodSchedulingContext.ScheduledAway || len(pool.AwayPools) > 0 {
+			if !gctx.JobSchedulingContexts[0].PodSchedulingContext.ScheduledAway || len(pool.GetCrossPoolSchedulingPools()) > 0 {
 				for _, pool := range srv.getPoolsBySubmissionGroup(pool.GetSubmissionGroup()) {
 					successfulPools[pool] = true
 				}
