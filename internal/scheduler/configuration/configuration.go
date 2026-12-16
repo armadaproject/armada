@@ -366,6 +366,8 @@ type SchedulingConfig struct {
 	// Executors that haven't heartbeated in this time period are considered stale.
 	// No new jobs are scheduled onto stale executors.
 	ExecutorTimeout time.Duration
+	// When true, the scheduler ends a preempted or cancelled job after its pod stops.
+	AwaitPodTermination bool
 	// Maximum number of jobs that can be assigned to a executor but not yet acknowledged, before
 	// the scheduler is excluded from consideration by the scheduler.
 	MaxUnacknowledgedJobsPerExecutor uint
