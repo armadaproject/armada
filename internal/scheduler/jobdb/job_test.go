@@ -446,10 +446,14 @@ func TestJob_FailureCount(t *testing.T) {
 		run       func(r *JobRun)
 		wantCount uint32
 	}{
-		"a failed run counts":                        {run: func(r *JobRun) { r.failed = true }, wantCount: 1},
-		"a run preempted in this cycle counts":       {run: func(r *JobRun) { r.failed = true; r.preemptedTime = &preemptedTime }, wantCount: 1},
-		"a preempted run from the database counts":   {run: func(r *JobRun) { r.preempted = true }, wantCount: 1},
-		"a lease-returned run does not count":        {run: func(r *JobRun) { r.failed = true; r.returned = true }, wantCount: 0},
+		"a failed run counts":                      {run: func(r *JobRun) { r.failed = true }, wantCount: 1},
+		"a run preempted in this cycle counts":     {run: func(r *JobRun) { r.failed = true; r.preemptedTime = &preemptedTime }, wantCount: 1},
+		"a preempted run from the database counts": {run: func(r *JobRun) { r.preempted = true }, wantCount: 1},
+		"a lease-returned run does not count":      {run: func(r *JobRun) { r.failed = true; r.returned = true }, wantCount: 0},
+		"a run returned while its pod stopped for a preemption counts": {
+			run:       func(r *JobRun) { r.failed = true; r.returned = true; r.preemptedTime = &preemptedTime },
+			wantCount: 1,
+		},
 		"a succeeded run does not count":             {run: func(r *JobRun) { r.succeeded = true }, wantCount: 0},
 		"a cancelled run does not count":             {run: func(r *JobRun) { r.cancelled = true }, wantCount: 0},
 		"a run that is still running does not count": {run: func(r *JobRun) { r.running = true }, wantCount: 0},
