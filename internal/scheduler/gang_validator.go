@@ -2,15 +2,16 @@ package scheduler
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	armadaslices "github.com/armadaproject/armada/internal/common/slices"
 	"github.com/armadaproject/armada/internal/scheduler/jobdb"
 )
 
-type invalidGangJobDetails struct {
-	jobId  string
-	reason string
+type gangValidationResult struct {
+	invalid map[string]string // job ID to rejection reason
+	waiting map[gangKey]bool  // consistent gangs awaiting more members
 }
 
 type gangKey struct {
@@ -18,8 +19,12 @@ type gangKey struct {
 	gangId string
 }
 
+func gangKeyForJob(job *jobdb.Job) gangKey {
+	return gangKey{queue: job.Queue(), gangId: job.GetGangInfo().Id()}
+}
+
 type SubmitGangValidator interface {
-	Validate(txn *jobdb.Txn, jobs []*jobdb.Job) ([]*invalidGangJobDetails, error)
+	Validate(txn *jobdb.Txn, jobs []*jobdb.Job) (gangValidationResult, error)
 }
 
 type GangValidator struct{}
@@ -28,81 +33,60 @@ func NewGangValidator() *GangValidator {
 	return &GangValidator{}
 }
 
-func (g *GangValidator) Validate(txn *jobdb.Txn, jobs []*jobdb.Job) ([]*invalidGangJobDetails, error) {
-	var result []*invalidGangJobDetails
-
-	for key, gangJobs := range armadaslices.GroupByFunc(
-		jobs,
-		func(job *jobdb.Job) gangKey {
-			return gangKey{queue: job.Queue(), gangId: job.GetGangInfo().Id()}
-		},
-	) {
+func (g *GangValidator) Validate(txn *jobdb.Txn, jobs []*jobdb.Job) (gangValidationResult, error) {
+	result := gangValidationResult{invalid: make(map[string]string), waiting: make(map[gangKey]bool)}
+	for key, gangJobs := range armadaslices.GroupByFunc(jobs, gangKeyForJob) {
 		if key.gangId == "" {
 			continue
 		}
 
-		valid, reason, err := g.validateGang(txn, &key, gangJobs)
+		// Count live siblings even if they were validated in an earlier cycle.
+		members, err := txn.GetGangJobsByGangId(key.queue, key.gangId)
 		if err != nil {
-			return nil, err
+			return gangValidationResult{}, err
+		}
+		members = slices.DeleteFunc(members, func(job *jobdb.Job) bool { return job.InTerminalState() })
+		if len(members) < len(gangJobs) {
+			return gangValidationResult{}, fmt.Errorf("jobs being validated missing from job db")
 		}
 
-		if !valid {
+		// Reject inconsistent declarations even if the gang is still undersized.
+		if reason := invalidGangReason(members); reason != "" {
 			for _, gangJob := range gangJobs {
-				result = append(result, &invalidGangJobDetails{jobId: gangJob.Id(), reason: reason})
+				result.invalid[gangJob.Id()] = reason
 			}
+		} else if len(members) < members[0].GetGangInfo().Cardinality() {
+			result.waiting[key] = true
 		}
 	}
 
 	return result, nil
 }
 
-func (g *GangValidator) validateGang(txn *jobdb.Txn, key *gangKey, gangJobs []*jobdb.Job) (bool, string, error) {
-	if len(gangJobs) == 0 {
-		return false, "", fmt.Errorf("no gang jobs supplied for gang %s - %s", key.queue, key.gangId)
-	}
-
-	allGangMembersInDb, err := txn.GetGangJobsByGangId(key.queue, key.gangId)
-	if err != nil {
-		return false, "", err
-	}
-	if len(allGangMembersInDb) == 0 || len(allGangMembersInDb) < len(gangJobs) {
-		return false, "", fmt.Errorf("jobs being validated missing from job db")
-	}
-
-	jobsByGangUniqueGangInfo := armadaslices.GroupByFunc(
-		allGangMembersInDb,
-		func(job *jobdb.Job) jobdb.GangInfo {
-			return job.GetGangInfo()
-		},
-	)
-
-	// Validate all gang members are queued and have consistent priority class
-	representativeJob := allGangMembersInDb[0]
-	for _, gangJob := range allGangMembersInDb {
+func invalidGangReason(members []*jobdb.Job) string {
+	representativeJob := members[0]
+	info := representativeJob.GetGangInfo()
+	for _, gangJob := range members {
 		if !gangJob.Queued() {
-			reason := fmt.Sprintf("cannot submit to gang that has running jobs - example running job %s", gangJob.Id())
-			return false, reason, nil
+			return fmt.Sprintf("cannot submit to gang that has running jobs - example running job %s", gangJob.Id())
 		}
 		if representativeJob.PriorityClassName() != gangJob.PriorityClassName() {
-			reason := fmt.Sprintf("cannot submit jobs with different priority classes to the same gang - job %s has priority class %s but job %s has %s",
+			return fmt.Sprintf("cannot submit jobs with different priority classes to the same gang - job %s has priority class %s but job %s has %s",
 				representativeJob.Id(), representativeJob.PriorityClassName(), gangJob.Id(), gangJob.PriorityClassName())
-			return false, reason, nil
+		}
+		if gangJob.GetGangInfo() != info {
+			byInfo := armadaslices.GroupByFunc(members, (*jobdb.Job).GetGangInfo)
+			return fmt.Sprintf("cannot submit jobs with different gang info with the same gang id, found %d unique sets of gang info for gang id %s\n%s",
+				len(byInfo), info.Id(), createGangInfoSummaryString(byInfo))
 		}
 	}
 
-	if len(jobsByGangUniqueGangInfo) > 1 {
-		reason := fmt.Sprintf("cannot submit jobs with different gang info with the same gan id, found %d unique sets of gang info for gang id %s\n%s",
-			len(jobsByGangUniqueGangInfo), key.gangId, createGangInfoSummaryString(jobsByGangUniqueGangInfo))
-		return false, reason, nil
+	if len(members) > info.Cardinality() {
+		return fmt.Sprintf("cannot submit more jobs to gang than specified in gang cardinality - cardinality set to %d (based on job %s) but found %d jobs",
+			info.Cardinality(), representativeJob.Id(), len(members))
 	}
 
-	if len(allGangMembersInDb) > representativeJob.GetGangInfo().Cardinality() {
-		reason := fmt.Sprintf("cannot submit more jobs to gang than specified in gang cardinality - cardinality set to %d (based on job %s) but found %d jobs",
-			gangJobs[0].GetGangInfo().Cardinality(), representativeJob.Id(), len(gangJobs))
-		return false, reason, nil
-	}
-
-	return true, "", nil
+	return ""
 }
 
 func createGangInfoSummaryString(gangInfos map[jobdb.GangInfo][]*jobdb.Job) string {

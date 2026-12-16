@@ -1656,7 +1656,20 @@ func (s *Scheduler) submitCheck(ctx *armadacontext.Context, txn *jobdb.Txn) ([]*
 		jobsToCheck = append(jobsToCheck, job)
 	}
 
-	results, queueDurations, err := s.submitChecker.Check(ctx, jobsToCheck)
+	gangs, err := s.gangValidator.Validate(txn, jobsToCheck)
+	if err != nil {
+		return nil, err
+	}
+	// Leave incomplete gangs unvalidated and without eligible pools until all
+	// members can be checked together. Invalid submissions are rejected below.
+	ready := jobsToCheck
+	if len(gangs.waiting) > 0 || len(gangs.invalid) > 0 {
+		ready = armadaslices.Filter(jobsToCheck, func(job *jobdb.Job) bool {
+			_, invalid := gangs.invalid[job.Id()]
+			return !invalid && !gangs.waiting[gangKeyForJob(job)]
+		})
+	}
+	results, queueDurations, err := s.submitChecker.Check(ctx, ready)
 	if err != nil {
 		return nil, err
 	}
@@ -1664,34 +1677,35 @@ func (s *Scheduler) submitCheck(ctx *armadacontext.Context, txn *jobdb.Txn) ([]*
 		s.metrics.ReportSubmitCheckDuration(queueDurations)
 	}
 
-	// Only process jobs that Check() returned results for.
-	// Check() may return partial results when time limits are exceeded.
-	checkedJobs := make([]*jobdb.Job, 0, len(results))
-	for _, job := range jobsToCheck {
-		if _, ok := results[job.Id()]; ok {
-			checkedJobs = append(checkedJobs, job)
+	// Placement ignores unknown resources. Check requests before assigning any
+	// pools so that one invalid member cannot leave a partially validated gang.
+	invalidRequests := make(map[gangKey]string)
+	for _, job := range ready {
+		if _, checked := results[job.Id()]; !checked {
+			continue
 		}
-	}
-
-	for _, job := range checkedJobs {
-		err := job.ValidateResourceRequests()
-		if err != nil {
-			results[job.Id()] = schedulingResult{isSchedulable: false, reason: "invalid resource request: " + err.Error()}
+		if err := job.ValidateResourceRequests(); err != nil {
+			reason := "invalid resource request: " + err.Error()
+			if job.IsInGang() {
+				invalidRequests[gangKeyForJob(job)] = fmt.Sprintf("gang member %s: %s", job.Id(), reason)
+			} else {
+				results[job.Id()] = schedulingResult{reason: reason}
+			}
 		}
-	}
-
-	invalidGangJobs, err := s.gangValidator.Validate(txn, checkedJobs)
-	if err != nil {
-		return nil, err
-	}
-	for _, invalidJob := range invalidGangJobs {
-		results[invalidJob.jobId] = schedulingResult{isSchedulable: false, reason: invalidJob.reason}
 	}
 
 	events := make([]*armadaevents.EventSequence, 0)
 	jobsToUpdate := make([]*jobdb.Job, 0)
-	for _, job := range checkedJobs {
-		result := results[job.Id()]
+	for _, job := range jobsToCheck {
+		result, checked := results[job.Id()]
+		if reason, invalid := gangs.invalid[job.Id()]; invalid {
+			result = schedulingResult{reason: reason}
+		} else if !checked {
+			// Deferred gang or a partial result due to the submit-check deadline.
+			continue
+		} else if reason, invalid := invalidRequests[gangKeyForJob(job)]; invalid {
+			result = schedulingResult{reason: reason}
+		}
 
 		es := &armadaevents.EventSequence{
 			Queue:      job.Queue(),
