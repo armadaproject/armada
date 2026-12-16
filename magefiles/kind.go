@@ -7,6 +7,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
+
+	"github.com/magefile/mage/mg"
 
 	semver "github.com/Masterminds/semver/v3"
 	"github.com/magefile/mage/sh"
@@ -262,41 +265,28 @@ func remapDockerImagesInKubernetesManifest(filePath string, images []string, bui
 	return f.Name(), nil
 }
 
-func kindSetupExternalImages(buildConfig BuildConfig, images []string, clusterName string) error {
+func pullKindImages(images []string) error {
+	started := time.Now()
 	for _, image := range images {
-		image = remapDockerRegistryIfRequired(image, buildConfig.DockerRegistries)
 		if err := dockerRun("pull", image); err != nil {
-			return fmt.Errorf("error pulling image: %w", err)
-		}
-
-		err := kindRun("load", "docker-image", image, "--name", clusterName)
-		if err != nil {
-			return fmt.Errorf("error loading image to kind: %w", err)
+			return fmt.Errorf("pull Kind image %s: %w", image, err)
 		}
 	}
-
+	fmt.Println("Time to pull Kind images:", time.Since(started))
 	return nil
 }
 
 // kindSetup provisions every cluster in configDir. Only when isDefault also writes the internal
-// kubeconfig and applies the extra dev/CI resources (ingress-nginx, namespace, preloaded images)
-// - a multi-cluster config dir gets just the cluster + priorityclasses.
+// kubeconfig and applies the extra dev/CI resources (ingress-nginx, preloaded images)
+// - a multi-cluster config dir gets just the cluster + priorityclasses + namespace.
+// It returns the name of the (first) cluster.
 func kindSetup(configDir string, isDefault bool) (string, error) {
-	kubeconfigPath := ""
-	if isDefault {
-		kubeconfigPath = KIND_CONFIG_EXTERNAL
-	}
-	names, err := kindClustersFromDir(configDir, KIND_MULTI_CLUSTER_KUBECONFIG_DIR, kubeconfigPath)
-	if err != nil {
-		return "", err
-	}
-	name := names[0]
 	if !isDefault {
-		return name, nil
-	}
-
-	if err := kindWriteInternalKubeConfig(name); err != nil {
-		return "", err
+		names, err := kindClustersFromDir(configDir, KIND_MULTI_CLUSTER_KUBECONFIG_DIR, "")
+		if err != nil {
+			return "", err
+		}
+		return names[0], nil
 	}
 
 	buildConfig, err := getBuildConfig()
@@ -304,38 +294,72 @@ func kindSetup(configDir string, isDefault bool) (string, error) {
 		return "", err
 	}
 
-	err = kindSetupExternalImages(buildConfig, getImagesUsedInTestsOrControllers(), name)
-	if err != nil {
-		return "", err
-	}
-
+	// priorityclasses.yaml and namespace.yaml are applied by kindInitCluster for every cluster.
 	resources := []string{
 		"_local/kind/ingress-nginx.yaml",
 		"_local/kind/priorityclasses.yaml",
 	}
-	for _, f := range resources {
-		images, err := imagesFromFile(f)
+	manifestPaths := make([]string, 0, len(resources))
+	images := getImagesUsedInTestsOrControllers()
+	for _, resource := range resources {
+		manifestImages, err := imagesFromFile(resource)
 		if err != nil {
 			return "", err
 		}
-
-		err = kindSetupExternalImages(buildConfig, images, name)
+		path, err := remapDockerImagesInKubernetesManifest(resource, manifestImages, buildConfig)
 		if err != nil {
 			return "", err
 		}
+		manifestPaths = append(manifestPaths, path)
+		images = append(images, manifestImages...)
+	}
 
-		file, err := remapDockerImagesInKubernetesManifest(f, images, buildConfig)
-		if err != nil {
-			return "", err
-		}
-
-		err = kubectlRun("apply", "-f", file, "--context", "kind-"+name)
-		if err != nil {
-			return "", err
+	var uniqueImages []string
+	seen := make(map[string]bool, len(images))
+	for _, image := range images {
+		image = remapDockerRegistryIfRequired(image, buildConfig.DockerRegistries)
+		if !seen[image] {
+			uniqueImages = append(uniqueImages, image)
+			seen[image] = true
 		}
 	}
 
+	// Create the cluster and pull the images concurrently.
+	var names []string
+	mg.Deps(
+		func() error {
+			var err error
+			names, err = kindClustersFromDir(configDir, KIND_MULTI_CLUSTER_KUBECONFIG_DIR, KIND_CONFIG_EXTERNAL)
+			return err
+		},
+		func() error {
+			return pullKindImages(uniqueImages)
+		},
+	)
+	name := names[0]
+
+	if err := kindWriteInternalKubeConfig(name); err != nil {
+		return "", err
+	}
+
+	started := time.Now()
+	imageLoadArgs := append([]string{"load", "docker-image", "--name", name}, uniqueImages...)
+	if err := kindRun(imageLoadArgs...); err != nil {
+		return "", fmt.Errorf("load images %v into Kind: %w", uniqueImages, err)
+	}
+	fmt.Println("Time to load Kind images:", time.Since(started))
+
+	for _, path := range manifestPaths {
+		if err := kubectlRun("apply", "-f", path, "--context", "kind-"+name); err != nil {
+			return "", err
+		}
+	}
 	return name, nil
+}
+
+// kindSingleCluster adapts Kind.SingleCluster for use with mg.Deps.
+func kindSingleCluster() error {
+	return Kind{}.SingleCluster()
 }
 
 // kindWriteInternalKubeConfig writes the named cluster's internal kubeconfig to

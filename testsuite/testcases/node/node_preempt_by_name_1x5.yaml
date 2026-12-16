@@ -1,6 +1,6 @@
 numBatches: 1
 batchSize: 5
-queue: e2e-test-queue
+queue: e2e-node-preempt
 jobSetId: node-preempt-test
 jobs:
   - priority: 0
@@ -37,7 +37,7 @@ preemptOnNode:
   request:
     executor: local-cluster
     queues:
-      - e2e-test-queue
+      - e2e-node-preempt
 expectedEvents:
   - submitted:
   - preempted:
