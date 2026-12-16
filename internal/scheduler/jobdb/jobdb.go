@@ -955,7 +955,7 @@ func (txn *Txn) GetByRunId(runId string) *Job {
 	return txn.GetById(jobId)
 }
 
-// HasQueuedJobs returns true if the queue has any jobs in the running state or false otherwise
+// HasQueuedJobs returns true if the queue has any queued jobs.
 func (txn *Txn) HasQueuedJobs(queue string) bool {
 	queuedJobs, ok := txn.jobsByQueue[queue]
 	if !ok {
@@ -1018,8 +1018,13 @@ func (txn *Txn) GetAll() []*Job {
 
 // GetQueuedJobsByPool returns all queued jobs against a given pool
 func (txn *Txn) GetQueuedJobsByPool(pool string) []*Job {
-	allJobs := make([]*Job, 0)
-	for _, jobs := range txn.jobsByPoolAndQueue[pool] {
+	poolQueues := txn.jobsByPoolAndQueue[pool]
+	totalJobs := 0
+	for _, jobs := range poolQueues {
+		totalJobs += jobs.Len()
+	}
+	allJobs := make([]*Job, 0, totalJobs)
+	for _, jobs := range poolQueues {
 		allJobs = append(allJobs, jobs.Items()...)
 	}
 	return allJobs

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -21,7 +20,8 @@ import (
 type Dev mg.Namespace
 
 const (
-	goremanPackage   = "github.com/mattn/goreman@v0.3.15"
+	goremanPackage   = "github.com/mattn/goreman"
+	goremanVersion   = "v0.3.15"
 	stackComposeFile = "_local/compose/stack.yaml"
 	fullComposeFile  = "_local/compose/full.yaml"
 	initScript       = "_local/scripts/init.sh"
@@ -172,17 +172,48 @@ func (Dev) Down() error {
 
 // Full brings up the entire Armada stack in containers via _local/compose/full.yaml.
 // Unlike dev:up (host-process goreman flow), every component runs as a container, with a
-// real executor against a Kind cluster. This is what CI uses for integration tests.
+// real executor against a Kind cluster.
 //
 // It builds the bundle images, sets up Kind (which writes the executor's kubeconfig to
 // .kube/internal/config), then brings the stack up. Migrations run as compose services
 // ordered ahead of the components, so no separate init step is needed.
 func (Dev) Full() error {
-	mg.Deps(mg.F(goreleaserMinimalRelease, "bundle", "lookout-bundle"))
-	if err := (Kind{}).SingleCluster(); err != nil {
-		return err
-	}
-	return sh.RunV("docker", "compose", "-f", fullComposeFile, "up", "-d", "--wait")
+	prepareFullStack()
+	return startFullStack()
+}
+
+func prepareFullStack() {
+	// Compose uses the bundle images directly and doesn't need the snapshot archive.
+	mg.Deps(mg.F(goreleaserMinimalRelease, true, "bundle", "lookout-bundle"), kindSingleCluster)
+}
+
+func startFullStack() error {
+	started := time.Now()
+	err := sh.RunV("docker", "compose", "-f", fullComposeFile, "up", "-d", "--wait")
+	fmt.Println("Time to start full Compose stack:", time.Since(started))
+	return err
+}
+
+func pullFullStackDependencies() error {
+	started := time.Now()
+	err := sh.RunV("docker", "compose", "-f", fullComposeFile, "pull", "--policy", "missing",
+		"redis", "postgres", "pulsar", "jaeger", "otel-collector")
+	fmt.Println("Time to pull Compose dependencies:", time.Since(started))
+	return err
+}
+
+// Integration starts the full stack and prepares the host tools for IntegrationTests.
+func (Dev) Integration() error {
+	mg.Deps(prepareFullStack, buildIntegrationCLIs, pullFullStackDependencies)
+	return startFullStack()
+}
+
+// IntegrationTests runs the integration suite using the tools built by Integration.
+func (Dev) IntegrationTests() error {
+	started := time.Now()
+	prepareIntegrationSuite(integrationCLI("armadactl"))
+	fmt.Println("Time to prepare the integration test queues and verify readiness:", time.Since(started))
+	return runTestSuite(integrationCLI("testsuite"))
 }
 
 // FullDown stops the containerized full stack and tears down the Kind cluster.
@@ -239,10 +270,5 @@ func installGoreman() error {
 	if _, err := os.Stat(goremanBin()); err == nil {
 		return nil
 	}
-	fmt.Println("Installing", goremanPackage, "to", goremanBin())
-	cmd := exec.Command("go", "install", goremanPackage)
-	cmd.Env = append(os.Environ(), "GOBIN="+LocalBin)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	return cmd.Run()
+	return installDependency(LocalBin, goremanPackage, goremanVersion)
 }

@@ -190,6 +190,84 @@ func TestMerge_UpdateJobQueuedState(t *testing.T) {
 	assert.Equal(t, expectedResult, updatedJobQueuedState1)
 }
 
+func TestMerge_EndTimeWritesGiveTheResultOfSeparateWrites(t *testing.T) {
+	first, second := time.Unix(1, 0), time.Unix(2, 0)
+	tests := []struct {
+		name     string
+		older    DbOperation
+		newer    DbOperation
+		expected DbOperation
+	}{
+		{
+			name:     "a second success of a run keeps the first time",
+			older:    MarkRunsSucceeded{"run-1": {JobId: "job-1", Time: first}},
+			newer:    MarkRunsSucceeded{"run-1": {JobId: "job-1", Time: second}, "run-2": {JobId: "job-2", Time: second}},
+			expected: MarkRunsSucceeded{"run-1": {JobId: "job-1", Time: first}, "run-2": {JobId: "job-2", Time: second}},
+		},
+		{
+			name:     "a second cancellation of a job keeps the first time",
+			older:    MarkJobsCancelled{"job-1": first},
+			newer:    MarkJobsCancelled{"job-1": second, "job-2": second},
+			expected: MarkJobsCancelled{"job-1": first, "job-2": second},
+		},
+		{
+			name:     "a second failure of a run keeps the first time and every flag",
+			older:    MarkRunsFailed{"run-1": {JobId: "job-1", LeaseReturned: true, FailureTime: first}},
+			newer:    MarkRunsFailed{"run-1": {JobId: "job-1", RunAttempted: true, FailureTime: second}, "run-2": {JobId: "job-2", FailureTime: second}},
+			expected: MarkRunsFailed{"run-1": {JobId: "job-1", LeaseReturned: true, RunAttempted: true, FailureTime: first}, "run-2": {JobId: "job-2", FailureTime: second}},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.True(t, tc.older.Merge(tc.newer))
+			assert.Equal(t, tc.expected, tc.older)
+		})
+	}
+}
+
+func TestCanBeAppliedBefore_EndTimeWritesKeepTheirOrder(t *testing.T) {
+	now := time.Unix(1, 0)
+	succeeded := func(run, job string) MarkRunsSucceeded { return MarkRunsSucceeded{run: {JobId: job, Time: now}} }
+	stopped := func(run, job string) MarkRunsStopped { return MarkRunsStopped{run: {JobId: job, Time: now}} }
+	failed := func(run, job string) MarkRunsFailed {
+		return MarkRunsFailed{run: &JobRunFailed{JobId: job, FailureTime: now}}
+	}
+	cancelled := MarkJobsCancelled{"job-1": now}
+	tests := []struct {
+		name     string
+		newer    DbOperation
+		older    DbOperation
+		expected bool
+	}{
+		{name: "a success does not move before a stop of the same run", newer: succeeded("run-1", "job-1"), older: stopped("run-1", "job-1"), expected: false},
+		{name: "a failure does not move before a stop of the same run", newer: failed("run-1", "job-1"), older: stopped("run-1", "job-1"), expected: false},
+		{name: "a success moves before a stop of another run", newer: succeeded("run-1", "job-1"), older: stopped("run-2", "job-2"), expected: true},
+		{name: "a stop does not move before a success of the same run", newer: stopped("run-1", "job-1"), older: succeeded("run-1", "job-1"), expected: false},
+		{name: "a stop does not move before a failure of the same run", newer: stopped("run-1", "job-1"), older: failed("run-1", "job-1"), expected: false},
+		{name: "a stop moves before a success of another run", newer: stopped("run-1", "job-1"), older: succeeded("run-2", "job-2"), expected: true},
+		{name: "a success does not move before a failure of the same run", newer: succeeded("run-1", "job-1"), older: failed("run-1", "job-1"), expected: false},
+		{name: "a failure does not move before a success of the same run", newer: failed("run-1", "job-1"), older: succeeded("run-1", "job-1"), expected: false},
+		{name: "a failure moves before a success of another run", newer: failed("run-2", "job-2"), older: succeeded("run-1", "job-1"), expected: true},
+		{name: "a job cancellation never moves before a failure", newer: cancelled, older: failed("run-2", "job-2"), expected: false},
+		{name: "a job cancellation never moves before a success", newer: cancelled, older: succeeded("run-2", "job-2"), expected: false},
+		{name: "a job cancellation never moves before a stop", newer: cancelled, older: stopped("run-2", "job-2"), expected: false},
+		{name: "a failure does not move before a cancellation of its job", newer: failed("run-1", "job-1"), older: cancelled, expected: false},
+		{name: "a failure moves before a cancellation of another job", newer: failed("run-2", "job-2"), older: cancelled, expected: true},
+		{name: "a success does not move before a cancellation of its job", newer: succeeded("run-1", "job-1"), older: cancelled, expected: false},
+		{name: "a stop does not move before a cancellation of its job", newer: stopped("run-1", "job-1"), older: cancelled, expected: false},
+		{name: "a stop moves before a cancellation of another job", newer: stopped("run-2", "job-2"), older: cancelled, expected: true},
+		{name: "a failure moves before a stop of another run", newer: failed("run-1", "job-1"), older: stopped("run-2", "job-2"), expected: true},
+		{name: "a stop moves before a failure of another run", newer: stopped("run-1", "job-1"), older: failed("run-2", "job-2"), expected: true},
+		{name: "a success moves before a failure of another run", newer: succeeded("run-1", "job-1"), older: failed("run-2", "job-2"), expected: true},
+		{name: "a success moves before a cancellation of another job", newer: succeeded("run-2", "job-2"), older: cancelled, expected: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, tc.newer.CanBeAppliedBefore(tc.older))
+		})
+	}
+}
+
 func TestCanBeAppliedBefore_UpdateJobSetPriorities(t *testing.T) {
 	first := UpdateJobSetPriorities{
 		jobSets:   map[JobSetKey]int64{{queue: testQueueName, jobSet: "set1"}: 1},
@@ -396,19 +474,51 @@ func TestDbOperationOptimisation(t *testing.T) {
 		"MarkRunsSucceeded": {N: 3, Ops: []DbOperation{
 			InsertJobs{jobIds[0]: &JobInsertion{Job: &schedulerdb.Job{JobID: jobIds[0]}}},                                            // 1
 			InsertRuns{runIds[0]: &JobRunDetails{Queue: testQueueName, DbRun: &schedulerdb.Run{JobID: jobIds[0], RunID: runIds[0]}}}, // 2
-			MarkRunsSucceeded{runIds[0]: time.Time{}},                                                                                // 3
+			MarkRunsSucceeded{runIds[0]: {JobId: jobIds[0]}},                                                                         // 3
 			InsertJobs{jobIds[1]: &JobInsertion{Job: &schedulerdb.Job{JobID: jobIds[1]}}},                                            // 3
 			InsertRuns{runIds[1]: &JobRunDetails{Queue: testQueueName, DbRun: &schedulerdb.Run{JobID: jobIds[0], RunID: runIds[1]}}}, // 3
-			MarkRunsSucceeded{runIds[1]: time.Time{}},                                                                                // 3
+			MarkRunsSucceeded{runIds[1]: {JobId: jobIds[1]}},                                                                         // 3
 			InsertJobs{jobIds[2]: &JobInsertion{Job: &schedulerdb.Job{JobID: jobIds[2]}}},                                            // 3
+		}},
+		"cancellations and run failures of other jobs merge into one operation each": {N: 5, Ops: func() []DbOperation {
+			jobs := InsertJobs{}
+			runs := InsertRuns{}
+			for i := 0; i < 8; i++ {
+				jobs[jobIds[i]] = &JobInsertion{Job: &schedulerdb.Job{JobID: jobIds[i], Queue: testQueueName, JobSet: "set1"}}
+				if i%2 == 1 {
+					runs[runIds[i]] = &JobRunDetails{Queue: testQueueName, DbRun: &schedulerdb.Run{JobID: jobIds[i], RunID: runIds[i]}}
+				}
+			}
+			ops := []DbOperation{jobs, runs}
+			for i := 0; i < 8; i += 2 {
+				ops = append(ops,
+					MarkJobsCancelled{jobIds[i]: time.Unix(1, 0)},
+					MarkRunsFailed{runIds[i+1]: &JobRunFailed{JobId: jobIds[i+1], FailureTime: time.Unix(1, 0)}},
+				)
+			}
+			return ops
+		}()},
+		"a failure and a later cancellation of its job keep their order": {N: 4, Ops: []DbOperation{
+			InsertJobs{jobIds[0]: &JobInsertion{Job: &schedulerdb.Job{JobID: jobIds[0], Queue: testQueueName, JobSet: "set1"}}},      // 1
+			InsertRuns{runIds[0]: &JobRunDetails{Queue: testQueueName, DbRun: &schedulerdb.Run{JobID: jobIds[0], RunID: runIds[0]}}}, // 2
+			MarkRunsFailed{runIds[0]: &JobRunFailed{JobId: jobIds[0], FailureTime: time.Unix(1, 0)}},                                 // 3
+			MarkJobsCancelled{jobIds[0]: time.Unix(2, 0)},                                                                            // 4
+		}},
+		"a later stop request or stop time of a run keeps the first": {N: 3, Ops: []DbOperation{
+			InsertRuns{runIds[0]: &JobRunDetails{Queue: testQueueName, DbRun: &schedulerdb.Run{JobID: jobIds[0], RunID: runIds[0]}}},    // 1
+			MarkRunsStopRequested{runIds[0]: []byte("first")},                                                                           // 3
+			InsertRuns{runIds[1]: &JobRunDetails{Queue: testQueueName, DbRun: &schedulerdb.Run{JobID: jobIds[1], RunID: runIds[1]}}},    // 1
+			MarkRunsStopRequested{runIds[1]: []byte("first"), runIds[0]: []byte("second")},                                              // 3
+			MarkRunsStopped{runIds[0]: {JobId: jobIds[0], Time: time.Unix(1, 0)}},                                                       // 2
+			MarkRunsStopped{runIds[0]: {JobId: jobIds[0], Time: time.Unix(2, 0)}, runIds[1]: {JobId: jobIds[1], Time: time.Unix(2, 0)}}, // 2
 		}},
 		"MarkRunsFailed": {N: 3, Ops: []DbOperation{
 			InsertJobs{jobIds[0]: &JobInsertion{Job: &schedulerdb.Job{JobID: jobIds[0]}}},                                            // 1
 			InsertRuns{runIds[0]: &JobRunDetails{Queue: testQueueName, DbRun: &schedulerdb.Run{JobID: jobIds[0], RunID: runIds[0]}}}, // 2
-			MarkRunsFailed{runIds[0]: &JobRunFailed{true, true, time.Time{}}},                                                        // 3
+			MarkRunsFailed{runIds[0]: &JobRunFailed{JobId: jobIds[0], LeaseReturned: true, RunAttempted: true}},                      // 3
 			InsertJobs{jobIds[1]: &JobInsertion{Job: &schedulerdb.Job{JobID: jobIds[1]}}},                                            // 3
 			InsertRuns{runIds[1]: &JobRunDetails{Queue: testQueueName, DbRun: &schedulerdb.Run{JobID: jobIds[0], RunID: runIds[1]}}}, // 3
-			MarkRunsFailed{runIds[1]: &JobRunFailed{true, true, time.Time{}}},                                                        // 3
+			MarkRunsFailed{runIds[1]: &JobRunFailed{JobId: jobIds[1], LeaseReturned: true, RunAttempted: true}},                      // 3
 			InsertJobs{jobIds[2]: &JobInsertion{Job: &schedulerdb.Job{JobID: jobIds[2]}}},                                            // 3
 		}},
 		"MarkRunsRunning": {N: 3, Ops: []DbOperation{
@@ -673,19 +783,28 @@ func (db *mockDb) apply(op DbOperation) error {
 			}
 		}
 	case MarkRunsSucceeded:
-		for runId := range o {
-			if run, ok := db.Runs[runId]; ok {
-				run.Succeeded = true
-			} else {
+		for runId, success := range o {
+			run, ok := db.Runs[runId]
+			if !ok {
 				return errors.Errorf("run %s not in db", runId)
 			}
+			run.Succeeded = true
+			keepFirstEndTime(run, success.Time)
 		}
 	case MarkRunsFailed:
-		for runId := range o {
-			if run, ok := db.Runs[runId]; ok {
-				run.Succeeded = true
-			} else {
+		for runId, failure := range o {
+			run, ok := db.Runs[runId]
+			if !ok {
 				return errors.Errorf("run %s not in db", runId)
+			}
+			run.Failed = true
+			keepFirstEndTime(run, failure.FailureTime)
+		}
+	case MarkJobsCancelled:
+		for _, run := range db.Runs {
+			if cancelTime, ok := o[run.JobID]; ok {
+				run.Cancelled = true
+				keepFirstEndTime(run, cancelTime)
 			}
 		}
 	case MarkRunsRunning:
@@ -696,6 +815,32 @@ func (db *mockDb) apply(op DbOperation) error {
 				return errors.Errorf("run %s not in db", runId)
 			}
 		}
+	case MarkRunsStopRequested:
+		for runId, stopRequest := range o {
+			run, ok := db.Runs[runId]
+			if !ok {
+				return errors.Errorf("run %s not in db", runId)
+			}
+			if run.StopRequest == nil {
+				run.StopRequest = stopRequest
+			}
+		}
+	case MarkRunsStopped:
+		for runId, stop := range o {
+			stopTime := stop.Time
+			run, ok := db.Runs[runId]
+			if !ok {
+				return errors.Errorf("run %s not in db", runId)
+			}
+			keepFirstEndTime(run, stopTime)
+		}
 	}
 	return nil
+}
+
+// keepFirstEndTime writes the end time of a run as the database does: the first write wins.
+func keepFirstEndTime(run *schedulerdb.Run, endTime time.Time) {
+	if run.TerminatedTimestamp == nil {
+		run.TerminatedTimestamp = &endTime
+	}
 }

@@ -2,6 +2,8 @@ package service
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -94,9 +96,16 @@ type PodIssueHandler struct {
 	// Run ids a terminated-run debug event has already been reported for. The event is diagnostic,
 	// so losing this across an executor restart is acceptable.
 	reportedTerminationDebugRunIds map[string]struct{}
-	reportedTerminationDebugLock   sync.Mutex
-	jobRunState                    job.RunStateStore
-	clock                          clock.Clock
+	// Run ids of the pods that the executor deletes for a cancel request. The delete notice of the pod
+	// removes the run id. The data is diagnostic, so its loss across an executor restart is acceptable.
+	stopRequestedRunIds map[string]struct{}
+	// The deletion deadline, by run id, for each managed pod that stops. The handler keeps the deadline
+	// from an update notice, because the deletion timestamp of the delete notice is not the deadline.
+	// The data is diagnostic, so its loss across an executor restart is acceptable.
+	deletionDeadlines    map[string]time.Time
+	terminationDebugLock sync.Mutex
+	jobRunState          job.RunStateStore
+	clock                clock.Clock
 }
 
 func NewPodIssuerHandler(
@@ -127,10 +136,17 @@ func NewPodIssuerHandler(
 		clock:                     clock.RealClock{},
 
 		reportedTerminationDebugRunIds: map[string]struct{}{},
-		reportedTerminationDebugLock:   sync.Mutex{},
+		stopRequestedRunIds:            map[string]struct{}{},
+		deletionDeadlines:              map[string]time.Time{},
+		terminationDebugLock:           sync.Mutex{},
 	}
 
 	_, err := clusterContext.AddPodEventHandler(cache.ResourceEventHandlerFuncs{
+		UpdateFunc: func(_, newObj interface{}) {
+			if pod, ok := newObj.(*v1.Pod); ok {
+				issueHandler.observeDeletionDeadline(pod)
+			}
+		},
 		DeleteFunc: func(obj interface{}) {
 			// A deletion the watch missed arrives as a tombstone holding the last observed pod
 			// state. That is good enough to measure termination, but too stale to judge whether the
@@ -138,6 +154,8 @@ func NewPodIssuerHandler(
 			if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
 				if pod, ok := tombstone.Obj.(*v1.Pod); ok {
 					issueHandler.recordTerminationOverdue(pod)
+					issueHandler.takeStopRequested(util.ExtractJobRunId(pod))
+					issueHandler.takeDeletionDeadline(util.ExtractJobRunId(pod))
 				}
 				return
 			}
@@ -147,6 +165,9 @@ func NewPodIssuerHandler(
 				return
 			}
 			issueHandler.recordTerminationOverdue(pod)
+			deadline, _ := issueHandler.takeDeletionDeadline(util.ExtractJobRunId(pod))
+			// handleDeletedPod forgets the debug claim of the run, so the stopped pod is reported first.
+			issueHandler.reportStoppedPod(pod, deadline)
 			issueHandler.handleDeletedPod(pod)
 		},
 	})
@@ -303,12 +324,13 @@ func (p *PodIssueHandler) HandlePodIssues() {
 	managedPods, err := p.clusterContext.GetBatchPods()
 	if err != nil {
 		log.WithError(err).Errorf("unable to handle pod issus as failed to load pods")
+		return
 	}
 	p.detectPodIssues(managedPods)
 	p.detectReconciliationIssues(managedPods)
 	ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), time.Minute*2)
 	defer cancel()
-	p.handleKnownIssues(ctx, managedPods)
+	p.handleKnownIssues(ctx)
 }
 
 func (p *PodIssueHandler) detectPodIssues(allManagedPods []*v1.Pod) {
@@ -414,26 +436,83 @@ func (p *PodIssueHandler) reportTerminationDebugIfOverdue(pod *v1.Pod) {
 	if runId == "" {
 		return
 	}
-	// This event exists only to carry the payload, so there is nothing to report without one - which
-	// is also how capture being disabled reaches here.
-	debugMessage := p.renderTerminationDebugMessage(pod, reporter.TriggerStuckTerminating)
-	if debugMessage == "" {
-		return
-	}
-	if !p.claimRunForTerminationDebug(runId) {
-		return
-	}
+	p.queueTerminationDebug(pod, runId, p.renderTerminationDebugMessage(pod, reporter.TriggerStuckTerminating))
+}
 
+// RecordStopRequested records a pod that the executor deletes for a cancel request.
+func (p *PodIssueHandler) RecordStopRequested(pod *v1.Pod) {
+	runId := util.ExtractJobRunId(pod)
+	if runId == "" {
+		return
+	}
+	p.terminationDebugLock.Lock()
+	defer p.terminationDebugLock.Unlock()
+	p.stopRequestedRunIds[runId] = struct{}{}
+}
+
+func (p *PodIssueHandler) takeStopRequested(runId string) bool {
+	p.terminationDebugLock.Lock()
+	defer p.terminationDebugLock.Unlock()
+
+	_, recorded := p.stopRequestedRunIds[runId]
+	delete(p.stopRequestedRunIds, runId)
+	return recorded
+}
+
+// reportStoppedPod runs at the delete notice of a pod. For a pod that the executor deleted for a cancel
+// request, it reports the pod state when an app container did not exit with 0 or 143. A clean shutdown
+// has nothing to diagnose, and a mass cancellation deletes many pods. A pod whose state the executor
+// already reported ended on its own before the delete, so it keeps the payload of that report.
+func (p *PodIssueHandler) reportStoppedPod(pod *v1.Pod, deadline time.Time) {
+	runId := util.ExtractJobRunId(pod)
+	if !p.takeStopRequested(runId) || util.IsShutdownClean(pod) || util.IsPodFinishedAndReported(pod) {
+		return
+	}
+	p.queueTerminationDebug(pod, runId, p.debugRenderer.RenderStopped(pod, p.terminationPodEvents(pod), deadline))
+}
+
+// observeDeletionDeadline keeps the deletion deadline of a managed pod that stops. A state with a
+// grace period of 0 comes from a final delete or a force delete. Its deletion timestamp is the time of
+// that delete or, before Kubernetes 1.33, the request time. So the handler ignores it and keeps the
+// earlier deadline.
+func (p *PodIssueHandler) observeDeletionDeadline(pod *v1.Pod) {
+	runId := util.ExtractJobRunId(pod)
+	stopping := pod.DeletionTimestamp != nil
+	hasGracePeriod := pod.DeletionGracePeriodSeconds != nil && *pod.DeletionGracePeriodSeconds > 0
+	if !util.IsManagedPod(pod) || runId == "" || !stopping || !hasGracePeriod {
+		return
+	}
+	p.terminationDebugLock.Lock()
+	defer p.terminationDebugLock.Unlock()
+
+	p.deletionDeadlines[runId] = pod.DeletionTimestamp.Time
+}
+
+func (p *PodIssueHandler) takeDeletionDeadline(runId string) (time.Time, bool) {
+	p.terminationDebugLock.Lock()
+	defer p.terminationDebugLock.Unlock()
+
+	deadline, known := p.deletionDeadlines[runId]
+	delete(p.deletionDeadlines, runId)
+	return deadline, known
+}
+
+// queueTerminationDebug sends the termination debug event of a run once. It queues the event, because a
+// node failure or a mass cancellation gives many pods at once, and the issue loop and the informer
+// handler must not wait for a send for each pod.
+func (p *PodIssueHandler) queueTerminationDebug(pod *v1.Pod, runId string, debugMessage string) {
+	// The event carries only the payload. The renderer gives no payload when debug capture is disabled.
+	if debugMessage == "" || !p.claimRunForTerminationDebug(runId) {
+		return
+	}
 	debugEvent, err := reporter.CreateJobRunTerminatedDebugEvent(pod, debugMessage)
 	if err != nil {
-		log.Errorf("Failed creating debug event for terminating pod %s: %v", pod.Name, err)
+		log.Errorf("Failed creating debug event for pod %s: %v", pod.Name, err)
 		return
 	}
-	// Queued rather than reported synchronously: a node failure can strand hundreds of pods in this
-	// state at once, and detectPodIssues is a single loop that must not stall on a round trip per pod.
 	p.eventReporter.QueueEvent(reporter.EventMessage{Event: debugEvent, JobRunId: runId}, func(err error) {
 		if err != nil {
-			log.Errorf("Failed reporting debug event for terminating pod %s: %v", pod.Name, err)
+			log.Errorf("Failed reporting debug event for pod %s: %v", pod.Name, err)
 		}
 	})
 }
@@ -441,8 +520,8 @@ func (p *PodIssueHandler) reportTerminationDebugIfOverdue(pod *v1.Pod) {
 // Returns true the first time it is called for a run id. A pod that will not terminate is
 // re-detected on every pod issue handling interval.
 func (p *PodIssueHandler) claimRunForTerminationDebug(runId string) bool {
-	p.reportedTerminationDebugLock.Lock()
-	defer p.reportedTerminationDebugLock.Unlock()
+	p.terminationDebugLock.Lock()
+	defer p.terminationDebugLock.Unlock()
 
 	if _, reported := p.reportedTerminationDebugRunIds[runId]; reported {
 		return false
@@ -452,20 +531,24 @@ func (p *PodIssueHandler) claimRunForTerminationDebug(runId string) bool {
 }
 
 func (p *PodIssueHandler) forgetTerminationDebug(runId string) {
-	p.reportedTerminationDebugLock.Lock()
-	defer p.reportedTerminationDebugLock.Unlock()
+	p.terminationDebugLock.Lock()
+	defer p.terminationDebugLock.Unlock()
 	delete(p.reportedTerminationDebugRunIds, runId)
 }
 
 func (p *PodIssueHandler) renderTerminationDebugMessage(pod *v1.Pod, trigger reporter.DebugTrigger) string {
+	return p.debugRenderer.Render(pod, p.terminationPodEvents(pod), trigger)
+}
+
+func (p *PodIssueHandler) terminationPodEvents(pod *v1.Pod) []*v1.Event {
 	podEvents, err := p.clusterContext.GetPodEvents(pod)
 	if err != nil {
 		// The events are the richest part of the payload but the pod, node and termination state
 		// still diagnose a stuck teardown, so render without them.
 		log.Warnf("Failed retrieving pod events for terminating pod %s: %v", pod.Name, err)
-		podEvents = nil
+		return nil
 	}
-	return p.debugRenderer.Render(pod, podEvents, trigger)
+	return podEvents
 }
 
 // Returns true if the pod has been running longer than its activeDeadlineSeconds + grace period
@@ -489,13 +572,28 @@ func (p *PodIssueHandler) hasExceededActiveDeadline(pod *v1.Pod) bool {
 	return currentRunTimeSeconds > deadline
 }
 
-func (p *PodIssueHandler) handleKnownIssues(ctx *armadacontext.Context, allManagedPods []*v1.Pod) {
+func (p *PodIssueHandler) handleKnownIssues(ctx *armadacontext.Context) {
+	// Load the pods after the snapshot, so an issue's pod is in the list whenever it still exists.
+	knownIssues := p.knownIssuesSnapshot()
+	managedPods, err := p.clusterContext.GetBatchPods()
+	if err != nil {
+		log.WithError(err).Errorf("unable to handle pod issues as failed to load pods")
+		return
+	}
 	// Make issues from pods + issues
-	issues := createIssues(allManagedPods, p.knownPodIssues)
+	issues := createIssues(managedPods, knownIssues)
 	util.ProcessItemsWithThreadPool(ctx, 20, issues, p.handleRunIssue)
 }
 
-func createIssues(managedPods []*v1.Pod, runIssues map[string]*runIssue) []*issue {
+// knownIssuesSnapshot returns the known issues, so they can be handled while new issues are registered.
+// Only the collection is copied; the issues are shared with knownPodIssues.
+func (p *PodIssueHandler) knownIssuesSnapshot() []*runIssue {
+	p.podIssueMutex.Lock()
+	defer p.podIssueMutex.Unlock()
+	return slices.Collect(maps.Values(p.knownPodIssues))
+}
+
+func createIssues(managedPods []*v1.Pod, runIssues []*runIssue) []*issue {
 	podsByRunId := make(map[string]*v1.Pod, len(managedPods))
 
 	for _, pod := range managedPods {
@@ -561,33 +659,10 @@ func (p *PodIssueHandler) handleNonRetryableJobIssue(issue *issue) {
 	if !issue.RunIssue.Reported {
 		log.Infof("Handling non-retryable issue detected for job %s run %s", issue.RunIssue.JobId, issue.RunIssue.RunId)
 		podIssue := issue.RunIssue.PodIssue
-		clusterId := p.clusterContext.GetClusterId()
-
 		classification := podIssue.Classification
-
-		failedEvent, err := reporter.CreateJobFailedEvent(
-			podIssue.OriginalPodState,
-			classification.AppendHint(podIssue.Message),
-			podIssue.Cause,
-			podIssue.DebugMessage,
-			util.ExtractFailedPodContainerStatuses(podIssue.OriginalPodState, clusterId),
-			clusterId,
-			classification.Category,
-			classification.Subcategory,
-		)
-		if err != nil {
-			log.Errorf("Failed to create failed event for job %s because %s", issue.RunIssue.JobId, err)
+		if !p.reportPodIssueFailure(issue, classification.Category, classification.Subcategory, classification.AppendHint(podIssue.Message)) {
 			return
 		}
-		err = p.eventReporter.Report([]reporter.EventMessage{{Event: failedEvent, JobRunId: issue.RunIssue.RunId}})
-		if err != nil {
-			log.Errorf("Failed to report failed event for job %s because %s", issue.RunIssue.JobId, err)
-			return
-		}
-		// Increment only after successful Report so failed sends do not inflate the counter.
-		// RecordJobFailure is a no-op for an empty category.
-		metrics.RecordJobFailure(classification.Category, classification.Subcategory)
-		p.markIssueReported(issue.RunIssue)
 	}
 
 	if issue.CurrentPodState != nil {
@@ -649,7 +724,7 @@ func (p *PodIssueHandler) handleDeleteActionFailure(issue *issue) {
 
 	if issue.CurrentPodState == nil {
 		if !issue.RunIssue.Reported {
-			p.reportDeleteActionFailure(issue, podIssue.Classification.Category, podIssue.Classification.Subcategory,
+			p.reportPodIssueFailure(issue, podIssue.Classification.Category, podIssue.Classification.Subcategory,
 				podIssue.Classification.AppendHint(podIssue.Message))
 		}
 		if issue.RunIssue.Reported {
@@ -667,7 +742,8 @@ func (p *PodIssueHandler) handleDeleteActionFailure(issue *issue) {
 			// Re-render against the pod as it is now, so the failure carries why the delete did not
 			// take effect. This is strictly richer than what was captured at detection time.
 			podIssue.DebugMessage = p.renderTerminationDebugMessage(issue.CurrentPodState, reporter.TriggerUndeletable)
-			p.reportDeleteActionFailure(issue, errormatch.CategoryInternal, errormatch.SubcategoryStuckTerminating,
+			// A failed escalation report must still allow deletion to proceed.
+			p.reportPodIssueFailure(issue, errormatch.CategoryInternal, errormatch.SubcategoryStuckTerminating,
 				podIssue.Message+"\n\nThe failed pod could not be deleted, so the job is failed rather than retried.")
 		}
 	}
@@ -682,7 +758,9 @@ func (p *PodIssueHandler) handleDeleteActionFailure(issue *issue) {
 	podIssue.DeletionRequested = true
 }
 
-func (p *PodIssueHandler) reportDeleteActionFailure(issue *issue, category string, subcategory string, message string) {
+// reportPodIssueFailure reports the original pod's failure synchronously. It marks the issue
+// reported only on success; callers decide whether a failed report prevents deletion.
+func (p *PodIssueHandler) reportPodIssueFailure(issue *issue, category string, subcategory string, message string) bool {
 	podIssue := issue.RunIssue.PodIssue
 	clusterId := p.clusterContext.GetClusterId()
 	failedEvent, err := reporter.CreateJobFailedEvent(
@@ -697,15 +775,18 @@ func (p *PodIssueHandler) reportDeleteActionFailure(issue *issue, category strin
 	)
 	if err != nil {
 		log.Errorf("Failed to create failed event for job %s because %s", issue.RunIssue.JobId, err)
-		return
+		return false
 	}
 	err = p.eventReporter.Report([]reporter.EventMessage{{Event: failedEvent, JobRunId: issue.RunIssue.RunId}})
 	if err != nil {
 		log.Errorf("Failed to report failed event for job %s because %s", issue.RunIssue.JobId, err)
-		return
+		return false
 	}
+	// Increment only after successful Report so failed sends do not inflate the counter.
+	// RecordJobFailure is a no-op for an empty category.
 	metrics.RecordJobFailure(category, subcategory)
 	p.markIssueReported(issue.RunIssue)
+	return true
 }
 
 // For retryable issues we must:
@@ -861,7 +942,7 @@ func (p *PodIssueHandler) handleReconciliationIssue(issue *issue) {
 		return
 	}
 
-	if issue.RunIssue.ReconciliationIssue.OriginalRunState.Phase != currentRunState.Phase || currentRunState.CancelRequested || currentRunState.PreemptionRequested {
+	if issue.RunIssue.ReconciliationIssue.OriginalRunState.Phase != currentRunState.Phase || currentRunState.CancelRequested {
 		// State of the run has changed - resolve
 		// If there is still an issue, it'll be re-detected
 		p.markIssuesResolved(issue.RunIssue)
@@ -908,7 +989,7 @@ func (p *PodIssueHandler) handleReconciliationIssue(issue *issue) {
 
 func (p *PodIssueHandler) detectReconciliationIssues(pods []*v1.Pod) {
 	runs := p.jobRunState.GetAllWithFilter(func(state *job.RunState) bool {
-		return (state.Phase == job.Active || state.Phase == job.SuccessfulSubmission) && !state.CancelRequested && !state.PreemptionRequested
+		return (state.Phase == job.Active || state.Phase == job.SuccessfulSubmission) && !state.CancelRequested
 	})
 
 	runIdsToPod := make(map[string]*v1.Pod, len(pods))

@@ -33,15 +33,27 @@ func TestSendEvents_MakesNoCallToClient_IfNoEventsToSend(t *testing.T) {
 func TestSendEvents_LimitsMessageSize(t *testing.T) {
 	maxMessageSize := 1024
 	eventSender, fakeExecutorApiClient := setupWithMaxMessageSize(maxMessageSize)
-	err := eventSender.SendEvents(generateEventMessages(t, 100))
-	assert.NoError(t, err)
+	messages := generateEventMessages(t, 100)
+	expectedRunIds := make([]string, 0, len(messages))
+	for _, message := range messages {
+		expectedRunIds = append(expectedRunIds, message.JobRunId)
+	}
+
+	require.NoError(t, eventSender.SendEvents(messages))
 
 	numberOfApiCalls := fakeExecutorApiClient.GetNumberOfReportEventCalls()
-	assert.True(t, numberOfApiCalls > 1)
+	require.Greater(t, numberOfApiCalls, 1)
+	var reportedRunIds []string
 	for i := 0; i < numberOfApiCalls; i++ {
 		sentMessage := fakeExecutorApiClient.GetReportedEvents(i)
-		assert.True(t, proto.Size(sentMessage) < maxMessageSize)
+		assert.Less(t, proto.Size(sentMessage), maxMessageSize)
+		for _, sequence := range sentMessage.Events {
+			for _, event := range sequence.Events {
+				reportedRunIds = append(reportedRunIds, event.GetJobRunRunning().GetRunId())
+			}
+		}
 	}
+	assert.ElementsMatch(t, expectedRunIds, reportedRunIds)
 }
 
 func generateEventMessages(t *testing.T, count int) []EventMessage {
@@ -51,7 +63,7 @@ func generateEventMessages(t *testing.T, count int) []EventMessage {
 		pod := makeTestPod(v1.PodRunning)
 		event, err := CreateEventForCurrentState(pod, "cluster-1", categorizer.ClassifyResult{}, "", nil)
 		require.NoError(t, err)
-		result = append(result, EventMessage{Event: event, JobRunId: uuid.New().String()})
+		result = append(result, EventMessage{Event: event, JobRunId: pod.Labels[domain.JobRunId]})
 	}
 	return result
 }

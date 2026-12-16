@@ -63,6 +63,7 @@ type runPatch struct {
 	finished         *time.Time
 	jobRunState      lookout.JobRunState
 	node             *string
+	podName          *string
 	leased           *time.Time
 	pending          *time.Time
 	started          *time.Time
@@ -225,6 +226,7 @@ func (js *JobSimulator) Lease(runId string, cluster string, node string, pool st
 }
 
 func (js *JobSimulator) Pending(runId string, cluster string, timestamp time.Time) *JobSimulator {
+	const podName = "test-job"
 	ts := timestampOrNow(timestamp)
 	pending := protoutil.ToStdTime(ts)
 	assignedEvent := &armadaevents.EventSequence_Event{
@@ -237,7 +239,7 @@ func (js *JobSimulator) Pending(runId string, cluster string, timestamp time.Tim
 					{
 						ObjectMeta: &armadaevents.ObjectMeta{
 							KubernetesId: runId,
-							Name:         "test-job",
+							Name:         podName,
 							Namespace:    js.queue,
 							ExecutorId:   cluster,
 						},
@@ -261,6 +263,7 @@ func (js *JobSimulator) Pending(runId string, cluster string, timestamp time.Tim
 		runId:       runId,
 		cluster:     &cluster,
 		jobRunState: lookout.JobRunPending,
+		podName:     pointer.String(podName),
 		pending:     &pending,
 	}
 	js.updateRun(js.job, rp)
@@ -654,7 +657,7 @@ func (js *JobSimulator) LeaseExpired(runId string, timestamp time.Time, _ clock.
 	return js
 }
 
-func (js *JobSimulator) Build() *JobSimulator {
+func (js *JobSimulator) eventSequences() []*armadaevents.EventSequence {
 	// Cancelled job events must be part of a different event sequence, as they can be initiated by a user which is not the owner of the job
 	eventSequences := []*armadaevents.EventSequence{}
 	eventsInCurrentSequence := make([]*armadaevents.EventSequence_Event, 0, len(js.events))
@@ -693,6 +696,11 @@ func (js *JobSimulator) Build() *JobSimulator {
 		)
 	}
 
+	return eventSequences
+}
+
+func (js *JobSimulator) Build() *JobSimulator {
+	eventSequences := js.eventSequences()
 	messageIds := make([]pulsar.MessageID, len(eventSequences))
 	for i := 0; i < len(eventSequences); i++ {
 		messageIds[i] = pulsarutils.NewMessageId(i + 1)
@@ -746,6 +754,7 @@ func (js *JobSimulator) updateRun(job *model.Job, patch *runPatch) {
 		Finished:         model.NewPostgreSQLTime(patch.finished),
 		JobRunState:      lookout.JobRunStateOrdinalMap[patch.jobRunState],
 		Node:             patch.node,
+		PodName:          patch.podName,
 		Leased:           model.NewPostgreSQLTime(patch.leased),
 		Pending:          model.NewPostgreSQLTime(patch.pending),
 		Pool:             patch.pool,
@@ -772,6 +781,9 @@ func patchRun(run *model.Run, patch *runPatch) {
 	run.JobRunState = lookout.JobRunStateOrdinalMap[patch.jobRunState]
 	if patch.node != nil {
 		run.Node = patch.node
+	}
+	if patch.podName != nil {
+		run.PodName = patch.podName
 	}
 	if patch.leased != nil {
 		run.Leased = model.NewPostgreSQLTime(patch.leased)

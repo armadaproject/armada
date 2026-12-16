@@ -12,7 +12,6 @@ import (
 
 	"github.com/armadaproject/armada/internal/common/armadacontext"
 	"github.com/armadaproject/armada/internal/common/compress"
-	"github.com/armadaproject/armada/internal/common/constants"
 	"github.com/armadaproject/armada/internal/common/database/lookout"
 	"github.com/armadaproject/armada/internal/common/eventutil"
 	"github.com/armadaproject/armada/internal/common/ingest/metrics"
@@ -134,7 +133,9 @@ func (c *InstructionConverter) convertSequence(
 			*armadaevents.EventSequence_Event_ResourceUtilisation,
 			*armadaevents.EventSequence_Event_PartitionMarker,
 			*armadaevents.EventSequence_Event_JobValidated,
-			*armadaevents.EventSequence_Event_JobRunPreemptionRequested:
+			*armadaevents.EventSequence_Event_JobRunPreemptionRequested,
+			*armadaevents.EventSequence_Event_JobRunStopRequested,
+			*armadaevents.EventSequence_Event_JobRunStopped:
 			log.Debugf("Ignoring event type %T", event.GetEvent())
 		default:
 			log.Warnf("Ignoring unknown event type %T", event.GetEvent())
@@ -183,12 +184,8 @@ func (c *InstructionConverter) handleSubmitJob(
 
 	annotations := event.GetObjectMeta().GetAnnotations()
 	userAnnotations := extractUserAnnotations(event.JobId, c.userAnnotationPrefix, c.blocklistAnnotations, annotations)
-	// Prefer the proto field; fall back to annotation for events produced before the field existed.
-	externalJobUri := event.ExternalJobUri
-	if externalJobUri == "" {
-		externalJobUri = annotations[constants.ExternalJobUriAnnotation]
-	}
-	externalJobUri = util.Truncate(externalJobUri, maxAnnotationValLen)
+
+	externalJobUri := util.Truncate(apiJob.GetExternalJobUri(), maxAnnotationValLen)
 
 	job := model.CreateJobInstruction{
 		JobId:                     event.JobId,
@@ -411,6 +408,7 @@ func (c *InstructionConverter) handleJobRunRunning(ts time.Time, event *armadaev
 	jobRun := model.UpdateJobRunInstruction{
 		RunId:       event.RunId,
 		Node:        node,
+		PodName:     getPodName(event.ResourceInfos),
 		Started:     &ts,
 		JobRunState: pointer.Int32(lookout.JobRunRunningOrdinal),
 	}
@@ -478,6 +476,7 @@ func (c *InstructionConverter) handleJobRunAssigned(ts time.Time, event *armadae
 	update.JobsToUpdate = append(update.JobsToUpdate, &job)
 	jobRun := model.UpdateJobRunInstruction{
 		RunId:       event.RunId,
+		PodName:     getPodName(event.ResourceInfos),
 		Pending:     &ts,
 		JobRunState: pointer.Int32(lookout.JobRunPendingOrdinal),
 	}
@@ -506,10 +505,10 @@ func (c *InstructionConverter) handleJobRunCancelled(ts time.Time, event *armada
 	return nil
 }
 
-// handleJobRunTerminatedDebugInfo persists only the debug message (rendered k8s events) for a run that
-// was cancelled before its main container started. It leaves the run's state untouched - the
-// JobRunCancelled event owns the state, and Lookout coalesces column updates so arrival order does
-// not matter.
+// handleJobRunTerminatedDebugInfo persists only the debug message (rendered k8s events) of a run.
+// The executor sends it for a pod that it cancels before the main container starts, that does not
+// stop, or that does not stop cleanly. It leaves the run's state untouched. The end events of the
+// run own the state, and Lookout coalesces column updates, so arrival order does not matter.
 func (c *InstructionConverter) handleJobRunTerminatedDebugInfo(event *armadaevents.JobRunTerminatedDebugInfo, update *model.InstructionSet) error {
 	jobRun := model.UpdateJobRunInstruction{
 		RunId: event.RunId,
@@ -522,6 +521,7 @@ func (c *InstructionConverter) handleJobRunTerminatedDebugInfo(event *armadaeven
 func (c *InstructionConverter) handleJobRunSucceeded(ts time.Time, event *armadaevents.JobRunSucceeded, update *model.InstructionSet) error {
 	jobRun := model.UpdateJobRunInstruction{
 		RunId:       event.RunId,
+		PodName:     getPodName(event.ResourceInfos),
 		Finished:    &ts,
 		JobRunState: pointer.Int32(lookout.JobRunSucceededOrdinal),
 		ExitCode:    pointer.Int32(0),
@@ -542,6 +542,9 @@ func (c *InstructionConverter) handleJobRunErrors(ts time.Time, event *armadaeve
 		switch reason := e.Reason.(type) {
 		case *armadaevents.Error_PodError:
 			jobRunUpdate.Node = extractNodeName(reason.PodError)
+			if name := reason.PodError.GetObjectMeta().GetName(); name != "" {
+				jobRunUpdate.PodName = pointer.String(name)
+			}
 			jobRunUpdate.JobRunState = pointer.Int32(lookout.JobRunFailedOrdinal)
 			jobRunUpdate.Error = tryCompressError(event.JobId, reason.PodError.GetMessage(), c.compressor)
 			jobRunUpdate.Debug = tryCompressError(event.JobId, reason.PodError.DebugMessage, c.compressor)
@@ -664,6 +667,17 @@ func getNode(resources []*armadaevents.KubernetesResourceInfo) *string {
 		}
 	}
 	return pointer.String("UNKNOWN")
+}
+
+// getPodName returns the name of the pod in the resources of a run event. The executor reports only the current phase
+// of a pod, so a fast pod skips earlier events. The ingester therefore reads the name from every event that has it.
+func getPodName(resources []*armadaevents.KubernetesResourceInfo) *string {
+	for _, r := range resources {
+		if name := r.GetObjectMeta().GetName(); r.GetPodInfo() != nil && name != "" {
+			return pointer.String(name)
+		}
+	}
+	return nil
 }
 
 func extractNodeName(x HasNodeName) *string {
