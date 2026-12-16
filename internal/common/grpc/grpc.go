@@ -39,6 +39,7 @@ func CreateGrpcServer(
 	keepaliveEnforcementPolicy keepalive.EnforcementPolicy,
 	authServices []auth.AuthService,
 	tlsConfig configuration.TlsConfig,
+	serverOptions configuration.ServerOptionsConfig,
 	loggerOpts ...grpc_logging.Option,
 ) *grpc.Server {
 	authFunction := auth.CreateGrpcMiddlewareAuthFunction(auth.NewMultiAuthService(authServices))
@@ -48,7 +49,7 @@ func CreateGrpcServer(
 		loggerOpts,
 		grpc_logging.WithLogOnEvents(grpc_logging.StartCall, grpc_logging.FinishCall))
 
-	return grpc.NewServer(
+	serverOpts := []grpc.ServerOption{
 		grpc.KeepaliveParams(keepaliveParams),
 		grpc.KeepaliveEnforcementPolicy(keepaliveEnforcementPolicy),
 		setupTls(tlsConfig),
@@ -73,7 +74,21 @@ func CreateGrpcServer(
 			armadaerrors.StreamServerInterceptor(2000),
 			grpc_recovery.StreamServerInterceptor(grpc_recovery.WithRecoveryHandler(panicRecoveryHandler)),
 		),
-	)
+	}
+	serverOpts = append(serverOpts, toGrpcServerOptions(serverOptions)...)
+
+	return grpc.NewServer(serverOpts...)
+}
+
+func toGrpcServerOptions(config configuration.ServerOptionsConfig) []grpc.ServerOption {
+	var opts []grpc.ServerOption
+	if config.MaxReceiveMessageSizeBytes > 0 {
+		opts = append(opts, grpc.MaxRecvMsgSize(config.MaxReceiveMessageSizeBytes))
+	}
+	if config.MaxSendMessageSizeBytes > 0 {
+		opts = append(opts, grpc.MaxSendMsgSize(config.MaxSendMessageSizeBytes))
+	}
+	return opts
 }
 
 func setupPromMetrics() *grpc_prometheus.ServerMetrics {

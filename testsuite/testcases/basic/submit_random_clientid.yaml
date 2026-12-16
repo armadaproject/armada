@@ -1,6 +1,6 @@
 numBatches: 1
 batchSize: 3
-queue: e2e-test-queue
+queue: e2e-basic
 randomClientId: true
 jobs:
   - priority: 0

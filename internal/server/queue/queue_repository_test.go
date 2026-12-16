@@ -143,7 +143,7 @@ func withQueueRepoAndPolicies(t *testing.T, policies []string, action func(ctx *
 	t.Helper()
 	ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 60*time.Second)
 	t.Cleanup(cancel)
-	err := lookout.WithLookoutDb(func(db *pgxpool.Pool) error {
+	err := lookout.WithUnpartitionedLookoutDb(func(db *pgxpool.Pool) error {
 		for _, name := range policies {
 			_, err := db.Exec(ctx, "INSERT INTO retry_policy (name, definition) VALUES ($1, $2)", name, []byte{})
 			require.NoError(t, err)

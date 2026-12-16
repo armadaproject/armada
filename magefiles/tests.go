@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/magefile/mage/mg"
@@ -22,13 +23,8 @@ var (
 	postgresImage = "postgres:14.2"
 )
 
-// testPackageParallelism caps how many packages go test runs at once. Many
-// tests spin up a fresh Postgres database and apply the full migration chain,
-// so running every package in parallel overwhelms the shared test postgres and
-// causes context deadline exceeded flakes. 1 runs the whole suite serially,
-// which is slow but reliable even on loaded dev machines; raise it on a lighter
-// machine to trade some reliability for speed. See Tests.
-const testPackageParallelism = "1"
+// Keep local runs serial unless the caller opts in to parallel packages.
+const defaultTestPackageParallelism = "1"
 
 func makeLocalBin() error {
 	if _, err := os.Stat(LocalBin); os.IsNotExist(err) {
@@ -40,23 +36,38 @@ func makeLocalBin() error {
 	return nil
 }
 
-// Gotestsum downloads gotestsum locally if necessary
+const (
+	gotestsumModule  = "gotest.tools/gotestsum"
+	gotestsumVersion = "v1.13.0"
+)
+
+// gotestsum ensures that tests use the pinned gotestsum binary.
 func gotestsum() error {
 	mg.Deps(makeLocalBin)
-	Gotestsum = filepath.Join(LocalBin, "/gotestsum")
-
-	if _, err := os.Stat(Gotestsum); os.IsNotExist(err) {
-		fmt.Println(Gotestsum)
-		cmd := exec.Command("go", "install", "gotest.tools/gotestsum@v1.8.2")
-		cmd.Env = append(os.Environ(), "GOBIN="+LocalBin)
-		return cmd.Run()
-
+	binDir := filepath.Join(LocalBin, "gotestsum-"+gotestsumVersion)
+	binary := filepath.Join(binDir, binaryWithExt("gotestsum"))
+	if _, err := os.Stat(binary); os.IsNotExist(err) {
+		if err := installDependency(binDir, gotestsumModule, gotestsumVersion); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
 	}
+	Gotestsum = binary
 	return nil
 }
 
 // Tests is a mage target that runs the tests and generates coverage reports.
 func Tests() error {
+	packageParallelism := os.Getenv("ARMADA_TEST_PACKAGE_PARALLELISM")
+	if packageParallelism == "" {
+		packageParallelism = defaultTestPackageParallelism
+	}
+	workers, parseErr := strconv.Atoi(packageParallelism)
+	if parseErr != nil || workers < 1 {
+		return fmt.Errorf("ARMADA_TEST_PACKAGE_PARALLELISM must be a positive integer, got %q", packageParallelism)
+	}
+
 	mg.Deps(gotestsum)
 	var err error
 
@@ -78,6 +89,9 @@ func Tests() error {
 	postgresArgs := []string{"run", "-d", "--name=postgres", "-p", "5432:5432", "-e", "POSTGRES_PASSWORD=psw"}
 	if len(docker_Net) > 0 {
 		postgresArgs = append(postgresArgs, docker_Net)
+	}
+	if os.Getenv("ARMADA_TEST_POSTGRES_TMPFS") == "true" {
+		postgresArgs = append(postgresArgs, "--tmpfs", "/var/lib/postgresql/data:rw,size=1g")
 	}
 	postgresArgs = append(postgresArgs, postgresImage)
 	err = dockerRun(postgresArgs...)
@@ -105,13 +119,8 @@ func Tests() error {
 		"--junitfile", "test-reports/unit-tests.xml",
 		"--jsonfile", "test-reports/unit-tests.json",
 		"--no-color=false",
-		// Cap concurrent package execution so the many Postgres-backed tests
-		// (each spins up a fresh database and runs the full migration chain)
-		// don't overwhelm the shared test postgres container and blow their
-		// context timeouts.
-		"--", "-p", testPackageParallelism, "-coverprofile=test-reports/coverage.out",
-		"-covermode=atomic", "./cmd/...",
-		"./pkg/...",
+		"--", "-p", packageParallelism, "-coverprofile=test-reports/coverage.out",
+		"-covermode=atomic", "./cmd/...", "./pkg/...",
 	}
 	cmd = append(cmd, strings.Fields(packages)...)
 
@@ -137,7 +146,7 @@ func Tests() error {
 }
 
 func runTest(name, outputFileName string) error {
-	cmd := exec.Command(Gotestsum, "--", "-v", name, "-count=1", "-p", testPackageParallelism)
+	cmd := exec.Command(Gotestsum, "--", "-v", name, "-count=1", "-p", defaultTestPackageParallelism)
 	file, err := os.Create(filepath.Join("test_reports", outputFileName))
 	if err != nil {
 		return err

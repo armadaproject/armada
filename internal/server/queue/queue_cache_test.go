@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"errors"
 	"sort"
 	"testing"
 	"time"
@@ -62,5 +63,32 @@ func TestFetch(t *testing.T) {
 			ctrl.Finish()
 			cancel()
 		})
+	}
+}
+
+func TestFetchPreservesQueuesOnRepositoryError(t *testing.T) {
+	ctx := armadacontext.Background()
+	queues := []queue.Queue{
+		{Name: "batch", PriorityFactor: 2},
+		{Name: "interactive", PriorityFactor: 5, Cordoned: true},
+	}
+	repoErr := errors.New("queue repository unavailable")
+	repo := mocks.NewMockQueueRepository(gomock.NewController(t))
+	gomock.InOrder(
+		repo.EXPECT().GetAllQueues(ctx).Return(queues, nil),
+		repo.EXPECT().GetAllQueues(ctx).Return(nil, repoErr),
+	)
+	cache := NewCachedQueueRepository(repo, 0)
+
+	require.NoError(t, cache.fetchQueues(ctx))
+	require.ErrorIs(t, cache.fetchQueues(ctx), repoErr)
+
+	all, err := cache.GetAllQueues(ctx)
+	require.NoError(t, err)
+	require.ElementsMatch(t, queues, all)
+	for _, want := range queues {
+		got, err := cache.GetQueue(ctx, want.Name)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
 	}
 }
