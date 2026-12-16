@@ -4,15 +4,8 @@ import (
 	"fmt"
 
 	"k8s.io/apimachinery/pkg/api/resource"
-)
 
-// Action is what a rule or a policy's default prescribes for a failed run:
-// retry it or fail it permanently.
-type Action string
-
-const (
-	ActionFail  Action = "Fail"
-	ActionRetry Action = "Retry"
+	"github.com/armadaproject/armada/pkg/api"
 )
 
 // Policy is the internal representation used by the engine.
@@ -20,14 +13,14 @@ const (
 type Policy struct {
 	Name          string
 	RetryLimit    uint32
-	DefaultAction Action
+	DefaultAction api.RetryAction
 	Rules         []Rule
 }
 
 // Rule defines a single matching rule within a policy.
 // OnSubcategory narrows a category match. Empty matches any subcategory.
 type Rule struct {
-	Action        Action
+	Action        api.RetryAction
 	OnCategory    string
 	OnSubcategory string
 	// Mutation describes changes applied to the job when this rule retries it.
@@ -106,8 +99,8 @@ func ValidatePolicy(p Policy) error {
 	if p.Name == "" {
 		return fmt.Errorf("policy name must not be empty")
 	}
-	if p.DefaultAction != ActionFail && p.DefaultAction != ActionRetry {
-		return fmt.Errorf("DefaultAction must be %q or %q, got %q", ActionFail, ActionRetry, p.DefaultAction)
+	if !isValidAction(p.DefaultAction) {
+		return fmt.Errorf("unknown action %s for DefaultAction", p.DefaultAction)
 	}
 	for i := range p.Rules {
 		if err := validateRule(i, p.Rules[i]); err != nil {
@@ -118,11 +111,18 @@ func ValidatePolicy(p Policy) error {
 }
 
 func validateRule(index int, rule Rule) error {
-	if rule.Action != ActionFail && rule.Action != ActionRetry {
-		return fmt.Errorf("rule %d: Action must be %q or %q, got %q", index, ActionFail, ActionRetry, rule.Action)
+	if !isValidAction(rule.Action) {
+		return fmt.Errorf("rule %d: unknown action %s", index, rule.Action)
 	}
 	if rule.OnCategory == "" {
 		return fmt.Errorf("rule %d: OnCategory must be set", index)
 	}
 	return nil
+}
+
+// isValidAction reports whether an action is fail or retry. RETRY_ACTION_UNSPECIFIED and any unknown
+// value are invalid, because a silent default could turn a truncated proto into a policy that retries
+// everything.
+func isValidAction(action api.RetryAction) bool {
+	return action == api.RetryAction_RETRY_ACTION_FAIL || action == api.RetryAction_RETRY_ACTION_RETRY
 }

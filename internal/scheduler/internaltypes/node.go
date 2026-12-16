@@ -110,6 +110,17 @@ func NewNodeTaint(taint v1.Taint, category string, userFacing bool) NodeTaint {
 	return NodeTaint{taint: *taint.DeepCopy(), category: category, userFacing: userFacing}
 }
 
+// NodeTaintsFromSchedulerObjects converts scheduler taint metadata, skipping nil entries and taints.
+func NodeTaintsFromSchedulerObjects(taints []*schedulerobjects.NodeTaint) []NodeTaint {
+	result := make([]NodeTaint, 0, len(taints))
+	for _, taint := range taints {
+		if taint != nil && taint.Taint != nil {
+			result = append(result, NewNodeTaint(*taint.Taint, taint.Category, taint.UserFacing))
+		}
+	}
+	return result
+}
+
 func (nodeTaint NodeTaint) GetTaint() v1.Taint {
 	return *nodeTaint.taint.DeepCopy()
 }
@@ -154,16 +165,7 @@ func FromSchedulerObjectsNode(node *schedulerobjects.Node,
 			taints = append(taints, *t)
 		}
 	}
-	nodeTaints := make([]NodeTaint, 0, len(node.NodeTaints))
-	for _, nodeTaint := range node.NodeTaints {
-		if nodeTaint != nil && nodeTaint.Taint != nil {
-			nodeTaints = append(nodeTaints, NodeTaint{
-				taint:      *nodeTaint.Taint,
-				category:   nodeTaint.Category,
-				userFacing: nodeTaint.UserFacing,
-			})
-		}
-	}
+	nodeTaints := NodeTaintsFromSchedulerObjects(node.NodeTaints)
 
 	completeNodeTaintMetadata := hasCompleteNodeTaintMetadata(node.Taints, node.NodeTaints)
 	return CreateNodeAndType(
@@ -295,7 +297,7 @@ func CreateNode(
 	slices.Sort(knownPriorities)
 	return &Node{
 		id:                              id,
-		nodeType:                        NewNodeType(taints, labels, indexedTaints, indexedNodeLabels),
+		nodeType:                        NewNodeType(pool, taints, labels, indexedTaints, indexedNodeLabels),
 		index:                           index,
 		executor:                        executor,
 		name:                            name,
@@ -417,7 +419,7 @@ func (node *Node) MatchNodeSelectorTerms(nodeSelector *v1.NodeSelector) (bool, e
 }
 
 func (node *Node) GetTolerationsForTaints() []v1.Toleration {
-	var tolerations []v1.Toleration
+	tolerations := make([]v1.Toleration, 0, len(node.taints))
 	for _, taint := range node.taints {
 		tolerations = append(tolerations, v1.Toleration{Key: taint.Key, Value: taint.Value, Effect: taint.Effect})
 	}
@@ -476,7 +478,7 @@ func (node *Node) WithTaints(taints []v1.Taint) *Node {
 	result := node.DeepCopyNilKeys()
 	result.taints = koTaint.DeepCopyTaints(taints)
 	result.reservation = util.GetReservationName(result.taints)
-	result.nodeType = NewNodeType(result.taints, result.labels, node.indexedTaints, node.indexedNodeLabels)
+	result.nodeType = NewNodeType(result.pool, result.taints, result.labels, node.indexedTaints, node.indexedNodeLabels)
 	return result
 }
 
@@ -489,7 +491,7 @@ func (node *Node) WithNodeTaints(nodeTaints []NodeTaint) *Node {
 func (node *Node) WithLabels(labels map[string]string) *Node {
 	result := node.DeepCopyNilKeys()
 	result.labels = deepCopyLabels(labels)
-	result.nodeType = NewNodeType(result.taints, result.labels, node.indexedTaints, node.indexedNodeLabels)
+	result.nodeType = NewNodeType(result.pool, result.taints, result.labels, node.indexedTaints, node.indexedNodeLabels)
 	return result
 }
 
@@ -728,13 +730,9 @@ func markAllocated(allocatableByPriority map[int32]ResourceList, priorityCutoff 
 }
 
 func markAllocatable(allocatableByPriority map[int32]ResourceList, priorityCutoff int32, rs ResourceList) {
-	priorities := make([]int32, 0, len(allocatableByPriority))
 	for priority := range allocatableByPriority {
 		if priority <= priorityCutoff {
-			priorities = append(priorities, priority)
+			allocatableByPriority[priority] = allocatableByPriority[priority].Add(rs)
 		}
-	}
-	for _, priority := range priorities {
-		allocatableByPriority[priority] = allocatableByPriority[priority].Add(rs)
 	}
 }

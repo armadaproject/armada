@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	realclock "k8s.io/utils/clock"
 	clock "k8s.io/utils/clock/testing"
+	"k8s.io/utils/pointer"
 
 	"github.com/armadaproject/armada/internal/common/errormatch"
 	commonutil "github.com/armadaproject/armada/internal/common/util"
@@ -377,6 +378,164 @@ func TestPodIssueService_DetectAndRegisterFailedPodIssue(t *testing.T) {
 	}
 }
 
+// The job state reporter registers failed pod issues from informer callbacks, so a registration can
+// arrive while a pod issue handling pass is collecting the known issues.
+func TestPodIssueService_RegistersFailedPodIssueDuringHandlingPass(t *testing.T) {
+	existingRun := createRunState("job-1", uuid.New().String(), job.Active)
+	podIssueService, runStateStore, fakeClusterContext, eventsReporter, err := setupTestComponents([]*job.RunState{existingRun})
+	require.NoError(t, err)
+	// Cancelling the run resolves its existing issue when handled, and stops detection re-registering it.
+	runStateStore.RequestRunCancellation(existingRun.Meta.RunId)
+	_, err = podIssueService.registerIssue(&runIssue{
+		JobId: existingRun.Meta.JobId,
+		RunId: existingRun.Meta.RunId,
+		ReconciliationIssue: &reconciliationIssue{
+			InitialDetectionTime: time.Now(),
+			OriginalRunState:     existingRun.DeepCopy(),
+		},
+	})
+	require.NoError(t, err)
+
+	failedPod := makeTestPod(v1.PodStatus{Phase: v1.PodFailed, Message: retryableFailedPodStatusMessage})
+	addPod(t, fakeClusterContext, failedPod)
+
+	start := make(chan struct{})
+	registered := make(chan struct{})
+	pausingStore := &pausingRunStateStore{RunStateStore: runStateStore, paused: make(chan struct{}), resume: start, hold: registered}
+	podIssueService.jobRunState = pausingStore
+
+	handled := make(chan struct{})
+	go func() {
+		defer close(handled)
+		podIssueService.HandlePodIssues()
+	}()
+	// The pass has detected issues and is about to collect the known issues for handling.
+	waitFor(t, pausingStore.paused, "handling pass to pause")
+
+	var issueAdded bool
+	var registerErr error
+	go func() {
+		defer close(registered)
+		<-start
+		issueAdded, registerErr = podIssueService.DetectAndRegisterIssuesForFailedPod(failedPod)
+	}()
+	// Releasing both together leaves the registration unordered with the pass collecting the known issues.
+	close(start)
+	waitFor(t, registered, "failed pod issue registration")
+	waitFor(t, handled, "handling pass")
+
+	require.NoError(t, registerErr)
+	assert.True(t, issueAdded)
+	assert.False(t, podIssueService.HasIssue(existingRun.Meta.RunId))
+	assert.True(t, podIssueService.HasIssue(util.ExtractJobRunId(failedPod)))
+
+	// The issue registered during the pass is handled as usual: the pod is deleted, then the lease returned.
+	podIssueService.jobRunState = runStateStore
+	podIssueService.HandlePodIssues()
+	podIssueService.HandlePodIssues()
+	assert.False(t, podIssueService.HasIssue(util.ExtractJobRunId(failedPod)))
+	assert.Len(t, getActivePods(t, fakeClusterContext), 0)
+	require.Len(t, eventsReporter.ReceivedEvents, 1)
+	assert.Equal(t, util.ExtractJobRunId(failedPod), eventsReporter.ReceivedEvents[0].JobRunId)
+	require.Len(t, eventsReporter.ReceivedEvents[0].Event.Events, 1)
+	leaseReturned, ok := eventsReporter.ReceivedEvents[0].Event.Events[0].Event.(*armadaevents.EventSequence_Event_JobRunErrors)
+	require.True(t, ok)
+	require.Len(t, leaseReturned.JobRunErrors.Errors, 1)
+	assert.NotNil(t, leaseReturned.JobRunErrors.Errors[0].GetPodLeaseReturned())
+}
+
+// pausingRunStateStore pauses a handling pass in GetAllWithFilter, which must stay the pass's last call before it
+// collects the known issues: an issue mutex lock in between could order the registration before the collection.
+// It also holds the pass's handling of a reconciliation issue until the hold channel is closed, because the
+// handler's issue mutex use could otherwise order the collection before the registration. Either ordering hides
+// the race from the race detector.
+type pausingRunStateStore struct {
+	job.RunStateStore
+	paused chan struct{}
+	resume <-chan struct{}
+	hold   <-chan struct{}
+}
+
+func (s *pausingRunStateStore) GetAllWithFilter(fn func(state *job.RunState) bool) []*job.RunState {
+	runs := s.RunStateStore.GetAllWithFilter(fn)
+	close(s.paused)
+	<-s.resume
+	return runs
+}
+
+func (s *pausingRunStateStore) Get(runId string) *job.RunState {
+	<-s.hold
+	return s.RunStateStore.Get(runId)
+}
+
+func TestPodIssueService_DeletesPod_IfIssueRegisteredAfterPodsLoaded(t *testing.T) {
+	podIssueService, runStateStore, fakeClusterContext, eventsReporter, err := setupTestComponents([]*job.RunState{})
+	require.NoError(t, err)
+	failedPod := makeTestPod(v1.PodStatus{Phase: v1.PodFailed, Message: retryableFailedPodStatusMessage})
+	// The pod is submitted and fails after detection loaded the pods, but before the known issues are handled.
+	podIssueService.jobRunState = &hookedRunStateStore{RunStateStore: runStateStore, afterGetAllWithFilter: func() {
+		addPod(t, fakeClusterContext, failedPod)
+		issueAdded, err := podIssueService.DetectAndRegisterIssuesForFailedPod(failedPod)
+		require.NoError(t, err)
+		require.True(t, issueAdded)
+	}}
+
+	podIssueService.HandlePodIssues()
+
+	// The pod still exists, so it must be deleted before the lease is returned.
+	assert.Len(t, getActivePods(t, fakeClusterContext), 0)
+	assert.Len(t, eventsReporter.ReceivedEvents, 0)
+	assert.True(t, podIssueService.HasIssue(util.ExtractJobRunId(failedPod)))
+}
+
+func TestPodIssueService_DoesNotHandleIssues_IfPodsFailToLoad(t *testing.T) {
+	activeRun := createRunState("job-1", uuid.New().String(), job.Active)
+	podIssueService, _, fakeClusterContext, eventsReporter, err := setupTestComponents([]*job.RunState{activeRun})
+	require.NoError(t, err)
+	failedPod := makeTestPod(v1.PodStatus{Phase: v1.PodFailed, Message: retryableFailedPodStatusMessage})
+	addPod(t, fakeClusterContext, failedPod)
+	issueAdded, err := podIssueService.DetectAndRegisterIssuesForFailedPod(failedPod)
+	require.NoError(t, err)
+	require.True(t, issueAdded)
+	podIssueService.clusterContext = &failingPodListClusterContext{ClusterContext: fakeClusterContext}
+
+	podIssueService.HandlePodIssues()
+
+	// Without the pods, every pod would look gone: the active run's pod would be detected as missing,
+	// and the issue's lease would be returned while its pod exists.
+	assert.False(t, podIssueService.HasIssue(activeRun.Meta.RunId))
+	assert.Len(t, eventsReporter.ReceivedEvents, 0)
+	assert.True(t, podIssueService.HasIssue(util.ExtractJobRunId(failedPod)))
+}
+
+type hookedRunStateStore struct {
+	job.RunStateStore
+	afterGetAllWithFilter func()
+}
+
+func (s *hookedRunStateStore) GetAllWithFilter(fn func(state *job.RunState) bool) []*job.RunState {
+	runs := s.RunStateStore.GetAllWithFilter(fn)
+	s.afterGetAllWithFilter()
+	return runs
+}
+
+type failingPodListClusterContext struct {
+	context.ClusterContext
+}
+
+func (c *failingPodListClusterContext) GetBatchPods() ([]*v1.Pod, error) {
+	return nil, fmt.Errorf("failed to list pods")
+}
+
+func waitFor(t *testing.T, done <-chan struct{}, description string) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("timed out waiting for %s", description)
+	}
+}
+
 func TestPodIssueService_DeletesPodAndReportsFailed_IfExceedsActiveDeadline(t *testing.T) {
 	startTime := time.Now().Add(-time.Minute * 10)
 
@@ -537,6 +696,142 @@ func TestPodIssueService_ReportsDebug_ForExternallyDeletedAndActiveDeadlineExcee
 			require.NotNil(t, payload.Node)
 			require.Len(t, payload.Node.Events, 1)
 			assert.Equal(t, "NodeNotReady", payload.Node.Events[0].Reason)
+		})
+	}
+}
+
+func TestPodIssueService_ReportsAPodThatDidNotStopCleanly(t *testing.T) {
+	exited := func(exitCode int32) v1.ContainerStatus {
+		return v1.ContainerStatus{Name: "main", State: v1.ContainerState{Terminated: &v1.ContainerStateTerminated{ExitCode: exitCode}}}
+	}
+	running := v1.ContainerStatus{Name: "main", State: v1.ContainerState{Running: &v1.ContainerStateRunning{}}}
+
+	tests := map[string]struct {
+		statuses      []v1.ContainerStatus
+		notRecorded   bool
+		endedOnItsOwn bool
+		claimedBefore bool
+		tombstone     bool
+		// noUpdate delivers no update notice with the deadline before the delete notice.
+		noUpdate bool
+		// finalDeleteUpdate delivers the state of the final delete as an update before the delete notice.
+		finalDeleteUpdate     bool
+		expectPayload         bool
+		expectForceTerminated bool
+		expectNoDeadline      bool
+	}{
+		"exit code 0 sends no payload": {
+			statuses: []v1.ContainerStatus{exited(0)},
+		},
+		"exit code 143 from SIGTERM sends no payload": {
+			statuses: []v1.ContainerStatus{exited(143)},
+		},
+		"exit code 1 sends the payload": {
+			statuses:      []v1.ContainerStatus{exited(1)},
+			expectPayload: true,
+		},
+		"exit code 137 from SIGKILL sends the payload": {
+			statuses:      []v1.ContainerStatus{exited(137)},
+			expectPayload: true,
+		},
+		"a container that still runs sends the payload as force terminated": {
+			statuses:              []v1.ContainerStatus{running},
+			expectPayload:         true,
+			expectForceTerminated: true,
+		},
+		"an update with the final delete keeps the earlier deadline": {
+			statuses:          []v1.ContainerStatus{exited(137)},
+			finalDeleteUpdate: true,
+			expectPayload:     true,
+		},
+		"a pod without an earlier update has no deletion timestamp": {
+			statuses:         []v1.ContainerStatus{exited(137)},
+			noUpdate:         true,
+			expectPayload:    true,
+			expectNoDeadline: true,
+		},
+		"one unclean container of two sends the payload": {
+			statuses:      []v1.ContainerStatus{exited(143), {Name: "sidecar", State: v1.ContainerState{Terminated: &v1.ContainerStateTerminated{ExitCode: 2}}}},
+			expectPayload: true,
+		},
+		"a pod that was not recorded sends nothing": {
+			statuses:    []v1.ContainerStatus{exited(1)},
+			notRecorded: true,
+		},
+		"a pod that ended on its own before the delete keeps its own payload": {
+			statuses:      []v1.ContainerStatus{exited(1)},
+			endedOnItsOwn: true,
+		},
+		"a run that another trigger reported sends nothing": {
+			statuses:      []v1.ContainerStatus{exited(1)},
+			claimedBefore: true,
+		},
+		"a tombstone removes the record and sends nothing": {
+			statuses:  []v1.ContainerStatus{exited(1)},
+			tombstone: true,
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			podIssueService, _, fakeClusterContext, eventsReporter, err := setupTestComponents([]*job.RunState{})
+			require.NoError(t, err)
+
+			deadline := time.Now().Add(-time.Minute).Truncate(time.Second)
+			runningPod := makeRunningPod()
+			runningPod.Annotations[domain.MarkedForDeletion] = time.Now().String()
+			runningPod.Status.ContainerStatuses = []v1.ContainerStatus{running}
+			stoppingPod := runningPod.DeepCopy()
+			stoppingPod.DeletionTimestamp = &metav1.Time{Time: deadline}
+			stoppingPod.DeletionGracePeriodSeconds = pointer.Int64(30)
+			// The final delete has a grace period of 0 and the time of that delete, so the payload must not use it.
+			stoppedPod := runningPod.DeepCopy()
+			stoppedPod.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+			stoppedPod.DeletionGracePeriodSeconds = pointer.Int64(0)
+			stoppedPod.Status.ContainerStatuses = tc.statuses
+			if tc.endedOnItsOwn {
+				stoppedPod.Status.Phase = v1.PodFailed
+				stoppedPod.Annotations[string(v1.PodFailed)] = time.Now().String()
+			}
+			runId := util.ExtractJobRunId(runningPod)
+
+			if !tc.notRecorded {
+				podIssueService.RecordStopRequested(runningPod)
+			}
+			if !tc.noUpdate {
+				fakeClusterContext.SimulateUpdateAddEvent(runningPod, stoppingPod)
+			}
+			if tc.finalDeleteUpdate {
+				fakeClusterContext.SimulateUpdateAddEvent(stoppingPod, stoppedPod)
+			}
+			if tc.claimedBefore {
+				podIssueService.claimRunForTerminationDebug(runId)
+			}
+			if tc.tombstone {
+				fakeClusterContext.SimulateTombstoneDeletionEvent(stoppedPod)
+			} else {
+				fakeClusterContext.SimulateDeletionEvent(stoppedPod)
+			}
+			assert.Empty(t, podIssueService.stopRequestedRunIds, "the delete notice must remove the record")
+			assert.Empty(t, podIssueService.deletionDeadlines, "the delete notice must remove the deadline")
+
+			if !tc.expectPayload {
+				assert.Empty(t, eventsReporter.ReceivedEvents)
+				return
+			}
+			require.Len(t, eventsReporter.ReceivedEvents, 1)
+			assert.Equal(t, runId, eventsReporter.ReceivedEvents[0].JobRunId)
+			debugInfo, ok := eventsReporter.ReceivedEvents[0].Event.Events[0].Event.(*armadaevents.EventSequence_Event_JobRunTerminatedDebugInfo)
+			require.True(t, ok, "expected a JobRunTerminatedDebugInfo event")
+			payload := &reporter.PodDebugInfo{}
+			require.NoError(t, json.Unmarshal([]byte(debugInfo.JobRunTerminatedDebugInfo.DebugMessage), payload))
+			assert.Equal(t, reporter.TriggerStopRequested, payload.Trigger)
+			expectedDeletionTimestamp := deadline.UTC().Format(time.RFC3339)
+			if tc.expectNoDeadline {
+				expectedDeletionTimestamp = ""
+			}
+			assert.Equal(t, expectedDeletionTimestamp, payload.Pod.DeletionTimestamp)
+			assert.Equal(t, pointer.Bool(tc.expectForceTerminated), payload.Pod.ForceTerminated)
 		})
 	}
 }

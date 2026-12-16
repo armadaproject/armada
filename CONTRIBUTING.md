@@ -39,6 +39,12 @@ Please try and make sure that this is linked to an [issue](https://github.com/ar
 
 **Please keep all pull requests on a separate branch with proper name!**
 
+### Testing
+
+All new functionality must include tests. CI runs the core Go and TypeScript
+test suites automatically on every pull request. Client test suites run when
+the files changed match their workflow path filters.
+
 ### Branches
 
 #### Squashing fix-ups
@@ -94,7 +100,7 @@ Armada maintains automated test suites for its Go and TypeScript code, run in CI
 
 **Pull requests that add or change significant functionality are expected to include tests** covering that functionality. Reviewers will request tests where they are missing. Bug fixes should, where practical, include a test that reproduces the issue being fixed.
 
-Tests live alongside the code they cover (Go `_test.go` files, TypeScript `.test.ts` files) and must pass in CI before a pull request can be merged. See the [development guide](docs/developer_guide.md#testing-if-the-local-dev-stack-is-working) for how to run the end-to-end test suite locally.
+Tests live alongside the code they cover (Go `_test.go` files, TypeScript `.test.ts` files) and must pass in CI before a pull request can be merged. See [Validating changes](docs/developer_guide.md#validating-changes) to choose focused Go checks, the service-backed Go suite, Lookout UI checks or full-stack integration tests, with their prerequisites and coverage limits. Run its [Go lint and module checks](docs/developer_guide.md#go-lint-and-module-checks) before opening a pull request.
 
 
 ## Chat & Discussions
@@ -116,6 +122,11 @@ You can view the list of [good first issues](https://github.com/armadaproject/ar
 ## Security
 
 Armada developers appreciate and encourage coordinated disclosure of security vulnerabilities. If you believe you have a vulnerability to report, please contact the security team at [security@gr-oss.io](mailto:security@gr-oss.io) for triage.
+
+## Code of Conduct
+
+This project follows the
+[Armada Code of Conduct](https://github.com/armadaproject/armada/blob/master/CODE_OF_CONDUCT.md).
 
 ## License
 
