@@ -1,6 +1,10 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/apache/pulsar-client-go/pulsar"
@@ -61,5 +65,28 @@ func TestInitialPosition(t *testing.T) {
 	}
 	if got := initialPosition("anything-else"); got != pulsar.SubscriptionPositionLatest {
 		t.Fatalf("initialPosition(default) = %v", got)
+	}
+}
+
+func TestTokenTransportAddsBearerToken(t *testing.T) {
+	tokenPath := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenPath, []byte("secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	client := &http.Client{Transport: &tokenTransport{base: http.DefaultTransport, tokenFile: tokenPath}}
+	resp, err := client.Get(server.URL)
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	_ = resp.Body.Close()
+	if got != "Bearer secret" {
+		t.Fatalf("Authorization = %q, want %q", got, "Bearer secret")
 	}
 }

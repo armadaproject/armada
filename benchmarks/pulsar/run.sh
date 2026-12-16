@@ -34,6 +34,7 @@ Commands:
   verify                   Sample topics and check they exist
   cleanup                  Delete all topics in range
   build                    Build the benchmark binary
+  image                    Build the static binary and the pulsar-bench container image
 
 Environment:
   TOTAL=5000000            Topic count (exclusive upper bound)
@@ -46,6 +47,10 @@ Environment:
   RESULTS_DIR=...          JSON report directory
   PREFIX=bench             Topic name prefix
   ADMIN/SERVICE/TENANT/NAMESPACE/CLUSTER   Pulsar endpoints and names
+  TOKEN_FILE=...           Pulsar JWT token file (admin + client)
+  TLS_CA=...               CA certificate for pulsar+ssl:// and https:// admin
+  TLS_INSECURE=true        Skip TLS verification (testing only)
+  LISTENER_NAME=external   Listener name for lookup (clusters with an external listener)
 
 Examples:
   ./run.sh up
@@ -61,7 +66,18 @@ build() {
   (cd "$ROOT" && go build -o "$BIN" ./benchmarks/pulsar)
 }
 
+image() {
+  mkdir -p "$(dirname "$BIN")"
+  (cd "$ROOT" && CGO_ENABLED=0 go build -o "$BIN" ./benchmarks/pulsar)
+  docker build -f "$DIR/Dockerfile" -t "${IMAGE:-pulsar-bench:dev}" "$DIR"
+}
+
 bench() {
+  local extra=()
+  [[ -n "${TOKEN_FILE:-}" ]] && extra+=(-token-file "$TOKEN_FILE")
+  [[ -n "${TLS_CA:-}" ]] && extra+=(-tls-ca "$TLS_CA")
+  [[ "${TLS_INSECURE:-false}" == "true" ]] && extra+=(-tls-insecure)
+  [[ -n "${LISTENER_NAME:-}" ]] && extra+=(-listener-name "$LISTENER_NAME")
   "$BIN" \
     -admin "$ADMIN" \
     -service "$SERVICE" \
@@ -70,6 +86,7 @@ bench() {
     -prefix "$PREFIX" \
     -cluster "$CLUSTER" \
     -total "$TOTAL" \
+    ${extra[@]+"${extra[@]}"} \
     "$@"
 }
 
@@ -211,5 +228,6 @@ case "$command" in
   verify) verify ;;
   cleanup) cleanup ;;
   build) build ;;
+  image) image ;;
   *) usage; exit 1 ;;
 esac

@@ -5,6 +5,8 @@
 #
 # These are capacity-testing values, not production recommendations. Calibrate the
 # broker heap, Oxia shard count, and storage after the first ramp stage.
+clusterName: pulsar
+
 components:
   zookeeper: false
   oxia: true

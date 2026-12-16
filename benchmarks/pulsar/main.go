@@ -34,6 +34,10 @@ type config struct {
 	ClientInstances         int           `json:"clientInstances"`
 	ConnectionInterval      time.Duration `json:"connectionInterval"`
 	MaxConnectionsPerBroker int           `json:"maxConnectionsPerBroker"`
+	TokenFile               string        `json:"tokenFile"`
+	TLSCA                   string        `json:"tlsCa"`
+	TLSInsecure             bool          `json:"tlsInsecure"`
+	ListenerName            string        `json:"listenerName"`
 	MessageSize             int           `json:"messageSize"`
 	Subscription            string        `json:"subscription"`
 	InitialPosition         string        `json:"initialPosition"`
@@ -66,6 +70,10 @@ func parseFlags() config {
 	flag.IntVar(&c.ClientInstances, "client-instances", 1, "independent Pulsar client instances (one connection pool each)")
 	flag.DurationVar(&c.ConnectionInterval, "connection-interval", 30*time.Second, "keepalive send interval in connections mode; 0 = hold only")
 	flag.IntVar(&c.MaxConnectionsPerBroker, "max-connections-per-broker", 1, "Pulsar client connections per broker per instance")
+	flag.StringVar(&c.TokenFile, "token-file", "", "path to a Pulsar JWT token file (admin and client)")
+	flag.StringVar(&c.TLSCA, "tls-ca", "", "path to the Pulsar CA certificate file")
+	flag.BoolVar(&c.TLSInsecure, "tls-insecure", false, "skip TLS verification (testing only)")
+	flag.StringVar(&c.ListenerName, "listener-name", "", "Pulsar listener name for lookup (e.g. external)")
 	flag.IntVar(&c.MessageSize, "message-size", 256, "produced message payload size in bytes")
 	flag.StringVar(&c.Subscription, "subscription", "bench", "consumer subscription name")
 	flag.StringVar(&c.InitialPosition, "initial-position", "latest", "latest|earliest")

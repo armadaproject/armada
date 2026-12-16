@@ -1,0 +1,75 @@
+# Example Indexed Job: 8 workers bulk-create 5M topics.
+#
+# Build the image and push it to the registry your dev cluster pulls from:
+#   IMAGE=registry.example.com/team/pulsar-bench:dev ./benchmarks/pulsar/run.sh image
+#   docker push registry.example.com/team/pulsar-bench:dev
+#
+# If your dev pod already has the Armada checkout, you don't need this Job:
+# run the binary directly in the pod (see README "Run from a dev pod").
+#
+# Adjust `namespace`, `image`, and the Pulsar service names below to match your
+# dev cluster. The defaults assume both the Job and a Pulsar release named
+# `pulsar` live in namespace `pulsar`.
+# If Pulsar auth/TLS is enabled, mount the token/CA files and add
+# -token-file=..., -tls-ca=..., and optionally -listener-name=... to args.
+#
+# For traffic, create two Jobs from this template with:
+#   -mode=produce  and  -mode=consume
+#   -handles=1000 -client-instances=100 -duration=10m -subscription=bench-traffic
+# For 10k connections, use:
+#   -mode=connections -client-instances=1000 -handles=1000 -duration=10m
+# Keep completions, parallelism, and -workers-total in sync: each pod gets
+# JOB_COMPLETION_INDEX and processes 1/workers-total of the topic range.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: pulsar-bench-create
+  namespace: pulsar
+  labels:
+    app: pulsar-bench
+spec:
+  completionMode: Indexed
+  completions: 8
+  parallelism: 8
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app: pulsar-bench
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9100"
+        prometheus.io/path: "/metrics"
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: bench
+          image: pulsar-bench:dev
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: JOB_COMPLETION_INDEX
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.annotations['batch.kubernetes.io/job-completion-index']
+          args:
+            - -mode=create
+            - -admin=http://pulsar-broker:8080
+            - -service=pulsar://pulsar-proxy:6650
+            - -tenant=public
+            - -namespace=default
+            - -prefix=bench
+            - -cluster=pulsar
+            - -total=5000000
+            - -workers-total=8
+            - -concurrency=256
+            - -metrics-port=9100
+          ports:
+            - name: metrics
+              containerPort: 9100
+          resources:
+            requests:
+              cpu: "1"
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi

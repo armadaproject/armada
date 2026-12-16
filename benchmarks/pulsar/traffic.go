@@ -23,13 +23,20 @@ const (
 func newClients(cfg config) ([]pulsar.Client, error) {
 	clients := make([]pulsar.Client, 0, cfg.ClientInstances)
 	for i := 0; i < cfg.ClientInstances; i++ {
-		client, err := pulsar.NewClient(pulsar.ClientOptions{
-			URL:                     cfg.ServiceURL,
-			MaxConnectionsPerBroker: cfg.MaxConnectionsPerBroker,
-			OperationTimeout:        cfg.RequestTimeout,
-			ConnectionTimeout:       10 * time.Second,
-			KeepAliveInterval:       30 * time.Second,
-		})
+		options := pulsar.ClientOptions{
+			URL:                        cfg.ServiceURL,
+			MaxConnectionsPerBroker:    cfg.MaxConnectionsPerBroker,
+			OperationTimeout:           cfg.RequestTimeout,
+			ConnectionTimeout:          10 * time.Second,
+			KeepAliveInterval:          30 * time.Second,
+			TLSTrustCertsFilePath:      cfg.TLSCA,
+			TLSAllowInsecureConnection: cfg.TLSInsecure,
+			ListenerName:               cfg.ListenerName,
+		}
+		if cfg.TokenFile != "" {
+			options.Authentication = pulsar.NewAuthenticationTokenFromFile(cfg.TokenFile)
+		}
+		client, err := pulsar.NewClient(options)
 		if err != nil {
 			closeClients(clients)
 			return nil, fmt.Errorf("create pulsar client %d: %w", i, err)
