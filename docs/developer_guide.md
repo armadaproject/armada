@@ -146,7 +146,7 @@ For visible or API-interaction changes, also follow the UI README's [browser dev
 
 ### Full-stack integration tests
 
-Use the containerized full stack and Docker Compose 2.22 or later for the CI integration route. Install the [stack prerequisites](#pre-requisites) and tools in [`tools.yaml`](../tools.yaml); `mage checkDeps` checks tool availability. You also need a running Docker daemon, module/image access, free ports and enough disk and memory for image builds and a Kind cluster. See [full Compose](../_local/compose/full.yaml) and [Kind configuration](../_local/kind/cluster.yaml) for resources and ports.
+Use the containerized full stack and Docker Compose 2.22 or later for the CI integration route. Install the [stack prerequisites](#pre-requisites) and tools in [`tools.yaml`](../tools.yaml); `mage checkDeps` checks tool availability. You also need a running Docker daemon, module/image access, free ports and enough disk and memory for image builds and a Kind cluster. See [full Compose](../_local/compose/full.yaml) and [Kind configuration](../_local/kind/cluster/cluster.yaml) for resources and ports.
 
 ```bash
 time mage -v dev:integration
