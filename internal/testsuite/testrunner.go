@@ -64,6 +64,7 @@ func (srv *TestRunner) Run(ctx context.Context) (err error) {
 		srv.TestCaseReport = report
 		if err != nil {
 			report.FailureReason = err.Error()
+			report.AssertionFailure = errors.As(err, new(*eventwatcher.ErrEventTooEarly))
 			fmt.Fprintf(out, "test case %s failed: %s\n", srv.testSpec.Name, report.FailureReason)
 		} else {
 			fmt.Fprintf(out, "test case %s succeeded\n", srv.testSpec.Name)
@@ -186,7 +187,7 @@ func (srv *TestRunner) Run(ctx context.Context) (err error) {
 
 	// Assert that we get the right events for each job.
 	// Returns once we've received all events or when ctx is cancelled.
-	if err = eventwatcher.AssertEvents(ctx, assertCh, maps.Clone(jobIdMap), srv.testSpec.ExpectedEvents); err != nil {
+	if err = eventwatcher.AssertEvents(ctx, assertCh, maps.Clone(jobIdMap), srv.testSpec.ExpectedEvents, srv.testSpec.MinSecondsAfterPreviousByIndex); err != nil {
 		cancel()
 		groupErr := g.Wait()
 		if groupErr != nil {

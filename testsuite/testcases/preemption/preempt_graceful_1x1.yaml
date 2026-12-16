@@ -1,0 +1,39 @@
+numBatches: 1
+batchSize: 1
+queue: e2e-preemption
+jobSetId: job-set-preemptible
+jobs:
+  - namespace: default
+    priority: 0
+    podSpec:
+      terminationGracePeriodSeconds: 60
+      restartPolicy: Never
+      priorityClassName: armada-preemptible
+      containers:
+        - name: sleeper
+          imagePullPolicy: IfNotPresent
+          image: alpine:3.20.0
+          command:
+            - sh
+          args:
+            - -c
+            - 'trap "sleep 15; exit 0" TERM; sleep 600 & wait'
+          resources:
+            limits:
+              memory: 25Mi
+              cpu: 100m
+            requests:
+              memory: 25Mi
+              cpu: 100m
+---
+triggerEvent: running
+preempt:
+  request:
+    reason: "Test graceful job preemption"
+timeout: "180s"
+expectedEvents:
+  - submitted:
+  - running:
+  - preempting:
+  - preempted:
+    minSecondsAfterPrevious: 15

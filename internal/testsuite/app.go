@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -162,12 +163,14 @@ func (tsr *TestSuiteReport) Collect(c chan<- prometheus.Metric) {
 }
 
 type TestCaseReport struct {
-	Out             *bytes.Buffer
-	Start           time.Time
-	Finish          time.Time
-	FailureReason   string
-	BenchmarkReport *eventbenchmark.TestCaseBenchmarkReport
-	TestSpec        *api.TestSpec
+	Out           *bytes.Buffer
+	Start         time.Time
+	Finish        time.Time
+	FailureReason string
+	// AssertionFailure is true when the error type of the failure shows a failed assertion and not a timeout.
+	AssertionFailure bool
+	BenchmarkReport  *eventbenchmark.TestCaseBenchmarkReport
+	TestSpec         *api.TestSpec
 
 	// Prometheus metric descriptions.
 	// Test start time in seconds since the epoch.
@@ -241,10 +244,10 @@ func (r *TestCaseReport) Collect(c chan<- prometheus.Metric) {
 		r.TestSpec.Target,
 	)
 
-	// Test failures always contain either "unexpected event for job" or "error asserting failure reason".
+	// A test failure has an assertion error type, or a message with one of these strings.
 	// TODO(albin): Improve this.
 	testFailure := 0.0
-	if strings.Contains(r.FailureReason, "unexpected event for job") || strings.Contains(r.FailureReason, "error asserting failure reason") || strings.Contains(r.FailureReason, "expected categories") {
+	if r.AssertionFailure || strings.Contains(r.FailureReason, "unexpected event for job") || strings.Contains(r.FailureReason, "error asserting failure reason") || strings.Contains(r.FailureReason, "expected categories") {
 		testFailure = 1.0
 	}
 	c <- prometheus.MustNewConstMetric(
@@ -393,9 +396,51 @@ func UnmarshalTestCase(yamlBytes []byte, testSpec *api.TestSpec) error {
 		} else {
 			successExpectedEvents = true
 		}
+
+		if err := setMinSecondsAfterPrevious(docJsonBytes, testSpec); err != nil {
+			return err
+		}
 	}
 	if !successExpectedEvents || !successEverythingElse {
 		return result.ErrorOrNil()
+	}
+	return nil
+}
+
+// setMinSecondsAfterPrevious copies the minSecondsAfterPrevious key of each expected event into
+// testSpec.MinSecondsAfterPreviousByIndex. The key is not a field of api.EventMessage, so jsonpb skips it.
+// jsonpb also skips a misspelled key, so an expected event with a second key other than
+// minSecondsAfterPrevious is an error. Without this check, a misspelled key disables the timing check.
+func setMinSecondsAfterPrevious(docJsonBytes []byte, testSpec *api.TestSpec) error {
+	const key = "minSecondsAfterPrevious"
+	var doc struct {
+		ExpectedEvents []map[string]json.RawMessage `json:"expectedEvents"`
+	}
+	if err := json.Unmarshal(docJsonBytes, &doc); err != nil {
+		return errors.WithMessage(err, "could not parse minSecondsAfterPrevious of the expected events")
+	}
+	for i, expectedEvent := range doc.ExpectedEvents {
+		rawMinSeconds, hasMinSeconds := expectedEvent[key]
+		if len(expectedEvent) > 2 || (len(expectedEvent) == 2 && !hasMinSeconds) {
+			return errors.Errorf("expected event %d has a key that is not an event or %s", i, key)
+		}
+		if !hasMinSeconds {
+			continue
+		}
+		var minSecondsAfterPrevious uint32
+		if err := json.Unmarshal(rawMinSeconds, &minSecondsAfterPrevious); err != nil {
+			return errors.WithMessagef(err, "could not parse %s of expected event %d", key, i)
+		}
+		if minSecondsAfterPrevious == 0 {
+			continue
+		}
+		if i == 0 {
+			return errors.New("minSecondsAfterPrevious is set on the first expected event, which has no previous expected event")
+		}
+		if testSpec.MinSecondsAfterPreviousByIndex == nil {
+			testSpec.MinSecondsAfterPreviousByIndex = make(map[uint32]uint32)
+		}
+		testSpec.MinSecondsAfterPreviousByIndex[uint32(i)] = minSecondsAfterPrevious
 	}
 	return nil
 }
