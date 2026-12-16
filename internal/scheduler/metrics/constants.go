@@ -12,6 +12,7 @@ const (
 	priorityClassLabel       = "priority_class"
 	nodeLabel                = "node"
 	nodeTypeLabel            = "nodeType"
+	nodeCategoryLabel        = "category"
 	clusterLabel             = "cluster"
 	errorCategoryLabel       = "category"
 	errorSubcategoryLabel    = "subcategory"
@@ -30,6 +31,9 @@ const (
 	terminationReasonLabel   = "termination_reason"
 	retryPolicyLabel         = "policy"
 	retryDecisionLabel       = "decision"
+	groupLabel               = "group"
+	pathRootToGroupLabel     = "path_root_to_group"
+	pathGroupToQueueLabel    = "path_group_to_queue"
 
 	SchedulingOutcomeSuccess = "success"
 	SchedulingOutcomeFailure = "failure"

@@ -13,16 +13,43 @@ observability:
 metric:
   port: 9002
 kubernetes:
+  taintCategorisation:
+    categoriseUnknownTaints: false
+    wellKnownTaints:
+      keys: []
+      admin:
+        - category: platform
+          keys:
+            - example.com/k8s-test
   toleratedTaints:
     - node-tests
   trackedNodeLabels:
     - armadaproject.io/node-pool
+  pendingPodChecks:
+    # This list replaces the default rules, so it repeats them. The image pull
+    # failure grace period is shortened from 90s so the missing-image test fails fast.
+    events:
+      - name: check-0
+        regexp: 'Failed to pull image.* failed to pull and unpack image'
+        type: Warning
+        gracePeriod: 15s
+        action: Fail
+      - name: check-1
+        regexp: 'Failed to pull image.*code = Unknown desc = Error response from daemon'
+        type: Warning
+        gracePeriod: 90s
+        action: Fail
+      - name: check-2
+        regexp: 'nodes are available'
+        inverse: true
+        type: Warning
+        gracePeriod: 5m
+        action: Retry
 application:
   clusterId: "local-cluster"
   pool: "default"
   errorCategories:
     enabled: true
-    defaultCategory: uncategorized
     categories:
       # The action Delete makes the executor remove the failed pod. A retry
       # then reuses the name of the pod. The retry/ testcases need this.

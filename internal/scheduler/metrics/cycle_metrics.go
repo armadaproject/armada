@@ -30,9 +30,10 @@ var (
 	poolAndShapeLabels                     = []string{poolLabel, jobShapeLabel}
 	poolAndShapeAndReasonLabels            = []string{poolLabel, jobShapeLabel, unschedulableReasonLabel}
 	poolQueueAndResourceLabels             = []string{poolLabel, queueLabel, resourceLabel}
+	poolQueueHierarchyLabels               = []string{poolLabel, groupLabel, queueLabel, pathRootToGroupLabel, pathGroupToQueueLabel}
 	poolAndOutcomeLabels                   = []string{poolLabel, outcomeLabel, terminationReasonLabel}
 	loopTypeAndOutcomeLabels               = []string{typeLabel, outcomeLabel}
-	nodeLabels                             = []string{poolLabel, nodeLabel, clusterLabel, nodeTypeLabel, resourceLabel, reservationLabel, schedulableLabel, overAllocatedLabel, physicalPoolLabel, capacityClassLabel, scalableUnitLabel}
+	nodeLabels                             = []string{poolLabel, nodeLabel, clusterLabel, nodeTypeLabel, resourceLabel, reservationLabel, schedulableLabel, overAllocatedLabel, physicalPoolLabel, capacityClassLabel, scalableUnitLabel, nodeCategoryLabel}
 	defaultType                            = "unknown"
 	homePlacementType                      = "home"
 	awayPlacementType                      = "away"
@@ -80,6 +81,7 @@ type perCycleMetrics struct {
 	idealisedAllocatedResource   *prometheus.GaugeVec
 	realisedScheduledValue       *prometheus.GaugeVec
 	nodePoolSize                 *prometheus.GaugeVec
+	queueHierarchyRelativeShare  *prometheus.GaugeVec
 }
 
 func newPerCycleMetrics() *perCycleMetrics {
@@ -150,7 +152,7 @@ func newPerCycleMetrics() *perCycleMetrics {
 	queueWeight := prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Name: ArmadaSchedulerMetricsPrefix + "queue_weight",
-			Help: "Weight of the queue after multipliers have been applied",
+			Help: "Queue weight after overrides, or base share of the pool for hierarchical queues",
 		},
 		poolAndQueueLabels,
 	)
@@ -347,6 +349,14 @@ func newPerCycleMetrics() *perCycleMetrics {
 		poolLabels,
 	)
 
+	queueHierarchyRelativeShare := prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: ArmadaSchedulerMetricsPrefix + "queue_hierarchy_relative_share",
+			Help: "Queue's fairshare within each group of the queue hierarchy. Only populated for pools with hierarchical queues enabled",
+		},
+		poolQueueHierarchyLabels,
+	)
+
 	return &perCycleMetrics{
 		consideredJobs:               consideredJobs,
 		fairShare:                    fairShare,
@@ -381,6 +391,7 @@ func newPerCycleMetrics() *perCycleMetrics {
 		idealisedAllocatedResource:   idealisedAllocatedResource,
 		realisedScheduledValue:       realisedScheduledValue,
 		nodePoolSize:                 nodePoolSize,
+		queueHierarchyRelativeShare:  queueHierarchyRelativeShare,
 	}
 }
 
@@ -610,7 +621,7 @@ func (m *cycleMetrics) ReportSchedulerResult(ctx *armadacontext.Context, result 
 					jobsConsidered := float64(len(queueContext.UnsuccessfulJobSchedulingContexts) + len(queueContext.SuccessfulJobSchedulingContexts))
 					actualShare := schedContext.FairnessCostProvider.UnweightedCostFromAllocation(queueContext.GetAllocation())
 					demand := schedContext.FairnessCostProvider.UnweightedCostFromAllocation(queueContext.Demand)
-					constrainedDemand := schedContext.FairnessCostProvider.UnweightedCostFromAllocation(queueContext.ConstrainedDemand)
+					constrainedDemand := schedContext.FairnessCostProvider.UnweightedCostFromAllocation(internaltypes.RlMapSumValues(queueContext.ConstrainedDemandByPriorityClass))
 					shortJobPenalty := schedContext.FairnessCostProvider.UnweightedCostFromAllocation(queueContext.ShortJobPenalty)
 
 					currentCycle.consideredJobs.WithLabelValues(pool, queue).Set(jobsConsidered)
@@ -639,6 +650,11 @@ func (m *cycleMetrics) ReportSchedulerResult(ctx *armadacontext.Context, result 
 				currentCycle.spotPrice.WithLabelValues(pool).Set(schedContext.GetSpotPrice())
 				for priority, share := range schedContext.ExperimentalIndicativeShares {
 					currentCycle.indicativeShare.WithLabelValues(pool, strconv.Itoa(priority)).Set(share)
+				}
+				for _, queueHierarchyShare := range schedContext.QueueHierarchyShares {
+					currentCycle.queueHierarchyRelativeShare.WithLabelValues(
+						pool, queueHierarchyShare.Group, queueHierarchyShare.Queue,
+						queueHierarchyShare.PathRootToGroup, queueHierarchyShare.PathGroupToQueue).Set(queueHierarchyShare.Share)
 				}
 			}
 
@@ -691,16 +707,17 @@ func (m *cycleMetrics) ReportSchedulerResult(ctx *armadacontext.Context, result 
 						if m.scalableUnitLabelKey != "" {
 							scalableUnit, _ = node.GetLabelValue(m.scalableUnitLabelKey)
 						}
+						nodeCategory := CategoriseNodeByTaints(node.GetNodeTaints())
 						for _, resource := range node.GetAllocatableResources().GetAll() {
 							currentCycle.nodeAllocatableResource.WithLabelValues(pool, node.GetName(), node.GetExecutor(), node.GetReportingNodeType(), resource.Name, node.GetReservation(),
-								isSchedulable, isOverallocated, node.GetPool(), nodeCapacityClass, scalableUnit).Set(resource.Value.AsApproximateFloat64())
+								isSchedulable, isOverallocated, node.GetPool(), nodeCapacityClass, scalableUnit, nodeCategory).Set(resource.Value.AsApproximateFloat64())
 						}
 
 						allocated := node.GetAllocatableResources().Subtract(node.AllocatableAtPriority(internaltypes.EvictedPriority))
 						for _, resource := range allocated.GetAll() {
 							allocatableValue := math.Max(resource.Value.AsApproximateFloat64(), 0)
 							currentCycle.nodeAllocatedResource.WithLabelValues(pool, node.GetName(), node.GetExecutor(), node.GetReportingNodeType(), resource.Name, node.GetReservation(),
-								isSchedulable, isOverallocated, node.GetPool(), nodeCapacityClass, scalableUnit).Set(allocatableValue)
+								isSchedulable, isOverallocated, node.GetPool(), nodeCapacityClass, scalableUnit, nodeCategory).Set(allocatableValue)
 						}
 					}
 				}
@@ -804,6 +821,7 @@ func (m *cycleMetrics) describe(ch chan<- *prometheus.Desc) {
 		cycleMetrics.idealisedAllocatedResource.Describe(ch)
 		cycleMetrics.realisedScheduledValue.Describe(ch)
 		cycleMetrics.nodePoolSize.Describe(ch)
+		cycleMetrics.queueHierarchyRelativeShare.Describe(ch)
 	}
 
 	m.mainLoopCycleTime.Describe(ch)
@@ -856,6 +874,7 @@ func (m *cycleMetrics) collect(ch chan<- prometheus.Metric) {
 		currentCycle.idealisedAllocatedResource.Collect(ch)
 		currentCycle.realisedScheduledValue.Collect(ch)
 		currentCycle.nodePoolSize.Collect(ch)
+		currentCycle.queueHierarchyRelativeShare.Collect(ch)
 	}
 
 	m.mainLoopCycleTime.Collect(ch)
@@ -880,9 +899,9 @@ func (m *cycleMetrics) publishCycleMetrics(ctx *armadacontext.Context, result sc
 			queueMetrics[qName] = &metricevents.QueueMetrics{
 				ActualShare:                      sc.FairnessCostProvider.UnweightedCostFromAllocation(qCtx.GetAllocation()),
 				Demand:                           sc.FairnessCostProvider.UnweightedCostFromAllocation(qCtx.Demand),
-				ConstrainedDemand:                sc.FairnessCostProvider.UnweightedCostFromAllocation(qCtx.ConstrainedDemand),
+				ConstrainedDemand:                sc.FairnessCostProvider.UnweightedCostFromAllocation(internaltypes.RlMapSumValues(qCtx.ConstrainedDemandByPriorityClass)),
 				DemandByResourceType:             armadamaps.MapValues(qCtx.Demand.ToMap(), toQtyPtr),
-				ConstrainedDemandByResourceType:  armadamaps.MapValues(qCtx.ConstrainedDemand.ToMap(), toQtyPtr),
+				ConstrainedDemandByResourceType:  armadamaps.MapValues(internaltypes.RlMapSumValues(qCtx.ConstrainedDemandByPriorityClass).ToMap(), toQtyPtr),
 				ShortJobPenalty:                  sc.FairnessCostProvider.UnweightedCostFromAllocation(qCtx.ShortJobPenalty),
 				BillableAllocationByResourceType: armadamaps.MapValues(qCtx.GetBillableResource().ToMap(), toQtyPtr),
 			}

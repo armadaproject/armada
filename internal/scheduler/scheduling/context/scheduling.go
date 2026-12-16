@@ -1,6 +1,7 @@
 package context
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"strings"
@@ -16,7 +17,10 @@ import (
 	"github.com/armadaproject/armada/internal/common/armadaerrors"
 	log "github.com/armadaproject/armada/internal/common/logging"
 	armadamaps "github.com/armadaproject/armada/internal/common/maps"
+	armadaslices "github.com/armadaproject/armada/internal/common/slices"
+	schedulingtypes "github.com/armadaproject/armada/internal/common/types"
 	"github.com/armadaproject/armada/internal/common/util"
+	"github.com/armadaproject/armada/internal/scheduler/configuration"
 	"github.com/armadaproject/armada/internal/scheduler/floatingresources"
 	"github.com/armadaproject/armada/internal/scheduler/internaltypes"
 	"github.com/armadaproject/armada/internal/scheduler/jobdb"
@@ -31,6 +35,9 @@ type SchedulingContext struct {
 	Finished time.Time
 	// Pool for which we're currently scheduling jobs.
 	Pool string
+	// PriorityClasses stores all available priority classes, by name. schedulingtypes.PriorityClass includes priority
+	// and preemptibility metadata.
+	PriorityClasses map[string]schedulingtypes.PriorityClass
 	// Determines how fairness is computed.
 	FairnessCostProvider fairness.FairnessCostProvider
 	// Limits job scheduling rate globally across all queues.
@@ -74,18 +81,45 @@ type SchedulingContext struct {
 	SpotPrice                    *float64
 	// Time spent scheduling new jobs in this round.
 	TotalNewJobSchedulingTime time.Duration
+	// QueueHierarchy defines the queue hierarchy for this Pool. nil if no hierarchy is set.
+	QueueHierarchy *queueHierarchyNode
+	// QueueHierarchyShares is set by UpdateFairShares. nil if no hierarchy is set.
+	QueueHierarchyShares []QueueHierarchyShare
 }
 
 func NewSchedulingContext(
-	pool string,
+	pool configuration.PoolConfig,
 	fairnessCostProvider fairness.FairnessCostProvider,
 	limiter *rate.Limiter,
 	fairsharePreemptionLimiter *rate.Limiter,
 	totalResources internaltypes.ResourceList,
+	priorityClasses map[string]schedulingtypes.PriorityClass,
 ) *SchedulingContext {
+	return NewSchedulingContextAt(pool, fairnessCostProvider, limiter, fairsharePreemptionLimiter, totalResources, priorityClasses, time.Now())
+}
+
+// NewSchedulingContextAt creates a context at the supplied policy time.
+func NewSchedulingContextAt(
+	pool configuration.PoolConfig,
+	fairnessCostProvider fairness.FairnessCostProvider,
+	limiter *rate.Limiter,
+	fairsharePreemptionLimiter *rate.Limiter,
+	totalResources internaltypes.ResourceList,
+	priorityClasses map[string]schedulingtypes.PriorityClass,
+	started time.Time,
+) *SchedulingContext {
+	var hierarchy *queueHierarchyNode
+	if pool.ExperimentalHierarchicalQueues != nil && pool.ExperimentalHierarchicalQueues.Enabled {
+		hierarchy = queueHierarchyNodeFromPoolHierarchy(
+			pool.ExperimentalHierarchicalQueues.Hierarchy,
+			pool.Name,
+			pool.ExperimentalHierarchicalQueues.DefaultGroup,
+		)
+	}
+
 	return &SchedulingContext{
-		Started:                      time.Now(),
-		Pool:                         pool,
+		Started:                      started,
+		Pool:                         pool.Name,
 		FairnessCostProvider:         fairnessCostProvider,
 		Limiter:                      limiter,
 		FairsharePreemptionLimiter:   fairsharePreemptionLimiter,
@@ -97,6 +131,8 @@ func NewSchedulingContext(
 		UnfeasibleSchedulingKeys:     make(map[internaltypes.SchedulingKey]*JobSchedulingContext),
 		PreemptedJobIds:              make(map[string]bool),
 		ExperimentalIndicativeShares: make(map[int]float64),
+		PriorityClasses:              priorityClasses,
+		QueueHierarchy:               hierarchy,
 	}
 }
 
@@ -117,7 +153,7 @@ func (sctx *SchedulingContext) AddQueueSchedulingContext(
 	rawWeight float64,
 	initialAllocatedByPriorityClass map[string]internaltypes.ResourceList,
 	demand internaltypes.ResourceList,
-	constrainedDemand internaltypes.ResourceList,
+	constrainedDemand map[string]internaltypes.ResourceList,
 	shortJobPenalty internaltypes.ResourceList,
 	limiter *rate.Limiter,
 ) error {
@@ -142,7 +178,7 @@ func (sctx *SchedulingContext) AddQueueSchedulingContext(
 
 	qctx := &QueueSchedulingContext{
 		SchedulingContext:                 sctx,
-		Created:                           time.Now(),
+		Created:                           sctx.Started,
 		Queue:                             queue,
 		Weight:                            weight,
 		RawWeight:                         rawWeight,
@@ -150,11 +186,11 @@ func (sctx *SchedulingContext) AddQueueSchedulingContext(
 		Allocated:                         allocated,
 		ShortJobPenalty:                   shortJobPenalty,
 		Demand:                            demand,
-		ConstrainedDemand:                 constrainedDemand,
+		ConstrainedDemandByPriorityClass:  constrainedDemand,
 		AllocatedByPriorityClass:          initialAllocatedByPriorityClass,
-		ScheduledResourcesByPriorityClass: make(map[string]internaltypes.ResourceList),
-		EvictedResourcesByPriorityClass:   make(map[string]internaltypes.ResourceList),
-		PreemptedByOptimiserResourceByPriorityClass: make(map[string]internaltypes.ResourceList),
+		ScheduledResourcesByPriorityClass: make(map[string]internaltypes.ResourceList, len(initialAllocatedByPriorityClass)),
+		EvictedResourcesByPriorityClass:   make(map[string]internaltypes.ResourceList, len(initialAllocatedByPriorityClass)),
+		PreemptedByOptimiserResourceByPriorityClass: make(map[string]internaltypes.ResourceList, len(initialAllocatedByPriorityClass)),
 		SuccessfulJobSchedulingContexts:             make(map[string]*JobSchedulingContext),
 		UnsuccessfulJobSchedulingContexts:           make(map[string]*JobSchedulingContext),
 		RescheduledJobSchedulingContexts:            make(map[string]*JobSchedulingContext),
@@ -176,23 +212,53 @@ func (sctx *SchedulingContext) GetQueue(queue string) (fairness.Queue, bool) {
 }
 
 type queueInfo struct {
+	*fairShareInfo
 	// Name of queue
 	queueName string
-	// Demand of this queue, capped by constraints, as a fraction of total available resource.
-	constrainedDemandShare float64
 	// Weight of this queue, or zero if this queue already has all its constrainedDemandShare.
 	weight float64
-	// Plain fair share, just weight_of_this_queue / sum(weights_of_all_active_queues)
-	fairShare float64
-	// Fair share including this queue's proportion of any share unused by other queues, capped at this queue's constrainedDemandShare.
-	demandCappedAdjustedFairShare float64
-	// Fair share including this queue's proportion of any share unused by other queues, uncapped It's effectively the share this
-	// queue would get if it had infinite demand. This measure is designed to not punish queues for being undemanding.
-	uncappedAdjustedFairShare float64
-	// Has this queue got all the demand it wants
-	achievedDemand bool
-	// Any share the queue isn't using because it's demanding less than it can get.
-	spareShare float64
+}
+
+// defaultQueueInfoFromQueueSchedulingContext returns queueInfo populated from the provided QueueSchedulingContext.
+// This method does not make any attempt to allocate share.
+func (sctx *SchedulingContext) defaultQueueInfoFromQueueSchedulingContext(qctx *QueueSchedulingContext, priorityClassLevels []int32) *queueInfo {
+	// We need to determine constrained demand cost by priority level in order to allocate share properly.
+	// This involves first merging demand by level, then taking the unweighted cost.
+	//  - In general, cost(d1+d2) != cost(d1) + cost(d2)
+	constrainedDemandByPriorityClassLevel := armadamaps.DefaultMapFromKeys(priorityClassLevels, internaltypes.ResourceList{})
+	for priorityClass, classDefinition := range sctx.PriorityClasses {
+		demand, demandExists := qctx.ConstrainedDemandByPriorityClass[priorityClass]
+		if demandExists {
+			sum := constrainedDemandByPriorityClassLevel[classDefinition.Priority].Add(demand)
+
+			if !constrainedDemandByPriorityClassLevel[classDefinition.Priority].Exceeds(sum) {
+				constrainedDemandByPriorityClassLevel[classDefinition.Priority] = sum
+			} else {
+				// In rare cases, we may see numeric overflows. In these cases, we'll set demand to max.
+				constrainedDemandByPriorityClassLevel[classDefinition.Priority] = sctx.TotalResources.Factory().MakeAllMax()
+			}
+		}
+	}
+
+	constrainedDemandShareByPriorityClassLevel := armadamaps.DefaultMapFromKeys(priorityClassLevels, 1.0)
+	for priorityClassLevel, constrainedDemand := range constrainedDemandByPriorityClassLevel {
+		if !sctx.TotalResources.AllZero() {
+			constrainedDemandShareByPriorityClassLevel[priorityClassLevel] = sctx.FairnessCostProvider.UnweightedCostFromAllocation(constrainedDemand)
+		}
+	}
+
+	return &queueInfo{
+		queueName: qctx.Queue,
+		weight:    qctx.Weight,
+		fairShareInfo: &fairShareInfo{
+			demandCappedAdjustedFairShareByPriorityClassLevel: armadamaps.DefaultMapFromKeys(priorityClassLevels, 0.0),
+			uncappedAdjustedFairShare:                         0,
+			fairShare:                                         qctx.Weight / sctx.WeightSum,
+			constrainedDemandShareByPriorityClassLevel:        constrainedDemandShareByPriorityClassLevel,
+			achievedDemandByPriorityClassLevel:                armadamaps.DefaultMapFromKeys(priorityClassLevels, false),
+			spareShare:                                        0,
+		},
+	}
 }
 
 // UpdateFairShares updates FairShare/DemandCappedAdjustedFairShare/UncappedAdjustedFairShare for every
@@ -200,11 +266,20 @@ type queueInfo struct {
 // queue_weight/sum_of_all_queue_weights then DemandCappedAdjustedFairShare/UncappedAdjustedFairShare
 // by resharing any unused capacity (as determined by a queue's demand).
 func (sctx *SchedulingContext) UpdateFairShares() {
-	queueInfos := sctx.updateFairShares(sctx.QueueSchedulingContexts)
+	var queueInfos []*queueInfo
+	// TODO we'll want to merge these code paths eventually
+	if sctx.QueueHierarchy != nil {
+		hierarchy := sctx.updateFairSharesViaHierarchy(sctx.QueueSchedulingContexts)
+		sctx.QueueHierarchyShares = hierarchy.toQueueHierarchyShares()
+		queueInfos = hierarchy.toQueueInfos()
+	} else {
+		queueInfos = sctx.updateFairShares(sctx.QueueSchedulingContexts)
+	}
 	for _, q := range queueInfos {
 		qtx := sctx.QueueSchedulingContexts[q.queueName]
+		qtx.Weight = q.weight
 		qtx.FairShare = q.fairShare
-		qtx.DemandCappedAdjustedFairShare = q.demandCappedAdjustedFairShare
+		qtx.DemandCappedAdjustedFairShare = armadaslices.Sum(maps.Values(q.demandCappedAdjustedFairShareByPriorityClassLevel))
 		qtx.UncappedAdjustedFairShare = q.uncappedAdjustedFairShare
 	}
 }
@@ -242,17 +317,162 @@ func (sctx *SchedulingContext) CalculateTheoreticalShare(priority float64) float
 	qctxs := maps.Clone(sctx.QueueSchedulingContexts)
 	queueName := util.NewULID()
 	qctxs[queueName] = &QueueSchedulingContext{
-		Queue:             queueName,
-		Weight:            1 / priority,
-		ConstrainedDemand: sctx.TotalResources.Factory().MakeAllMax(), // Infinite demand
+		Queue:                            queueName,
+		Weight:                           1 / priority,
+		ConstrainedDemandByPriorityClass: armadamaps.DefaultMapFromKeys(maps.Keys(sctx.PriorityClasses), sctx.TotalResources.Factory().MakeAllMax()), // Infinite demand
 	}
 	queueInfos := sctx.updateFairShares(qctxs)
 	for _, q := range queueInfos {
 		if q.queueName == queueName {
-			return q.demandCappedAdjustedFairShare
+			return armadaslices.Sum(maps.Values(q.demandCappedAdjustedFairShareByPriorityClassLevel))
 		}
 	}
 	return math.NaN()
+}
+
+func (sctx *SchedulingContext) distinctPriorityClassLevelsDescending() []int32 {
+	distinctPriorityClassLevels := []int32{}
+	for _, priorityClass := range sctx.PriorityClasses {
+		distinctPriorityClassLevels = append(distinctPriorityClassLevels, priorityClass.Priority)
+	}
+
+	distinctPriorityClassLevels = armadaslices.Unique(distinctPriorityClassLevels)
+	slices.SortFunc(distinctPriorityClassLevels, func(a, b int32) int {
+		return cmp.Compare(b, a)
+	})
+	return distinctPriorityClassLevels
+}
+
+// defaultQueueInfoWithHierarchy constructs the queueInfoWithHierarchy tree that fair share will be distributed over.
+func (sctx *SchedulingContext) defaultQueueInfoWithHierarchy(
+	qctxs map[string]*QueueSchedulingContext,
+	hierarchyNode *queueHierarchyNode,
+	distinctQueuesInHierarchy map[string]bool,
+	priorityClassLevels []int32,
+	remainingShare float64,
+) *queueInfoWithHierarchy {
+	node := &queueInfoWithHierarchy{
+		queueHierarchyNode: hierarchyNode,
+		fairShareInfo: &fairShareInfo{
+			fairShare: remainingShare,
+			constrainedDemandShareByPriorityClassLevel:        armadamaps.DefaultMapFromKeys(priorityClassLevels, 0.0),
+			demandCappedAdjustedFairShareByPriorityClassLevel: armadamaps.DefaultMapFromKeys(priorityClassLevels, 0.0),
+			uncappedAdjustedFairShare:                         0,
+			achievedDemandByPriorityClassLevel:                armadamaps.DefaultMapFromKeys(priorityClassLevels, false),
+		},
+		children: make(map[*queueInfoWithHierarchy]float64),
+	}
+
+	// Determine weight of child queues with no share override
+	queuesWithNoShareOverride := map[string]float64{}
+	for name, childNode := range hierarchyNode.children {
+		if _, ok := hierarchyNode.shareOverrides[name]; childNode.isQueue && !ok {
+			qctx, ok := qctxs[name]
+			if !ok {
+				// Can safely continue with 0 share for queue, since it doesn't have a context
+				continue
+			}
+			queuesWithNoShareOverride[name] = qctx.Weight
+		}
+	}
+	if hierarchyNode.defaultNode {
+		for queue, qctx := range qctxs {
+			// Storing weights of queues not defined anywhere in hierarchy
+			if _, ok := distinctQueuesInHierarchy[queue]; !ok {
+				queuesWithNoShareOverride[queue] = qctx.Weight
+			}
+		}
+	}
+
+	// Setting children for node, including queues that should come under the default node
+	remainingShareAtLevel := 1.0 - armadaslices.Sum(maps.Values(hierarchyNode.shareOverrides))
+	totalWeightOfQueuesWithNoShareOverride := armadaslices.Sum(maps.Values(queuesWithNoShareOverride))
+	for name, childNode := range hierarchyNode.children {
+		share := hierarchyNode.shareOverrides[name]
+		if weight, ok := queuesWithNoShareOverride[name]; childNode.isQueue && ok {
+			share = remainingShareAtLevel * (weight / totalWeightOfQueuesWithNoShareOverride)
+		}
+
+		// Share can be zero if a sub-tree is explicitly allocated 0 share of parent OR if another child is
+		// allocated 100% of the parent. In these cases, we set share to some small fraction to ensure that unused
+		// share can still be distributed to these sub-trees.
+		if share == 0.0 {
+			share = math.SmallestNonzeroFloat64
+		}
+		if _, ok := qctxs[name]; !ok && childNode.isQueue {
+			// We want to exclude queues that are defined in the hierarchy but don't have a queue definition
+			// - This can happen if a queue was deleted and the hierarchy was not subsequently updated
+			// - OR if a queue is inactive/has no demand
+			continue
+		}
+		node.children[sctx.defaultQueueInfoWithHierarchy(qctxs, childNode, distinctQueuesInHierarchy, priorityClassLevels, remainingShare*share)] = share
+	}
+
+	// Adding as children queues not defined anywhere in hierarchy
+	if hierarchyNode.defaultNode {
+		for queue, qctx := range qctxs {
+			if _, ok := distinctQueuesInHierarchy[queue]; !ok {
+				share := remainingShareAtLevel * (qctx.Weight / totalWeightOfQueuesWithNoShareOverride)
+				if share == 0.0 {
+					share = math.SmallestNonzeroFloat64
+				}
+				child := sctx.defaultQueueInfoWithHierarchy(
+					qctxs,
+					&queueHierarchyNode{
+						name:    queue,
+						isQueue: true,
+					},
+					distinctQueuesInHierarchy,
+					priorityClassLevels,
+					remainingShare*share,
+				)
+				node.children[child] = share
+			}
+		}
+	}
+
+	// Set demand for node
+	if sctx.TotalResources.AllZero() {
+		node.constrainedDemandShareByPriorityClassLevel = armadamaps.DefaultMapFromKeys(priorityClassLevels, 1.0)
+	} else if node.isQueue {
+		qctx := qctxs[node.name]
+
+		// We need to determine constrained demand cost by priority level in order to allocate share properly.
+		// This involves first merging demand by level, then taking the unweighted cost.
+		//  - In general, cost(d1+d2) != cost(d1) + cost(d2)
+		constrainedDemandByPriorityClassLevel := armadamaps.DefaultMapFromKeys(priorityClassLevels, internaltypes.ResourceList{})
+		for priorityClass, classDefinition := range sctx.PriorityClasses {
+			demand, demandExists := qctx.ConstrainedDemandByPriorityClass[priorityClass]
+			if demandExists {
+				sum := constrainedDemandByPriorityClassLevel[classDefinition.Priority].Add(demand)
+
+				if !constrainedDemandByPriorityClassLevel[classDefinition.Priority].Exceeds(sum) {
+					constrainedDemandByPriorityClassLevel[classDefinition.Priority] = sum
+				} else {
+					// In rare cases, we may see numeric overflows. In these cases, we'll set demand to max.
+					constrainedDemandByPriorityClassLevel[classDefinition.Priority] = sctx.TotalResources.Factory().MakeAllMax()
+				}
+			}
+		}
+
+		for priorityClassLevel, constrainedDemand := range constrainedDemandByPriorityClassLevel {
+			node.constrainedDemandShareByPriorityClassLevel[priorityClassLevel] = sctx.FairnessCostProvider.UnweightedCostFromAllocation(constrainedDemand)
+		}
+	} else {
+		for child := range node.children {
+			for _, level := range priorityClassLevels {
+				node.constrainedDemandShareByPriorityClassLevel[level] += child.constrainedDemandShareByPriorityClassLevel[level]
+			}
+		}
+	}
+	return node
+}
+
+func (sctx *SchedulingContext) updateFairSharesViaHierarchy(qctxs map[string]*QueueSchedulingContext) *queueInfoWithHierarchy {
+	priorityClassLevels := sctx.distinctPriorityClassLevelsDescending()
+	hierarchy := sctx.defaultQueueInfoWithHierarchy(qctxs, sctx.QueueHierarchy, sctx.QueueHierarchy.distinctQueues(), priorityClassLevels, 1.0)
+	hierarchy.updateFairShares(priorityClassLevels)
+	return hierarchy
 }
 
 // UpdateFairShares updates FairShare/DemandCappedAdjustedFairShare/UncappedAdjustedFairShare for every
@@ -262,22 +482,10 @@ func (sctx *SchedulingContext) CalculateTheoreticalShare(priority float64) float
 func (sctx *SchedulingContext) updateFairShares(qctxs map[string]*QueueSchedulingContext) []*queueInfo {
 	const maxIterations = 10
 
+	priorityClassLevels := sctx.distinctPriorityClassLevelsDescending()
 	queueInfos := make([]*queueInfo, 0, len(qctxs))
-	for queueName, qctx := range qctxs {
-		constrainedDemandShare := 1.0
-		if !sctx.TotalResources.AllZero() {
-			constrainedDemandShare = sctx.FairnessCostProvider.UnweightedCostFromAllocation(qctx.ConstrainedDemand)
-		}
-		queueInfos = append(queueInfos, &queueInfo{
-			queueName:                     queueName,
-			demandCappedAdjustedFairShare: 0,
-			uncappedAdjustedFairShare:     0,
-			fairShare:                     qctx.Weight / sctx.WeightSum,
-			weight:                        qctx.Weight,
-			constrainedDemandShare:        constrainedDemandShare,
-			achievedDemand:                false,
-			spareShare:                    0,
-		})
+	for _, qctx := range qctxs {
+		queueInfos = append(queueInfos, sctx.defaultQueueInfoFromQueueSchedulingContext(qctx, priorityClassLevels))
 	}
 
 	// We do this so that we get deterministic output
@@ -285,59 +493,69 @@ func (sctx *SchedulingContext) updateFairShares(qctxs map[string]*QueueSchedulin
 		return strings.Compare(a.queueName, b.queueName)
 	})
 
+	highestPriorityClassLevel := priorityClassLevels[0]
 	unallocated := 1.0 // this is the proportion of the cluster that we can share each time
 
-	// We will reshare unused capacity until we've reshared 99% of all capacity or we've completed 5 iteration
-	for i := 0; i < maxIterations && unallocated > 0.01; i++ {
-		totalWeight := 0.0
-		for _, q := range queueInfos {
-			if q.achievedDemand {
-				continue
-			}
-			totalWeight += q.weight
-		}
-
-		for _, q := range queueInfos {
-
-			// Add this queue's share to uncappedAdjustedFairShare.
-			// UncappedAdjustedFairShare means "the share of the pool this queue would get it if had infinite demand"
-			// This measure is designed to not punish queues for being undemanding.
-			totalWeightInclThisQueue := totalWeight
-			if q.achievedDemand {
-				// this queue was not added when calculating totalWeight above so add now
-				totalWeightInclThisQueue += q.weight
+	// We want to distribute share by numeric priority level, descending
+	for _, priorityClassLevel := range priorityClassLevels {
+		// We will reshare unused capacity until we've reshared 99% of all capacity or we've completed 5 iteration
+		for i := 0; i < maxIterations && unallocated > 0.01; i++ {
+			totalWeight := 0.0
+			for _, q := range queueInfos {
+				if q.achievedDemandByPriorityClassLevel[priorityClassLevel] {
+					continue
+				}
+				totalWeight += q.weight
 			}
 
-			// Subtract spareShare here as it makes no sense to give this queue's spareShare back to this queue,
-			// it would not have a spareShare if it really had infinite demand.
-			q.uncappedAdjustedFairShare += (q.weight / totalWeightInclThisQueue) * (unallocated - q.spareShare)
-		}
+			// When computing uncappedAdjustedFairShare, we assume infinite demand at the highest (by numeric priority)
+			//  priority class. There are limitations to this approach, but this most closely aligns to the existing
+			//  definition.
+			if priorityClassLevel == highestPriorityClassLevel {
+				for _, q := range queueInfos {
 
-		if totalWeight <= 0.0 {
-			break
-		}
+					// Add this queue's share to uncappedAdjustedFairShare.
+					// UncappedAdjustedFairShare means "the share of the pool this queue would get it if had infinite demand"
+					// This measure is designed to not punish queues for being undemanding.
+					totalWeightInclThisQueue := totalWeight
+					if q.achievedDemandByPriorityClassLevel[priorityClassLevel] {
+						// this queue was not added when calculating totalWeight above so add now
+						totalWeightInclThisQueue += q.weight
+					}
 
-		for _, q := range queueInfos {
-			// Add this queue's share to demandCappedAdjustedFairShare.
-			// DemandCappedAdjustedFairShare means "the share of the pool this queue should get with current demand"
-			if !q.achievedDemand {
-				q.demandCappedAdjustedFairShare += (q.weight / totalWeight) * unallocated
+					// Subtract spareShare here as it makes no sense to give this queue's spareShare back to this queue,
+					// it would not have a spareShare if it really had infinite demand.
+					q.uncappedAdjustedFairShare += (q.weight / totalWeightInclThisQueue) * (unallocated - q.spareShare)
+				}
 			}
-		}
 
-		unallocated = 0.0
-		for _, q := range queueInfos {
-			spareShare := q.demandCappedAdjustedFairShare - q.constrainedDemandShare
-			if spareShare > 0 {
-				q.demandCappedAdjustedFairShare = q.constrainedDemandShare
-				q.achievedDemand = true
-				q.spareShare = spareShare
-				unallocated += spareShare
-			} else {
-				q.spareShare = 0
+			if totalWeight <= 0.0 {
+				break
+			}
+
+			for _, q := range queueInfos {
+				// Add this queue's share to demandCappedAdjustedFairShare.
+				// DemandCappedAdjustedFairShare means "the share of the pool this queue should get with current demand"
+				if !q.achievedDemandByPriorityClassLevel[priorityClassLevel] {
+					q.demandCappedAdjustedFairShareByPriorityClassLevel[priorityClassLevel] += (q.weight / totalWeight) * unallocated
+				}
+			}
+
+			unallocated = 0.0
+			for _, q := range queueInfos {
+				spareShare := q.demandCappedAdjustedFairShareByPriorityClassLevel[priorityClassLevel] - q.constrainedDemandShareByPriorityClassLevel[priorityClassLevel]
+				if spareShare > 0 {
+					q.demandCappedAdjustedFairShareByPriorityClassLevel[priorityClassLevel] = q.constrainedDemandShareByPriorityClassLevel[priorityClassLevel]
+					q.achievedDemandByPriorityClassLevel[priorityClassLevel] = true
+					q.spareShare = spareShare
+					unallocated += spareShare
+				} else {
+					q.spareShare = 0
+				}
 			}
 		}
 	}
+
 	return queueInfos
 }
 
@@ -571,13 +789,15 @@ func (sctx *SchedulingContext) EvictJob(jctx *JobSchedulingContext) (bool, error
 	return scheduledInThisRound, nil
 }
 
-func (sctx *SchedulingContext) IsWithinFloatingResourceLimits(gctx *GangSchedulingContext, resourceLimits *floatingresources.FloatingResourceTypes) (bool, string) {
+// IsWithinFloatingResourceLimits returns false, and the reason, if scheduling gctx would take the pool over its floating
+// resource limits. If a limit was exceeded, it also returns the name of the exceeded resource.
+func (sctx *SchedulingContext) IsWithinFloatingResourceLimits(gctx *GangSchedulingContext, resourceLimits *floatingresources.FloatingResourceTypes) (bool, string, string) {
 	if gctx == nil || !gctx.RequestsFloatingResources {
-		return true, ""
+		return true, "", ""
 	}
 
 	if resourceLimits == nil {
-		return false, fmt.Sprintf("floating resource limits not provided when checking for pool %s", sctx.Pool)
+		return false, fmt.Sprintf("floating resource limits not provided when checking for pool %s", sctx.Pool), ""
 	}
 
 	isAway := false
@@ -590,7 +810,11 @@ func (sctx *SchedulingContext) IsWithinFloatingResourceLimits(gctx *GangScheduli
 	// If the gang is from another pool, then the floating resource limit check will have already been performed on that pool
 	// Gangs from another pool can only be re-scheduled so shouldn't breach any limits
 	if isAway {
-		return true, ""
+		return true, "", ""
+	}
+
+	if ok, reason := resourceLimits.IsConfiguredForPool(sctx.Pool, gctx.TotalResourceRequests); !ok {
+		return false, reason, ""
 	}
 
 	return resourceLimits.WithinLimits(sctx.Pool, sctx.Allocated)
@@ -604,7 +828,11 @@ func (sctx *SchedulingContext) ClearJobSpecs() {
 }
 
 func (sctx *SchedulingContext) SuccessfulJobSchedulingContexts() []*JobSchedulingContext {
-	jctxs := make([]*JobSchedulingContext, 0)
+	totalCount := 0
+	for _, qctx := range sctx.QueueSchedulingContexts {
+		totalCount += len(qctx.SuccessfulJobSchedulingContexts)
+	}
+	jctxs := make([]*JobSchedulingContext, 0, totalCount)
 	for _, qctx := range sctx.QueueSchedulingContexts {
 		for _, jctx := range qctx.SuccessfulJobSchedulingContexts {
 			jctxs = append(jctxs, jctx)

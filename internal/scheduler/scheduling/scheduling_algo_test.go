@@ -1,12 +1,16 @@
 package scheduling
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"math"
+	"regexp"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -18,6 +22,7 @@ import (
 	clock "k8s.io/utils/clock/testing"
 
 	"github.com/armadaproject/armada/internal/common/armadacontext"
+	"github.com/armadaproject/armada/internal/common/logging"
 	"github.com/armadaproject/armada/internal/common/pointer"
 	protoutil "github.com/armadaproject/armada/internal/common/proto"
 	armadaslices "github.com/armadaproject/armada/internal/common/slices"
@@ -32,6 +37,8 @@ import (
 	schedulercontext "github.com/armadaproject/armada/internal/scheduler/scheduling/context"
 	"github.com/armadaproject/armada/internal/scheduler/testfixtures"
 	"github.com/armadaproject/armada/pkg/api"
+	apischeduleobjects "github.com/armadaproject/armada/pkg/api/schedulerobjects"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
 func TestConstructSchedulingContext_SetsFairsharePreemptionLimiter(t *testing.T) {
@@ -69,9 +76,10 @@ func TestConstructSchedulingContext_SetsFairsharePreemptionLimiter(t *testing.T)
 			l := &FairSchedulingAlgo{
 				schedulingConfig:        config,
 				preemptionLimiterByPool: initialisePerPoolRateLimiters(config.Pools),
+				clock:                   clock.NewFakeClock(testfixtures.BaseTime),
 			}
 
-			sctx, err := l.constructSchedulingContext("pool", totalResources, nil, nil, nil, nil, map[string]*api.Queue{})
+			sctx, err := l.constructSchedulingContext(config.Pools[0], totalResources, nil, nil, nil, nil, map[string]*api.Queue{})
 			require.NoError(t, err)
 
 			if !tc.expectLimiter {
@@ -221,6 +229,16 @@ func TestSchedule_PoolFailureIsolation(t *testing.T) {
 			expectedReconcileFailedJobsByPool:       map[string]int{"pool1": 1},
 			expectFailedReconcileJobsMarkedAsFailed: true,
 		},
+		"reconciliation result preserved when pool scheduling completes": {
+			pools: []poolSchedulingInfo{
+				{name: "pool1", runningJobFailingReconciliation: true},
+				{name: "pool2"},
+			},
+			enableReconciler:                        true,
+			expectedSuccessfulPools:                 []string{"pool1", "pool2"},
+			expectedReconcileFailedJobsByPool:       map[string]int{"pool1": 1},
+			expectFailedReconcileJobsMarkedAsFailed: true,
+		},
 	}
 
 	for name, tc := range tests {
@@ -352,6 +370,76 @@ func TestSchedule_PoolFailureIsolation(t *testing.T) {
 	}
 }
 
+func TestSchedule_FloatingCapacityQueueLimit(t *testing.T) {
+	var logBuffer bytes.Buffer
+	ctx := armadacontext.New(armadacontext.Background(), logging.FromZerolog(zerolog.New(&logBuffer)))
+	config := testfixtures.WithPerPriorityLimitsConfig(
+		map[string]map[string]float64{
+			testfixtures.PriorityClass3: {"test-floating-resource": 0.5},
+		},
+		testfixtures.TestSchedulingConfig(),
+	)
+
+	ctrl := gomock.NewController(t)
+	executorRepo := schedulermocks.NewMockExecutorRepository(ctrl)
+	executorRepo.EXPECT().GetExecutors(gomock.Any()).Return([]*schedulerobjects.Executor{test1Node32CoreExecutor("executor1")}, nil)
+	executorRepo.EXPECT().GetExecutorSettings(gomock.Any()).Return([]*schedulerobjects.ExecutorSettings{}, nil)
+	queueCache := schedulermocks.NewMockQueueCache(ctrl)
+	queueCache.EXPECT().GetAll(gomock.Any()).Return([]*api.Queue{testfixtures.MakeTestQueue()}, nil)
+	// The shared floating fixture uses pool "pool"; match this scheduler fixture's pool.
+	floatingConfig := slices.Clone(testfixtures.TestFloatingResourceConfig)
+	floatingConfig[0].Pools = slices.Clone(floatingConfig[0].Pools)
+	floatingConfig[0].Pools[0].Name = testfixtures.TestPool
+	reportRepo := reports.NewSchedulingContextRepository()
+	sch, err := NewFairSchedulingAlgo(
+		config, 0, executorRepo, queueCache, reportRepo,
+		testfixtures.TestResourceListFactory, testfixtures.MakeTestFloatingResourceTypes(floatingConfig),
+		priorityoverride.NewNoOpProvider(), nil, &testRunReconciler{},
+	)
+	require.NoError(t, err)
+	sch.clock = clock.NewFakeClock(testfixtures.BaseTime)
+
+	jobs := addFloatingResourceRequest("2", testfixtures.N1Cpu4GiJobs(testfixtures.TestQueue, testfixtures.PriorityClass3, 3))
+	for i, job := range jobs {
+		jobs[i] = job.WithQueued(true).WithSubmittedTime(testfixtures.BaseTime.Add(time.Duration(i) * time.Second).UnixNano())
+	}
+	jobDb := testfixtures.NewJobDb(testfixtures.TestResourceListFactory)
+	txn := jobDb.WriteTxn()
+	defer txn.Abort()
+	require.NoError(t, txn.Upsert(jobs))
+
+	result, err := sch.Schedule(ctx, txn)
+	require.NoError(t, err)
+
+	// The queue cap is 5 floating units: requests totalling 4 fit, but 6 do not.
+	assert.ElementsMatch(t, []string{jobs[0].Id(), jobs[1].Id()}, armadaslices.Map(ScheduledJobsFromSchedulerResult(result), func(job *jobdb.Job) string { return job.Id() }))
+	for i, job := range jobs {
+		assert.Equal(t, i == 2, txn.GetById(job.Id()).Queued(), "job %d", i)
+	}
+	expectedCapacity := testfixtures.TestResourceListFactory.FromNodeProto(map[string]*k8sResource.Quantity{
+		"cpu":                    pointer.MustParseResource("32"),
+		"memory":                 pointer.MustParseResource("256Gi"),
+		"test-floating-resource": pointer.MustParseResource("10"),
+	})
+	contexts := result.GetAllSchedulingContexts()
+	require.Len(t, contexts, 1)
+	assert.True(t, expectedCapacity.Equal(contexts[0].TotalResources), "got %s", contexts[0].TotalResources)
+	report, err := reports.NewServer(reportRepo).GetSchedulingReport(ctx, &apischeduleobjects.SchedulingReportRequest{})
+	require.NoError(t, err)
+	assert.Regexp(t, `Total capacity:\s+`+regexp.QuoteMeta(expectedCapacity.String()), report.Report)
+
+	messages := []string{}
+	decoder := json.NewDecoder(&logBuffer)
+	for decoder.More() {
+		var entry struct {
+			Message string `json:"message"`
+		}
+		require.NoError(t, decoder.Decode(&entry))
+		messages = append(messages, entry.Message)
+	}
+	assert.Contains(t, messages, "Scheduling on pool testPool with capacity (memory=274877906944,cpu=32,test-floating-resource=10) protectedFractionOfFairShare 0.000000 protectUncappedAdjustedFairShare false")
+}
+
 func TestSchedule(t *testing.T) {
 	multiPoolSchedulingConfig := testfixtures.TestSchedulingConfig()
 	defaultExecutorSettings := []*schedulerobjects.ExecutorSettings{}
@@ -361,6 +449,19 @@ func TestSchedule(t *testing.T) {
 		{
 			Name:      testfixtures.AwayPool,
 			AwayPools: []configuration.AwayPoolConfig{{Name: testfixtures.TestPool2}},
+		},
+	}
+	crossPoolSchedulingConfig := testfixtures.TestSchedulingConfig()
+	crossPoolSchedulingConfig.Pools = []configuration.PoolConfig{
+		{Name: testfixtures.TestPool},
+		{Name: testfixtures.TestPool2},
+		{
+			Name: testfixtures.AwayPool,
+			CrossPoolScheduling: &configuration.CrossPoolSchedulingConfig{
+				Pools:       []string{testfixtures.TestPool2},
+				Tolerations: []v1.Toleration{{Key: "largeJobsOnly", Operator: v1.TolerationOpExists, Effect: v1.TaintEffectNoSchedule}},
+				Eligibility: []configuration.CrossPoolSchedulingEligibilityRule{{PriorityClass: testfixtures.PriorityClass6Preemptible}},
+			},
 		},
 	}
 	tests := map[string]struct {
@@ -467,6 +568,42 @@ func TestSchedule(t *testing.T) {
 			queuedJobs:               testfixtures.WithPools(testfixtures.N16Cpu128GiJobs(testfixtures.TestQueue, testfixtures.PriorityClass4PreemptibleAway, 10), []string{testfixtures.TestPool, testfixtures.AwayPool}),
 			expectedScheduledIndices: []int{0, 1},
 			expectedScheduledByPool:  map[string]int{testfixtures.AwayPool: 2},
+		},
+		"scheduling - cross pool scheduling - eligible jobs fill home and cross-pool nodes in the same round": {
+			schedulingConfig: crossPoolSchedulingConfig,
+			executors: []*schedulerobjects.Executor{
+				makeTestExecutorWithNodes("executor-1",
+					testNodeWithPool(testfixtures.AwayPool),
+					withLargeNodeTaint(testNodeWithPool(testfixtures.TestPool2))),
+			},
+			queues:                   []*api.Queue{testfixtures.MakeTestQueue()},
+			queuedJobs:               testfixtures.WithPools(testfixtures.N16Cpu128GiJobs(testfixtures.TestQueue, testfixtures.PriorityClass6Preemptible, 10), []string{testfixtures.AwayPool}),
+			expectedScheduledIndices: []int{0, 1, 2, 3},
+			expectedScheduledByPool:  map[string]int{testfixtures.AwayPool: 4},
+		},
+		"scheduling - cross pool scheduling - non-eligible jobs only fill home nodes, even if cross-pool nodes are untainted": {
+			schedulingConfig: crossPoolSchedulingConfig,
+			executors: []*schedulerobjects.Executor{
+				makeTestExecutorWithNodes("executor-1",
+					testNodeWithPool(testfixtures.AwayPool),
+					testNodeWithPool(testfixtures.TestPool2)),
+			},
+			queues:                   []*api.Queue{testfixtures.MakeTestQueue()},
+			queuedJobs:               testfixtures.WithPools(testfixtures.N16Cpu128GiJobs(testfixtures.TestQueue, testfixtures.PriorityClass3, 10), []string{testfixtures.AwayPool}),
+			expectedScheduledIndices: []int{0, 1},
+			expectedScheduledByPool:  map[string]int{testfixtures.AwayPool: 2},
+		},
+		"scheduling - deprecated away pools - any job may use away pool nodes": {
+			schedulingConfig: multiPoolSchedulingConfig,
+			executors: []*schedulerobjects.Executor{
+				makeTestExecutorWithNodes("executor-1",
+					testNodeWithPool(testfixtures.AwayPool),
+					testNodeWithPool(testfixtures.TestPool2)),
+			},
+			queues:                   []*api.Queue{testfixtures.MakeTestQueue()},
+			queuedJobs:               testfixtures.WithPools(testfixtures.N16Cpu128GiJobs(testfixtures.TestQueue, testfixtures.PriorityClass3, 10), []string{testfixtures.AwayPool}),
+			expectedScheduledIndices: []int{0, 1, 2, 3},
+			expectedScheduledByPool:  map[string]int{testfixtures.AwayPool: 4},
 		},
 		"scheduling - mixed pool clusters": {
 			schedulingConfig: testfixtures.TestSchedulingConfigWithPools([]configuration.PoolConfig{{Name: "pool-1"}, {Name: "pool-2"}}),
@@ -1119,6 +1256,7 @@ func TestSchedule(t *testing.T) {
 						if existingJobs.acknowledged {
 							run := job.LatestRun()
 							node.StateByJobRunId[run.Id()] = schedulerobjects.JobRunState_RUNNING
+							job = job.WithUpdatedRun(run.WithRunning(true))
 						}
 						jobsToUpsert = append(jobsToUpsert, job)
 						executorIndexByJobId[job.Id()] = executorIndex
@@ -1179,6 +1317,15 @@ func TestSchedule(t *testing.T) {
 			slices.Sort(actualJobIdsPreemptedDueToReconciliation)
 
 			assert.Equal(t, expectedJobIdsPreemptedDueToReconciliation, actualJobIdsPreemptedDueToReconciliation)
+
+			endedJobs := slices.Clone(preemptedJobs)
+			for _, result := range append(schedulerResult.GetCombinedReconciliationResult().FailedJobs, schedulerResult.GetCombinedReconciliationResult().PreemptedJobs...) {
+				endedJobs = append(endedJobs, result.Job)
+			}
+			for _, job := range endedJobs {
+				run := job.LatestRun()
+				assert.False(t, run.Running() && run.InTerminalState(), "an ended run must not be running")
+			}
 
 			if tc.expectGangReconciliationReason {
 				expectedReason := fmt.Sprintf("other jobs in the gang failed reconciliation (%s: reconciling this run with the node failed)", jobIdsToFailReconciliation[0])
@@ -1297,9 +1444,11 @@ func TestPopulateNodeDb(t *testing.T) {
 	tests := map[string]struct {
 		Jobs                    []*jobdb.Job
 		Node                    *internaltypes.Node
+		StopRequest             *jobdb.StopRequest
 		ExpectNodeAdded         bool
 		ExpectNodeUnschedulable bool
 		ExpectNodeOverAllocated bool
+		ExpectNoJobsOnNode      bool
 	}{
 		"empty node": {
 			Jobs:            []*jobdb.Job{},
@@ -1329,6 +1478,21 @@ func TestPopulateNodeDb(t *testing.T) {
 			ExpectNodeUnschedulable: true,
 			ExpectNodeOverAllocated: true,
 		},
+		"jobs that stop for a preemption release the node": {
+			Jobs:               testfixtures.N1Cpu4GiJobs("A", testfixtures.PriorityClass0, 33),
+			Node:               testfixtures.Test32CpuNode(testfixtures.TestPriorities),
+			StopRequest:        &jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION},
+			ExpectNodeAdded:    true,
+			ExpectNoJobsOnNode: true,
+		},
+		"jobs that stop for a cancellation keep the node": {
+			Jobs:                    testfixtures.N1Cpu4GiJobs("A", testfixtures.PriorityClass0, 33),
+			Node:                    testfixtures.Test32CpuNode(testfixtures.TestPriorities),
+			StopRequest:             &jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION},
+			ExpectNodeAdded:         true,
+			ExpectNodeUnschedulable: true,
+			ExpectNodeOverAllocated: true,
+		},
 	}
 
 	for name, tc := range tests {
@@ -1346,6 +1510,9 @@ func TestPopulateNodeDb(t *testing.T) {
 
 			for i, job := range tc.Jobs {
 				tc.Jobs[i] = tc.Jobs[i].WithNewRun("executor-01", tc.Node.GetId(), tc.Node.GetName(), tc.Node.GetPool(), job.PriorityClass().Priority)
+				if tc.StopRequest != nil {
+					tc.Jobs[i] = tc.Jobs[i].WithQueued(false).WithUpdatedRun(tc.Jobs[i].LatestRun().WithStopRequest(tc.StopRequest))
+				}
 			}
 
 			err = populateNodeDb(*schedulingConfig.GetPoolConfig(testfixtures.TestPool), nodeDb, tc.Jobs, []*jobdb.Job{}, []*internaltypes.Node{tc.Node})
@@ -1362,6 +1529,9 @@ func TestPopulateNodeDb(t *testing.T) {
 				expectedJobIds := armadaslices.Map(tc.Jobs, func(job *jobdb.Job) string {
 					return job.Id()
 				})
+				if tc.ExpectNoJobsOnNode {
+					expectedJobIds = []string{}
+				}
 				slices.Sort(expectedJobIds)
 				actualJobIds := node.GetRunningJobIds()
 				slices.Sort(actualJobIds)
@@ -1729,4 +1899,98 @@ func TestCalculateJobSchedulingInfo_UsesAggregateForQueuedDemand(t *testing.T) {
 	// The queued priority class is recorded even though no queued job was scanned.
 	require.True(t, info.inUsePriorityClasses[queuedPc])
 	require.True(t, info.inUsePriorityClasses[runningPc])
+}
+
+func TestCalculateJobSchedulingInfo_JobsInStopping(t *testing.T) {
+	pool := testfixtures.TestPool
+	tests := []struct {
+		name             string
+		stopRequest      *jobdb.StopRequest
+		expectedCpuCount int64
+	}{
+		{name: "a running job holds its resources", expectedCpuCount: 1},
+		{name: "a job that stops for a preemption releases its resources", stopRequest: &jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION}, expectedCpuCount: 0},
+		{name: "a job that stops for a cancellation holds its resources", stopRequest: &jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION}, expectedCpuCount: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			job := testfixtures.Test1Cpu4GiJob("q1", testfixtures.PriorityClass0).
+				WithQueued(false).WithPools([]string{pool}).WithNewRun("executor", "node", "node", pool, 0)
+			if tc.stopRequest != nil {
+				job = job.WithUpdatedRun(job.LatestRun().WithStopRequest(tc.stopRequest))
+			}
+
+			info, err := (&FairSchedulingAlgo{}).calculateJobSchedulingInfo(
+				armadacontext.Background(), map[string]bool{"executor": true}, map[string]*api.Queue{"q1": {Name: "q1"}},
+				[]*jobdb.Job{job}, pool, nil, []string{pool}, nil,
+			)
+			require.NoError(t, err)
+
+			allocated := info.allocatedByQueueAndPriorityClass["q1"][testfixtures.PriorityClass0].GetByNameZeroIfMissing("cpu")
+			demand := info.runningDemandByQueueAndPriorityClass["q1"][testfixtures.PriorityClass0].GetByNameZeroIfMissing("cpu")
+			assert.Equal(t, tc.expectedCpuCount, allocated.Value())
+			assert.Equal(t, tc.expectedCpuCount, demand.Value())
+			assert.Equal(t, []*jobdb.Job{job}, info.jobsByExecutorId["executor"])
+			assert.Equal(t, []*jobdb.Job{job}, info.jobsByPool[pool])
+		})
+	}
+}
+
+func TestFilterLaggingExecutors_IgnoresRunsWithAStopRequest(t *testing.T) {
+	executor := &schedulerobjects.Executor{Id: "executor"}
+	job := testfixtures.Test1Cpu4GiJob("q1", testfixtures.PriorityClass0).
+		WithQueued(false).WithNewRun("executor", "node", "node", testfixtures.TestPool, 0)
+	tests := []struct {
+		name           string
+		job            *jobdb.Job
+		expectedActive []*schedulerobjects.Executor
+	}{
+		{name: "a leased run that the executor does not list makes the executor lag", job: job, expectedActive: []*schedulerobjects.Executor{}},
+		{name: "a run with a stop request does not make the executor lag", job: job.WithUpdatedRun(job.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION})), expectedActive: []*schedulerobjects.Executor{executor}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			algo := &FairSchedulingAlgo{schedulingConfig: configuration.SchedulingConfig{MaxUnacknowledgedJobsPerExecutor: 0}}
+			active := algo.filterLaggingExecutors(armadacontext.Background(), []*schedulerobjects.Executor{executor}, map[string][]*jobdb.Job{"executor": {tc.job}})
+			assert.Equal(t, tc.expectedActive, active)
+		})
+	}
+}
+
+func TestReconcilePoolJobs_SkipsGangMembersInStopping(t *testing.T) {
+	failed := createLeasedGangJob("node-1", defaultPool)
+	stopping := withStopRequest(createLeasedGangJob("node-1", defaultPool))
+	jobDb := testfixtures.NewJobDbWithJobs([]*jobdb.Job{failed, stopping})
+
+	result, err := (&FairSchedulingAlgo{clock: clock.NewFakeClock(time.Now())}).reconcilePoolJobs(
+		reconciliationEnabledConfig, jobDb.WriteTxn(), []*FailedReconciliationResult{{Job: failed, Reason: "node deleted"}},
+	)
+	require.NoError(t, err)
+
+	preemptedJobIds := armadaslices.Map(result.PreemptedJobs, func(r *FailedReconciliationResult) string { return r.Job.Id() })
+	assert.Equal(t, []string{failed.Id()}, preemptedJobIds)
+}
+
+func TestMarkAsFailedReconciliation(t *testing.T) {
+	now := testfixtures.BaseTime
+	tests := []struct {
+		name                  string
+		priorityClass         string
+		expectedPreemptedTime *time.Time
+	}{
+		{name: "a preemptible job stores the preemption time on its run", priorityClass: testfixtures.PriorityClass6Preemptible, expectedPreemptedTime: &now},
+		{name: "a non-preemptible job stores no preemption time", priorityClass: testfixtures.TestDefaultPriorityClass, expectedPreemptedTime: nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			job := testfixtures.Test1Cpu4GiJob(testfixtures.TestQueue, tc.priorityClass).
+				WithQueued(false).WithNewRun("executor", "node", "node", testfixtures.TestPool, 0)
+
+			job = markAsFailedReconciliation(clock.NewFakeClock(now), job)
+
+			assert.True(t, job.Failed())
+			assert.True(t, job.LatestRun().Failed())
+			assert.Equal(t, tc.expectedPreemptedTime, job.LatestRun().PreemptedTime())
+		})
+	}
 }
