@@ -250,18 +250,6 @@ or a backslash). Regex patterns must match the entire key. `categoriseUnknownTai
 whether unrecognized taints receive the `unknown` category for submit checks; it does not make
 nodes with unrecognized `NoSchedule` taints available to the executor.
 
-**Migration:** Move entries from the removed `kubernetes.toleratedTaints` field to
-`kubernetes.taintCategorisation.wellKnownTaints.keys`. The old field matched keys literally;
-escape regex metacharacters if needed to preserve that behavior. Migrated entries receive the
-`user` category instead of an empty category. The scheduler's node-category metrics classify
-both the old user-facing empty category and the new `user` category as `user`.
-
-When upgrading to a release that removes legacy lease-taint reporting, coordinate scheduler and
-executor upgrades and avoid scheduling during incompatible version mismatches. An old executor
-with the new scheduler, or a new executor with an old scheduler, may cause taints to be omitted
-from scheduling decisions. Ensure persisted executor reports contain categorised taints and current
-reports have arrived from updated executors before relying on them.
-
 ##### `minimumJobSize`
 
 This is the minimum size a job must satisfy before it can be leased by this cluster.
