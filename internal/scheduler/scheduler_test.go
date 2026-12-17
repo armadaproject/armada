@@ -2508,6 +2508,140 @@ func TestScheduler_TestSyncState(t *testing.T) {
 	}
 }
 
+func TestSubmitCheck_InvalidGangResource(t *testing.T) {
+	s := &Scheduler{
+		queueCache: &testQueueCache{}, gangValidator: NewGangValidator(),
+		submitChecker: &testSubmitChecker{checkSuccess: true, pools: []string{"pool"}},
+		metrics:       schedulerMetrics, clock: clock.NewFakeClock(time.Now()),
+		shortJobPenalty: scheduling.NewShortJobPenalty(nil),
+	}
+	gang := createNQueuedGangJob(2, "gang", 2)
+	for i, job := range gang {
+		gang[i] = job.WithValidated(false).WithPools(nil)
+	}
+	gang[1].PodRequirements().ResourceRequirements.Requests["example.org/unknown"] = resource.MustParse("1")
+	txn := testfixtures.NewJobDbWithJobs(gang).WriteTxn()
+	defer txn.Abort()
+	events, err := s.submitCheck(armadacontext.Background(), txn)
+	require.NoError(t, err)
+	require.Len(t, events, 2)
+	for _, job := range gang {
+		updated := txn.GetById(job.Id())
+		require.True(t, updated.Failed())
+		require.False(t, updated.Validated())
+		require.Empty(t, updated.Pools())
+	}
+	require.Empty(t, txn.GetQueueDemand("pool", "queue"))
+}
+
+func TestSubmitCheck_GangValidation(t *testing.T) {
+	gang := createNQueuedGangJob(2, "gang", 2)
+	first := gang[0].WithValidated(false).WithPools(nil)
+	replacement := gang[1].WithValidated(false).WithPools(nil)
+	standalone := testfixtures.Test1Cpu4GiJob("queue", testfixtures.PriorityClass1).WithQueued(true).WithValidated(false).WithPools(nil)
+
+	tests := map[string]struct {
+		jobs               []*jobdb.Job
+		expectedCheckedIDs []string
+		expectedWaitingIDs []string
+	}{
+		"Incomplete gang awaits remaining members": {
+			jobs:               []*jobdb.Job{first},
+			expectedWaitingIDs: []string{first.Id()},
+		},
+		"Incomplete gang does not block standalone jobs": {
+			jobs:               []*jobdb.Job{first, standalone},
+			expectedCheckedIDs: []string{standalone.Id()},
+			expectedWaitingIDs: []string{first.Id()},
+		},
+		"Previously validated members count towards completeness": {
+			// After cancellation, only the replacement needs a submit check.
+			jobs:               []*jobdb.Job{first.WithValidated(true).WithPools([]string{"pool"}), replacement},
+			expectedCheckedIDs: []string{replacement.Id()},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			checker := &testSubmitChecker{checkSuccess: true, pools: []string{"pool"}}
+			s := &Scheduler{
+				queueCache: &testQueueCache{}, submitChecker: checker, gangValidator: NewGangValidator(),
+				metrics: schedulerMetrics, clock: clock.NewFakeClock(time.Now()),
+			}
+			txn := testfixtures.NewJobDbWithJobs(tc.jobs).WriteTxn()
+			defer txn.Abort()
+
+			events, err := s.submitCheck(armadacontext.Background(), txn)
+			require.NoError(t, err)
+			require.ElementsMatch(t, tc.expectedCheckedIDs, checker.checkedIDs)
+			require.Len(t, events, len(tc.expectedCheckedIDs))
+			for _, id := range tc.expectedCheckedIDs {
+				require.True(t, txn.GetById(id).Validated())
+				require.Equal(t, checker.pools, txn.GetById(id).Pools())
+			}
+			for _, id := range tc.expectedWaitingIDs {
+				require.False(t, txn.GetById(id).Validated())
+				require.Empty(t, txn.GetById(id).Pools())
+			}
+		})
+	}
+}
+
+func TestSubmitCheck_IncompleteGangBecomesComplete(t *testing.T) {
+	ctx := armadacontext.Background()
+	checker := &testSubmitChecker{checkSuccess: true, pools: []string{"pool"}}
+	s := &Scheduler{
+		queueCache: &testQueueCache{}, submitChecker: checker, gangValidator: NewGangValidator(),
+		metrics: schedulerMetrics, clock: clock.NewFakeClock(time.Now()),
+		jobDb: testfixtures.NewJobDb(testfixtures.TestResourceListFactory),
+	}
+
+	// On startup, recover three of the four required members. Without the fourth,
+	// none should reach the submit checker or receive pools that count towards demand.
+	info := protoutil.MustMarshall(preemptibleGangSchedulingInfo)
+	ids := []string{util.NewULID(), util.NewULID(), util.NewULID()}
+	repo := &testJobRepository{}
+	for _, id := range ids {
+		repo.initialJobs = append(repo.initialJobs, database.Job{JobID: id, Queue: "queue", Queued: true, SchedulingInfo: info})
+	}
+	s.jobRepository = repo
+	_, _, _, _, err := s.syncState(ctx, true)
+	require.NoError(t, err)
+	txn := s.jobDb.WriteTxn()
+	defer txn.Abort()
+	events, err := s.submitCheck(ctx, txn)
+	require.NoError(t, err)
+	require.Empty(t, checker.checkedIDs)
+	require.Empty(t, events)
+	for _, id := range ids {
+		require.False(t, txn.GetById(id).Validated())
+		require.Empty(t, txn.GetById(id).Pools())
+	}
+
+	// Submit the fourth member and simulate the submit checker reaching its deadline.
+	// All four jobs reach the checker, but missing results must not trigger rejections.
+	newMembers := testfixtures.WithGangJobDetails(testfixtures.N1Cpu4GiJobs("queue", testfixtures.PriorityClass1, 1), "id", 4, "uniformity")
+	last := newMembers[0].WithQueued(true).WithValidated(false).WithPools(nil)
+	ids = append(ids, last.Id())
+	require.NoError(t, txn.Upsert([]*jobdb.Job{last}))
+	checker.deferResults = true
+	events, err = s.submitCheck(ctx, txn)
+	require.NoError(t, err)
+	require.Empty(t, events)
+	require.ElementsMatch(t, ids, checker.checkedIDs)
+
+	// Retry the whole gang together. Only now should all four jobs receive pools.
+	checker.checkedIDs = nil
+	checker.deferResults = false
+	events, err = s.submitCheck(ctx, txn)
+	require.NoError(t, err)
+	require.ElementsMatch(t, ids, checker.checkedIDs)
+	require.Len(t, events, 4)
+	for _, id := range ids {
+		require.True(t, txn.GetById(id).Validated())
+		require.Equal(t, checker.pools, txn.GetById(id).Pools())
+	}
+}
+
 type testGangValidator struct {
 	validateSuccess bool
 }
@@ -2525,13 +2659,20 @@ func (t *testGangValidator) Validate(txn *jobdb.Txn, jobs []*jobdb.Job) ([]*inva
 
 type testSubmitChecker struct {
 	checkSuccess bool
+	checkedIDs   []string
+	pools        []string
+	deferResults bool
 }
 
 func (t *testSubmitChecker) Check(_ *armadacontext.Context, jobs []*jobdb.Job) (map[string]schedulingResult, map[string]time.Duration, error) {
 	result := make(map[string]schedulingResult)
 	for _, job := range jobs {
+		t.checkedIDs = append(t.checkedIDs, job.Id())
+		if t.deferResults {
+			continue
+		}
 		if t.checkSuccess {
-			result[job.Id()] = schedulingResult{isSchedulable: true}
+			result[job.Id()] = schedulingResult{isSchedulable: true, pools: t.pools}
 		} else {
 			result[job.Id()] = schedulingResult{isSchedulable: false, reason: "job not schedulable"}
 		}
