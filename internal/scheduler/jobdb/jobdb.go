@@ -73,10 +73,8 @@ type JobDb struct {
 	jobsByPoolAndQueue map[string]map[string]immutable.SortedSet[*Job]
 	leasedJobs         *immutable.Set[*Job]
 	unvalidatedJobs    *immutable.Set[*Job]
-	// Incrementally maintained aggregate of queued and running demand.
-	// Maintenance is gated per type by the aggregate's queuedEnabled/
-	// runningEnabled flags, set from the static ExperimentalAggregateDemand /
-	// ExperimentalRunningAggregate Compare/Use flags at startup.
+	// Incrementally maintained queued and running demand aggregate.
+	// Gated per type by queuedEnabled/runningEnabled at startup.
 	aggregate *JobAggregate
 	// Configured priority classes.
 	priorityClasses map[string]types.PriorityClass
@@ -168,13 +166,8 @@ func (jobDb *JobDb) SetRespectNodePodLimits(enabled bool) {
 	jobDb.respectNodePodLimits = enabled
 }
 
-// SetQueuedAggregateEnabled and SetRunningAggregateEnabled toggle incremental
-// maintenance of the queued and running aggregates independently. Must be called
-// before any Upsert/BatchDelete if enabled: jobs inserted while disabled
-// contribute nothing to the aggregate. Production entry points (scheduler,
-// simulator) call these once at startup from the static
-// ExperimentalAggregateDemand/ExperimentalRunningAggregate flags; no
-// restart-free path re-enables them.
+// SetQueuedAggregateEnabled and SetRunningAggregateEnabled toggle maintenance
+// of each aggregate. Must be called before any Upsert/BatchDelete.
 func (jobDb *JobDb) SetQueuedAggregateEnabled(enabled bool) {
 	jobDb.aggregate.queuedEnabled = enabled
 }
@@ -464,7 +457,7 @@ type Txn struct {
 	leasedJobs *immutable.Set[*Job]
 	// Jobs that require submit checking
 	unvalidatedJobs *immutable.Set[*Job]
-	// Incrementally maintained aggregate of queued and running demand.
+	// Incrementally maintained queued and running demand aggregate.
 	aggregate *JobAggregate
 	// The current snapshot of bid prices - allowing look up of bidding prices on job creation
 	bidPriceSnapshot *pricing.BidPriceSnapshot
@@ -837,13 +830,10 @@ func (txn *Txn) Upsert(jobs []*Job) error {
 		}
 	}()
 
-	// Queued-demand aggregate.
+	// Queued-demand and running-demand aggregate.
 	go func() {
 		defer wg.Done()
-		// Skipped entirely when the aggregate is disabled (both Compare and
-		// Use flags off), so that path pays no per-job aggregate cost.
-		// Adds are batched per bucket so that bulk upserts (e.g. the initial
-		// JobDb population) do not copy the immutable aggregate per job.
+		// No-op when both aggregate types are disabled.
 		txn.aggregate.addAll(jobs)
 	}()
 
@@ -993,14 +983,8 @@ func (txn *Txn) GetQueueDemand(pool string, queue string) map[string]internaltyp
 	return txn.aggregate.getQueueDemand(pool, queue)
 }
 
-// CalculateSchedulingInfo derives the running scheduling information for the
-// pool described by currentPool, awayAllocationPools and allPools from the
-// aggregate instead of scanning every leased job. The leased jobs themselves
-// come from the JobDb's leased set; running demand, allocation and in-use
-// priority classes come from the running aggregate.
-//
-// knownQueues is used to discard jobs whose queue no longer exists, matching the
-// legacy calculation.
+// CalculateSchedulingInfo derives running scheduling information from the
+// running aggregate and the leased jobs.
 func (txn *Txn) CalculateSchedulingInfo(
 	activeExecutorsSet map[string]bool,
 	currentPool string,
@@ -1020,20 +1004,13 @@ func (txn *Txn) CalculateSchedulingInfo(
 		return info
 	}
 
-	allPoolsSet := make(map[string]bool, len(allPools))
-	for _, pool := range allPools {
-		allPoolsSet[pool] = true
-	}
-	awayPoolsSet := make(map[string]bool, len(awayAllocationPools))
-	for _, pool := range awayAllocationPools {
-		awayPoolsSet[pool] = true
-	}
+	allPoolsSet := util.StringListToSet(allPools)
+	awayPoolsSet := util.StringListToSet(awayAllocationPools)
 
-	// Leased jobs, grouped by their run's pool, and by executor for pools in allPools.
 	if txn.leasedJobs != nil {
 		for _, job := range txn.leasedJobs.Items() {
 			run := job.LatestRun()
-			if run == nil || !queueKnown(knownQueues, job.Queue()) {
+			if run == nil || (knownQueues != nil && !knownQueues[job.Queue()]) {
 				continue
 			}
 			pool := run.Pool()
@@ -1045,9 +1022,6 @@ func (txn *Txn) CalculateSchedulingInfo(
 		}
 	}
 
-	// Running demand, allocation and in-use priority classes come from the
-	// allocation aggregate. Demand counts every executor, allocation only active
-	// ones.
 	poolIt := txn.aggregate.allocatedByExecutor.Iterator()
 	for !poolIt.Done() {
 		pool, executorMap, _ := poolIt.Next()
@@ -1066,7 +1040,7 @@ func (txn *Txn) CalculateSchedulingInfo(
 			queueIt := queueMap.Iterator()
 			for !queueIt.Done() {
 				queue, pcMap, _ := queueIt.Next()
-				if pcMap == nil || !queueKnown(knownQueues, queue) {
+				if pcMap == nil || (knownQueues != nil && !knownQueues[queue]) {
 					continue
 				}
 				pcIt := pcMap.Iterator()

@@ -47,13 +47,8 @@ func queuedDemandFromAggregate(
 }
 
 // queuedDemandEqual reports whether the scan-derived and aggregate-derived
-// queued demand are equivalent.
-//
-// An absent bucket is treated as an empty (zero) bucket. Both sides keep a
-// bucket (with all-zero resources) while any job contributes to it and drop it
-// when the last contributing job leaves, so absence and zero demand are
-// equivalent. A bucket holding non-zero demand on either side must be present
-// and equal on both.
+// queued demand are equivalent. Absent and all-zero buckets are equivalent;
+// buckets are dropped when their last contributing job leaves.
 func queuedDemandEqual(a, b map[string]map[string]internaltypes.ResourceList) bool {
 	return queuedDemandSubsetEqual(a, b) && queuedDemandSubsetEqual(b, a)
 }
