@@ -1867,6 +1867,41 @@ func TestCalculateJobSchedulingInfo_AggregateDemandAgreementPublishesComparisonO
 	require.Equal(t, int64(1), cpu.Value())
 }
 
+func TestCalculateJobSchedulingInfo_InitialGangDemand(t *testing.T) {
+	const pool = "gpu-gang-demand"
+	pc := testfixtures.PriorityClass1
+	queues := map[string]*api.Queue{"q": {Name: "q"}}
+	standalone := testfixtures.Test1GpuJob("q", pc).WithQueued(true).WithValidated(true).WithPools([]string{pool})
+	gang := testfixtures.WithGangAnnotationsJobs(testfixtures.WithRequestsJobs(schedulerobjects.ResourceList{
+		Resources: map[string]*k8sResource.Quantity{"nvidia.com/gpu": pointer.MustParseResource("8")},
+	}, testfixtures.N1GpuJobs("q", pc, 4)))
+	txn := testfixtures.NewJobDbWithJobs([]*jobdb.Job{standalone}).WriteTxn()
+	defer txn.Abort()
+	checkDemand := func(expected int64) {
+		t.Helper()
+		for _, useAggregate := range []bool{false, true} {
+			algo := &FairSchedulingAlgo{compareAggregateDemand: true, useAggregateDemand: useAggregate}
+			info, err := algo.newCalculateJobSchedulingInfo(armadacontext.Background(), txn, map[string]bool{}, queues,
+				txn.GetAll(), pool, nil, []string{pool}, nil)
+			require.NoError(t, err)
+			gpu := info.queuedDemandByQueueAndPriorityClass["q"][pc].GetByNameZeroIfMissing("nvidia.com/gpu")
+			require.Equal(t, expected, gpu.Value(), "useAggregate=%t", useAggregate)
+		}
+	}
+	for i, job := range gang {
+		gang[i] = job.WithQueued(true).WithValidated(false).WithPools(nil)
+	}
+	require.NoError(t, txn.Upsert(gang[:3]))
+	checkDemand(1)
+	require.NoError(t, txn.Upsert(gang[3:]))
+	checkDemand(1)
+	for i, job := range gang {
+		gang[i] = job.WithValidated(true).WithPools([]string{pool})
+	}
+	require.NoError(t, txn.Upsert(gang))
+	checkDemand(33)
+}
+
 func TestCalculateJobSchedulingInfo_UsesAggregateForQueuedDemand(t *testing.T) {
 	ctx := armadacontext.Background()
 	pool := "aggregate-use-pool"
