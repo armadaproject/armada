@@ -12,7 +12,7 @@ import (
 type invalidGangJobDetails struct {
 	jobId               string
 	reason              string
-	awaitingGangMembers bool // Defer an otherwise valid submission instead of rejecting it.
+	awaitingGangMembers bool
 }
 
 type gangKey struct {
