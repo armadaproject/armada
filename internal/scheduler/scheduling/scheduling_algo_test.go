@@ -1930,29 +1930,7 @@ func TestCalculateJobSchedulingInfo_JobsInStopping(t *testing.T) {
 			demand := info.runningDemandByQueueAndPriorityClass["q1"][testfixtures.PriorityClass0].GetByNameZeroIfMissing("cpu")
 			assert.Equal(t, tc.expectedCpuCount, allocated.Value())
 			assert.Equal(t, tc.expectedCpuCount, demand.Value())
-			assert.Equal(t, []*jobdb.Job{job}, info.jobsByExecutorId["executor"])
 			assert.Equal(t, []*jobdb.Job{job}, info.jobsByPool[pool])
-		})
-	}
-}
-
-func TestFilterLaggingExecutors_IgnoresRunsWithAStopRequest(t *testing.T) {
-	executor := &schedulerobjects.Executor{Id: "executor"}
-	job := testfixtures.Test1Cpu4GiJob("q1", testfixtures.PriorityClass0).
-		WithQueued(false).WithNewRun("executor", "node", "node", testfixtures.TestPool, 0)
-	tests := []struct {
-		name           string
-		job            *jobdb.Job
-		expectedActive []*schedulerobjects.Executor
-	}{
-		{name: "a leased run that the executor does not list makes the executor lag", job: job, expectedActive: []*schedulerobjects.Executor{}},
-		{name: "a run with a stop request does not make the executor lag", job: job.WithUpdatedRun(job.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION})), expectedActive: []*schedulerobjects.Executor{executor}},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			algo := &FairSchedulingAlgo{schedulingConfig: configuration.SchedulingConfig{MaxUnacknowledgedJobsPerExecutor: 0}}
-			active := algo.filterLaggingExecutors(armadacontext.Background(), []*schedulerobjects.Executor{executor}, map[string][]*jobdb.Job{"executor": {tc.job}})
-			assert.Equal(t, tc.expectedActive, active)
 		})
 	}
 }

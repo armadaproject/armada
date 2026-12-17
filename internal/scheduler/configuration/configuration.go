@@ -1,6 +1,7 @@
 package configuration
 
 import (
+	"slices"
 	"time"
 
 	v1 "k8s.io/api/core/v1"
@@ -528,6 +529,18 @@ func (p PoolConfig) GetCrossPoolSchedulingPools() []string {
 		names[i] = ap.Name
 	}
 	return names
+}
+
+// GetNodePools returns the pools whose nodes a scheduling round of this pool considers: this pool and
+// the pools its jobs may be scheduled onto, without duplicates.
+func (p PoolConfig) GetNodePools() []string {
+	pools := []string{p.Name}
+	for _, pool := range p.GetCrossPoolSchedulingPools() {
+		if !slices.Contains(pools, pool) {
+			pools = append(pools, pool)
+		}
+	}
+	return pools
 }
 
 // CrossPoolSchedulingConfig lets eligible jobs of a pool be scheduled onto the nodes of other pools.
