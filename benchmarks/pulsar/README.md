@@ -15,7 +15,8 @@ See [INSTALL.md](INSTALL.md) for installing Pulsar 5.0.1 + Oxia on the cluster, 
 
 ## Versions
 
-- Pulsar **5.0.1** (latest LTS).
+- Pulsar **5.0.1** (latest 5.0.x LTS), pinned via `defaultPulsarImageTag: 5.0.1` in both values files.
+- The vendored Helm chart is version **4.8.0** — that is the chart's own version, not the Pulsar version. Its default `appVersion` is 5.0.0; our values override the image tag so every Pulsar component runs `apachepulsar/pulsar:5.0.1`.
 - **Oxia** metadata store. ZooKeeper is documented around ~1M topics; Oxia is what makes 5M feasible.
 - Go client `pulsar-client-go` v0.21.0 (same version Armada uses).
 

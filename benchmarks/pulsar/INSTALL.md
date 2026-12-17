@@ -2,6 +2,8 @@
 
 This is the install guide for the cluster the benchmark targets. The Apache Pulsar Helm chart can deploy Oxia instead of ZooKeeper (`components.oxia: true`, `components.zookeeper: false`). The chart is vendored in this repo at `benchmarks/pulsar/helm/pulsar/`, so no Helm repository access is needed.
 
+**Versions:** this deploys Pulsar **5.0.1** (latest 5.0.x LTS) — both values files set `defaultPulsarImageTag: 5.0.1`, and all rendered Pulsar component images are `apachepulsar/pulsar:5.0.1`. The vendored Helm chart is version **4.8.0**; that is the chart version, not the Pulsar version. The chart's own default `appVersion` is 5.0.0, which the values override.
+
 Two values files are in `benchmarks/pulsar/helm/`:
 
 | File | Use |

@@ -15,6 +15,8 @@ components:
   zookeeper: false
   oxia: true
 
+# Pulsar version deployed by every component (latest 5.0.x LTS).
+# The vendored Helm chart is version 4.8.0; that is the chart version, not Pulsar.
 defaultPulsarImageRepository: apachepulsar/pulsar
 defaultPulsarImageTag: 5.0.1
 

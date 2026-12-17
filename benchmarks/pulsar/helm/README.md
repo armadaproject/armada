@@ -1,6 +1,8 @@
 # Vendored Pulsar Helm chart
 
-`pulsar/` is the upstream **Apache Pulsar Helm chart 4.8.0** (`appVersion` 5.0.0, Apache-2.0), vendored so installs do not need access to `https://pulsar.apache.org/charts`.
+`pulsar/` is the upstream **Apache Pulsar Helm chart 4.8.0** (chart `appVersion` 5.0.0, Apache-2.0), vendored so installs do not need access to `https://pulsar.apache.org/charts`.
+
+The chart version `4.8.0` is the Helm chart's version, not the Pulsar version. The values files `../values-oxia.yaml` and `../values-oxia-dev.yaml` set `defaultPulsarImageTag: 5.0.1`, so the deployed Pulsar image is **5.0.1** (latest 5.0.x LTS) on every component; the chart's own default `appVersion` is 5.0.0.
 
 - Source: `https://downloads.apache.org/pulsar/helm-chart/4.8.0/pulsar-4.8.0.tgz`
 - Contains the chart's `victoria-metrics-k8s-stack` 0.72.6 dependency under `pulsar/charts/`.
