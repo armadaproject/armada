@@ -1,6 +1,6 @@
 # Install Pulsar 5.0.1 + Oxia on the cluster
 
-This is the install guide for the cluster the benchmark targets. The Apache Pulsar Helm chart can deploy Oxia instead of ZooKeeper (`components.oxia: true`, `components.zookeeper: false`).
+This is the install guide for the cluster the benchmark targets. The Apache Pulsar Helm chart can deploy Oxia instead of ZooKeeper (`components.oxia: true`, `components.zookeeper: false`). The chart is vendored in this repo at `benchmarks/pulsar/helm/pulsar/`, so no Helm repository access is needed.
 
 Two values files are in `benchmarks/pulsar/helm/`:
 
@@ -22,15 +22,15 @@ Both pin Pulsar **5.0.1** and set `clusterName: pulsar`.
 
 Auth/TLS are **disabled** in both values files (the chart default). The benchmark then needs no token. If auth/TLS is enabled in your install, see "Auth and TLS" below.
 
-## Step 1 — Add the Helm repository
+## Step 1 — Use the vendored chart
+
+The chart lives at `benchmarks/pulsar/helm/pulsar/`: **Apache Pulsar Helm chart 4.8.0** (`appVersion` 5.0.0, Apache-2.0), extracted from the upstream `pulsar-4.8.0.tgz`, with its `victoria-metrics-k8s-stack` 0.72.6 dependency already included. `helm install` uses the local directory directly; do not run `helm repo add`.
 
 ```bash
-helm repo add apachepulsar https://pulsar.apache.org/charts
-helm repo update
-helm search repo apachepulsar/pulsar --versions | head
+helm show values benchmarks/pulsar/helm/pulsar | less   # optional: inspect defaults
 ```
 
-The current public chart is `4.8.0` (chart `appVersion` 5.0.0); the values override the image tag to `5.0.1`. Use `--version` in the install command to pin the chart. `helm show values apachepulsar/pulsar --version 4.8.0` lists every option.
+The values files override the image tag to Pulsar `5.0.1`. Chart provenance and upgrade notes are in `benchmarks/pulsar/helm/README.md`.
 
 ## Step 2 — Review the values
 
@@ -74,8 +74,7 @@ Run from the Armada checkout so the relative values path resolves, or use an abs
 Full capacity values:
 
 ```bash
-helm install pulsar apachepulsar/pulsar \
-  --version 4.8.0 \
+helm install pulsar benchmarks/pulsar/helm/pulsar \
   -n pulsar --create-namespace \
   -f benchmarks/pulsar/helm/values-oxia.yaml \
   --timeout 15m
@@ -84,12 +83,13 @@ helm install pulsar apachepulsar/pulsar \
 Small dev values:
 
 ```bash
-helm install pulsar apachepulsar/pulsar \
-  --version 4.8.0 \
+helm install pulsar benchmarks/pulsar/helm/pulsar \
   -n pulsar --create-namespace \
   -f benchmarks/pulsar/helm/values-oxia-dev.yaml \
   --timeout 15m
 ```
+
+Vendoring the chart removes the Helm repository dependency, but the cluster still has to pull the container images (Pulsar `5.0.1`, Oxia, and the BookKeeper/monitoring helper images if enabled). If those registries are blocked, mirror the images and override `defaultPulsarImageRepository` / `defaultPulsarImageTag`, `images.oxia.repository` / `images.oxia.tag`, and the monitoring stack image values.
 
 The chart's quickstart also runs `./scripts/pulsar/prepare_helm_release.sh -n pulsar -k pulsar -c` from a clone of `apache/pulsar-helm-chart` to generate JWT secrets. That is only needed when enabling JWT auth/TLS; with auth disabled (our values) the base install works without it. Do not worry if the pre-install hooks are skipped.
 
@@ -218,4 +218,4 @@ kubectl delete namespace pulsar   # if the namespace is dedicated to Pulsar
 | Brokers not Ready | Check Oxia and bookie logs; bookie must be up before topics work. `kubectl -n pulsar logs <bookie-pod>`. |
 | `setup` fails / tenant create error | `CLUSTER` must equal the chart's `clusterName` (`pulsar` in our values). Check admin connectivity: `curl -fsS "$ADMIN/admin/v2/brokers/health"`. |
 | Toolset not found | `kubectl -n pulsar get pods -l component=toolset`; the pod name is `<release>-toolset-0`. |
-| Old chart lacks Oxia values | Use chart `4.8.0` or newer (`helm search repo apachepulsar/pulsar --versions`). |
+| Chart version / provenance | Vendored chart is Apache Pulsar Helm chart `4.8.0` at `benchmarks/pulsar/helm/pulsar`; see `benchmarks/pulsar/helm/README.md` for upgrade steps. |

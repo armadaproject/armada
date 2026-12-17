@@ -1,7 +1,7 @@
 # Starting point for a Pulsar 5.0.1 + Oxia cluster used by the 5M-topic run.
 # Full install guide: benchmarks/pulsar/INSTALL.md.
-# Install with:
-#   helm install pulsar apachepulsar/pulsar --version 4.8.0 \
+# Install with the vendored chart:
+#   helm install pulsar benchmarks/pulsar/helm/pulsar \
 #     -n pulsar --create-namespace \
 #     -f benchmarks/pulsar/helm/values-oxia.yaml
 #

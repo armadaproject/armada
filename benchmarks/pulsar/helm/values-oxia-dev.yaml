@@ -1,5 +1,9 @@
 # Small single-node Pulsar 5.0.1 + Oxia install for smoke tests / dev clusters.
 # Use values-oxia.yaml for the 5M-topic capacity run. See ../INSTALL.md.
+# Install with the vendored chart:
+#   helm install pulsar benchmarks/pulsar/helm/pulsar \
+#     -n pulsar --create-namespace \
+#     -f benchmarks/pulsar/helm/values-oxia-dev.yaml
 clusterName: pulsar
 
 # The chart also installs its victoria-metrics-k8s-stack dependency by default.

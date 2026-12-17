@@ -1,0 +1,254 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+#
+
+{{- if .Values.standalone.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: "{{ template "pulsar.fullname" . }}-{{ .Values.standalone.component }}-{{ .Values.standalone.volumes.data.name }}"
+  namespace: {{ template "pulsar.namespace" . }}
+  annotations:
+    # Preserve standalone data on `helm uninstall`
+    helm.sh/resource-policy: keep
+  labels:
+    {{- include "pulsar.standardLabels" . | nindent 4 }}
+    component: {{ .Values.standalone.component }}
+spec:
+  accessModes: [ "ReadWriteOnce" ]
+  resources:
+    requests:
+      storage: {{ .Values.standalone.volumes.data.size }}
+{{- if or .Values.standalone.volumes.data.storageClassName .Values.volumes.local_storage }}
+  {{- if .Values.standalone.volumes.data.storageClassName }}
+  storageClassName: "{{ .Values.standalone.volumes.data.storageClassName }}"
+  {{- end }}
+  {{- if .Values.volumes.local_storage }}
+  storageClassName: "local-storage"
+  {{- end }}
+{{- end }}
+{{- if .Values.standalone.volumes.data.selector }}
+  selector:
+{{ toYaml .Values.standalone.volumes.data.selector | indent 4 }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: "{{ template "pulsar.fullname" . }}-{{ .Values.standalone.component }}"
+  namespace: {{ template "pulsar.namespace" . }}
+  annotations: {{ .Values.standalone.appAnnotations | toYaml | nindent 4 }}
+  labels:
+    {{- include "pulsar.standardLabels" . | nindent 4 }}
+    component: {{ .Values.standalone.component }}
+spec:
+  replicas: 1
+  # Recreate releases the ReadWriteOnce PVC before the new pod starts; a
+  # rolling update would deadlock because the replacement pod cannot attach
+  # the volume while the outgoing pod still holds it.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "pulsar.matchLabels" . | nindent 6 }}
+      component: {{ .Values.standalone.component }}
+  template:
+    metadata:
+      labels:
+        {{- include "pulsar.template.labels" . | nindent 8 }}
+        component: {{ .Values.standalone.component }}
+      annotations:
+        {{- if not .Values.standalone.podMonitor.enabled }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "{{ .Values.standalone.ports.http }}"
+        {{- end }}
+        {{- if .Values.standalone.restartPodsOnConfigMapChange }}
+        checksum/config: {{ include (print $.Template.BasePath "/standalone-configmap.yaml") . | sha256sum }}
+        {{- end }}
+{{- with .Values.standalone.annotations }}
+{{ toYaml . | indent 8 }}
+{{- end }}
+    spec:
+      # hostname + subdomain give the pod a headless-service FQDN that
+      # `hostname -f` will return and DNS will resolve back to the pod,
+      # which is what --advertised-address needs to publish.
+      hostname: {{ .Values.standalone.component }}
+      subdomain: "{{ template "pulsar.standalone.service.headless" . }}"
+      serviceAccountName: "{{ template "pulsar.fullname" . }}-{{ .Values.standalone.component }}-acct"
+    {{- if .Values.standalone.nodeSelector }}
+      nodeSelector:
+{{ toYaml .Values.standalone.nodeSelector | indent 8 }}
+    {{- end }}
+    {{- if .Values.standalone.priorityClassName }}
+      priorityClassName: {{ .Values.standalone.priorityClassName }}
+    {{- end }}
+    {{- if .Values.standalone.tolerations }}
+      tolerations:
+{{ toYaml .Values.standalone.tolerations | indent 8 }}
+    {{- end }}
+    {{- with .Values.standalone.affinity.nodeAffinity }}
+      affinity:
+        nodeAffinity:
+          {{- toYaml . | nindent 10 }}
+    {{- end }}
+      terminationGracePeriodSeconds: {{ .Values.standalone.gracePeriod }}
+      {{- $edv := fromJsonArray (include "pulsar.emptyDirVolumes.resolve" (dict "component" .Values.standalone "root" .)) }}
+      {{- include "pulsar.podSecurityContext" (dict "securityContext" .Values.standalone.securityContext "root" . "indent" 6) }}
+      {{- if or .Values.standalone.initContainers (include "pulsar.emptyDirVolumes.enabled" (dict "securityContext" .Values.standalone.containerSecurityContext "volumes" $edv "root" .)) }}
+      initContainers:
+      {{- if include "pulsar.emptyDirVolumes.enabled" (dict "securityContext" .Values.standalone.containerSecurityContext "volumes" $edv "root" .) }}
+      {{- include "pulsar.emptyDirVolumes.seedContainer" (dict "volumes" $edv "image" .Values.images.standalone "securityContext" .Values.standalone.containerSecurityContext "root" .) | nindent 6 }}
+      {{- end }}
+      {{- if .Values.standalone.initContainers }}
+        {{- toYaml .Values.standalone.initContainers | nindent 6 }}
+      {{- end }}
+      {{- end }}
+      containers:
+      - name: "{{ template "pulsar.fullname" . }}-{{ .Values.standalone.component }}"
+        image: "{{ template "pulsar.imageFullName" (dict "image" .Values.images.standalone "root" .) }}"
+        imagePullPolicy: "{{ template "pulsar.imagePullPolicy" (dict "image" .Values.images.standalone "root" .) }}"
+        {{- include "pulsar.containerSecurityContext" (dict "securityContext" .Values.standalone.containerSecurityContext "root" . "indent" 8) }}
+        {{- if .Values.standalone.probe.liveness.enabled }}
+        livenessProbe:
+          tcpSocket:
+            port: {{ .Values.standalone.ports.http }}
+          initialDelaySeconds: {{ .Values.standalone.probe.liveness.initialDelaySeconds }}
+          periodSeconds: {{ .Values.standalone.probe.liveness.periodSeconds }}
+          timeoutSeconds: {{ .Values.standalone.probe.liveness.timeoutSeconds }}
+          failureThreshold: {{ .Values.standalone.probe.liveness.failureThreshold }}
+        {{- end }}
+        {{- if .Values.standalone.probe.readiness.enabled }}
+        readinessProbe:
+          tcpSocket:
+            port: {{ .Values.standalone.ports.http }}
+          initialDelaySeconds: {{ .Values.standalone.probe.readiness.initialDelaySeconds }}
+          periodSeconds: {{ .Values.standalone.probe.readiness.periodSeconds }}
+          timeoutSeconds: {{ .Values.standalone.probe.readiness.timeoutSeconds }}
+          failureThreshold: {{ .Values.standalone.probe.readiness.failureThreshold }}
+        {{- end }}
+        {{- if .Values.standalone.probe.startup.enabled }}
+        startupProbe:
+          tcpSocket:
+            port: {{ .Values.standalone.ports.http }}
+          initialDelaySeconds: {{ .Values.standalone.probe.startup.initialDelaySeconds }}
+          periodSeconds: {{ .Values.standalone.probe.startup.periodSeconds }}
+          timeoutSeconds: {{ .Values.standalone.probe.startup.timeoutSeconds }}
+          failureThreshold: {{ .Values.standalone.probe.startup.failureThreshold }}
+        {{- end }}
+      {{- if .Values.standalone.resources }}
+        resources:
+{{ toYaml .Values.standalone.resources | indent 10 }}
+      {{- end }}
+        command: ["sh", "-c"]
+        args:
+        - |
+        {{- if .Values.standalone.additionalCommand }}
+          {{ .Values.standalone.additionalCommand }}
+        {{- end }}
+          bin/apply-config-from-env.py conf/standalone.conf;
+          bin/gen-yml-from-env.py conf/functions_worker.yml;
+          echo "OK" > "${statusFilePath:-status}";
+          # --advertised-address is REQUIRED: Pulsar no longer defaults this
+          # to the FQDN since apache/pulsar#25523 reverted apache/pulsar#25238.
+          # Without it, client lookups return a non-resolvable address and
+          # connections fail.
+          OPTS="${OPTS} -Dlog4j2.formatMsgNoLookups=true" exec bin/pulsar standalone \
+            --advertised-address "$(hostname -f)" \
+            {{- if not .Values.components.functions }}
+            --no-functions-worker \
+            --no-stream-storage \
+            {{- end }}
+            ;
+        ports:
+        - name: http
+          containerPort: {{ .Values.standalone.ports.http }}
+        {{- if not .Values.tls.enabled }}
+        - name: "{{ .Values.tcpPrefix }}pulsar"
+          containerPort: {{ .Values.standalone.ports.pulsar }}
+        {{- end }}
+        {{- if .Values.tls.enabled }}
+        - name: https
+          containerPort: {{ .Values.standalone.ports.https }}
+        - name: "{{ .Values.tlsPrefix }}pulsarssl"
+          containerPort: {{ .Values.standalone.ports.pulsarssl }}
+        {{- end }}
+        envFrom:
+        - configMapRef:
+            name: "{{ template "pulsar.fullname" . }}-{{ .Values.standalone.component }}"
+        volumeMounts:
+          - name: "{{ template "pulsar.fullname" . }}-{{ .Values.standalone.component }}-{{ .Values.standalone.volumes.data.name }}"
+            mountPath: /pulsar/data
+          {{- if .Values.auth.authentication.enabled }}
+          {{- if .Values.auth.authentication.jwt.enabled }}
+          - mountPath: "/pulsar/keys"
+            name: token-keys
+            readOnly: true
+          - mountPath: "/pulsar/tokens"
+            name: client-token
+            readOnly: true
+          {{- end }}
+          {{- end }}
+          {{- if .Values.standalone.extraVolumeMounts }}
+{{ toYaml .Values.standalone.extraVolumeMounts | indent 10 }}
+          {{- end }}
+          {{- include "pulsar.standalone.certs.volumeMounts" . | nindent 10 }}
+          {{- if include "pulsar.emptyDirVolumes.enabled" (dict "securityContext" .Values.standalone.containerSecurityContext "volumes" $edv "root" .) }}
+          {{- include "pulsar.emptyDirVolumes.mounts" $edv | nindent 10 }}
+          {{- end }}
+        {{- if .Values.standalone.extraEnvs }}
+{{- toYaml .Values.standalone.extraEnvs | nindent 10 }}
+        {{- end }}
+      volumes:
+      {{- if include "pulsar.emptyDirVolumes.enabled" (dict "securityContext" .Values.standalone.containerSecurityContext "volumes" $edv "root" .) }}
+      {{- include "pulsar.emptyDirVolumes.volumes" $edv | nindent 6 }}
+      {{- end }}
+      - name: "{{ template "pulsar.fullname" . }}-{{ .Values.standalone.component }}-{{ .Values.standalone.volumes.data.name }}"
+        persistentVolumeClaim:
+          claimName: "{{ template "pulsar.fullname" . }}-{{ .Values.standalone.component }}-{{ .Values.standalone.volumes.data.name }}"
+      {{- if .Values.standalone.extraVolumes }}
+{{ toYaml .Values.standalone.extraVolumes | indent 6 }}
+      {{- end }}
+      {{- if .Values.auth.authentication.enabled }}
+      {{- if .Values.auth.authentication.jwt.enabled }}
+      - name: token-keys
+        secret:
+          {{- if not .Values.auth.authentication.jwt.usingSecretKey }}
+          secretName: "{{ .Release.Name }}-token-asymmetric-key"
+          {{- end}}
+          {{- if .Values.auth.authentication.jwt.usingSecretKey }}
+          secretName: "{{ .Release.Name }}-token-symmetric-key"
+          {{- end}}
+          items:
+            {{- if .Values.auth.authentication.jwt.usingSecretKey }}
+            - key: SECRETKEY
+              path: token/secret.key
+            {{- else }}
+            - key: PUBLICKEY
+              path: token/public.key
+            {{- end}}
+      - name: client-token
+        secret:
+          secretName: "{{ .Release.Name }}-token-{{ .Values.auth.superUsers.client }}"
+          items:
+            - key: TOKEN
+              path: client/token
+      {{- end}}
+      {{- end}}
+      {{- include "pulsar.standalone.certs.volumes" . | nindent 6 }}
+      {{- include "pulsar.imagePullSecrets" . | nindent 6}}
+{{- end }}

@@ -30,6 +30,8 @@ benchmarks/pulsar/
   compose/compose.yaml     single-node Pulsar 5.0.1 + Oxia (smoke)
   helm/values-oxia.yaml    starting point for the 5M-topic cluster
   helm/values-oxia-dev.yaml small single-node dev install
+  helm/pulsar/             vendored Apache Pulsar Helm chart 4.8.0
+  helm/README.md           chart provenance and upgrade notes
   INSTALL.md               how to install Pulsar 5.0.1 + Oxia on the cluster
   prometheus/prometheus.yml scrape config for workers + Pulsar + Oxia
   Dockerfile               scratch image for in-cluster workers
@@ -155,12 +157,10 @@ At 10k handles use e.g. 10 pods × `-handles=1000`; for 10k TCP connections use 
 
 If your dev cluster already runs a suitable Pulsar + Oxia deployment, skip this section and use its endpoints in "Run from a dev pod" above. For the complete install walkthrough — prerequisites, storage classes/PVCs, verification, auth/TLS, uninstall and troubleshooting — see [INSTALL.md](INSTALL.md).
 
-Quick version:
+Quick version using the vendored chart (no Helm repo access needed):
 
 ```bash
-helm repo add apachepulsar https://pulsar.apache.org/charts
-helm repo update
-helm install pulsar apachepulsar/pulsar --version 4.8.0 \
+helm install pulsar benchmarks/pulsar/helm/pulsar \
   -n pulsar --create-namespace \
   -f benchmarks/pulsar/helm/values-oxia.yaml --timeout 15m
 kubectl -n pulsar wait --timeout=15m --for=condition=ready pod -l component=proxy
