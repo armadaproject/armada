@@ -7,8 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hashicorp/go-memdb"
-
 	"github.com/armadaproject/armada/internal/common/armadacontext"
 	"github.com/armadaproject/armada/internal/scheduler/internaltypes"
 	"github.com/armadaproject/armada/internal/scheduler/jobdb"
@@ -29,7 +27,7 @@ type GangScheduler interface {
 type FairnessOptimisingGangScheduler struct {
 	nodeScheduler                    NodeScheduler
 	jobDb                            jobdb.JobRepository
-	nodeDb                           *nodedb.NodeDb
+	nodeDb                           nodedb.NodeDb
 	minFairnessImprovementPercentage float64
 	allowGangPreemption              bool
 }
@@ -37,7 +35,7 @@ type FairnessOptimisingGangScheduler struct {
 func NewFairnessOptimisingScheduler(
 	nodeScheduler NodeScheduler,
 	jobDb jobdb.JobRepository,
-	nodeDb *nodedb.NodeDb,
+	nodeDb nodedb.NodeDb,
 	minFairnessImprovementPercentage float64,
 	allowGangPreemption bool,
 ) *FairnessOptimisingGangScheduler {
@@ -53,7 +51,7 @@ func NewFairnessOptimisingScheduler(
 // Schedule
 // It will group nodes by the nodeUniformity of the gang
 // Attempt to schedule against each group of nodes independently and then pick the best result
-// Like SelectNodeForJobWithTxn, it adds the default and cross-pool tolerations to the gang's jobs, keeping them only if the gang is scheduled.
+// Like nodedb SelectNodeForJob, it adds the default and cross-pool tolerations to the gang's jobs, keeping them only if the gang is scheduled.
 func (n *FairnessOptimisingGangScheduler) Schedule(ctx *armadacontext.Context, gctx *context.GangSchedulingContext, sctx *context.SchedulingContext) (bool, []*context.JobSchedulingContext, string, error) {
 	numOriginalTolerations := n.addImplicitTolerations(gctx)
 	scheduled, preemptedJobs, reason, err := n.schedule(ctx, gctx, sctx)
@@ -84,7 +82,7 @@ func (n *FairnessOptimisingGangScheduler) schedule(ctx *armadacontext.Context, g
 	if ctx.Err() != nil {
 		return false, nil, "", nil
 	}
-	nodes, err := n.nodeDb.GetNodes()
+	nodes, err := n.nodeDb.ReadTxn().GetNodes()
 	if err != nil {
 		return false, nil, "", err
 	}
@@ -143,7 +141,7 @@ func (n *FairnessOptimisingGangScheduler) schedule(ctx *armadacontext.Context, g
 //   - Scheduling a job will likely preempt some jobs, including siblings outside the provided nodes.
 //   - The queues with preempted jobs will therefore have their current share reduced, so should be less likely to be preempted for the next job scheduled
 func (n *FairnessOptimisingGangScheduler) scheduleOnNodes(ctx *armadacontext.Context, gctx *context.GangSchedulingContext, sctx *context.SchedulingContext, nodes []*internaltypes.Node) (*schedulingResult, string, error) {
-	txn := n.nodeDb.Txn(true)
+	txn := n.nodeDb.WriteTxn()
 	defer txn.Abort()
 	combinedResult := &schedulingResult{
 		scheduled:      true,
@@ -161,7 +159,7 @@ func (n *FairnessOptimisingGangScheduler) scheduleOnNodes(ctx *armadacontext.Con
 			if ctx.Err() != nil {
 				return nil, "", nil
 			}
-			node, err := n.nodeDb.GetNodeWithTxn(txn, originalNode.GetId())
+			node, err := txn.GetNode(originalNode.GetId())
 			if err != nil {
 				return nil, "", err
 			}
@@ -193,7 +191,7 @@ func (n *FairnessOptimisingGangScheduler) scheduleOnNodes(ctx *armadacontext.Con
 		selectedCandidate := candidateNodes[0]
 		combinedResult.nodeResults = append(combinedResult.nodeResults, selectedCandidate)
 		combinedResult.schedulingCost += selectedCandidate.schedulingCost
-		if err := n.updateState(selectedCandidate, schedulingContext); err != nil {
+		if err := n.updateState(txn, selectedCandidate, schedulingContext); err != nil {
 			return nil, "", err
 		}
 	}
@@ -223,9 +221,9 @@ func (n *FairnessOptimisingGangScheduler) scheduleOnNodes(ctx *armadacontext.Con
 	return combinedResult, "", nil
 }
 
-func (n *FairnessOptimisingGangScheduler) updateState(result *nodeSchedulingResult, schedulingContext *SchedulingContext) error {
+func (n *FairnessOptimisingGangScheduler) updateState(txn nodedb.WriteTxn, result *nodeSchedulingResult, schedulingContext *SchedulingContext) error {
 	for _, gang := range result.gangsToPreempt {
-		if err := n.unbindGangWithTxn(schedulingContext.NodeDbTxn, gang); err != nil {
+		if err := n.unbindGangWithTxn(txn, gang); err != nil {
 			return err
 		}
 		queue, ok := schedulingContext.Queues[gang.queue]
@@ -241,40 +239,40 @@ func (n *FairnessOptimisingGangScheduler) updateState(result *nodeSchedulingResu
 		}
 		queue.CurrentCost += costChange
 	}
-	return n.bindJobWithTxn(schedulingContext.NodeDbTxn, result.jctx, result.node.GetId())
+	return n.bindJobWithTxn(txn, result.jctx, result.node.GetId())
 }
 
-func (n *FairnessOptimisingGangScheduler) unbindGangWithTxn(txn *memdb.Txn, gang *preemptibleGang) error {
+func (n *FairnessOptimisingGangScheduler) unbindGangWithTxn(txn nodedb.WriteTxn, gang *preemptibleGang) error {
 	for _, jctx := range gang.jobs {
-		node, err := n.nodeDb.GetNodeWithTxn(txn, jctx.AssignedNode.GetId())
+		node, err := txn.GetNode(jctx.AssignedNode.GetId())
 		if err != nil {
 			return err
 		}
-		node, err = n.nodeDb.UnbindJobFromNode(jctx.Job, node)
+		node, err = txn.UnbindJobFromNode(jctx.Job, node)
 		if err != nil {
 			return err
 		}
-		if err := n.nodeDb.UpsertWithTxn(txn, node); err != nil {
+		if err := txn.Upsert(node); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (n *FairnessOptimisingGangScheduler) bindJobWithTxn(txn *memdb.Txn, jctx *context.JobSchedulingContext, nodeId string) error {
-	node, err := n.nodeDb.GetNodeWithTxn(txn, nodeId)
+func (n *FairnessOptimisingGangScheduler) bindJobWithTxn(txn nodedb.WriteTxn, jctx *context.JobSchedulingContext, nodeId string) error {
+	node, err := txn.GetNode(nodeId)
 	if err != nil {
 		return err
 	}
-	node, err = n.nodeDb.BindJobToNode(node, jctx.Job, jctx.Job.PriorityClass().Priority)
+	node, err = txn.BindJobToNode(node, jctx.Job, jctx.Job.PriorityClass().Priority)
 	if err != nil {
 		return err
 	}
-	return n.nodeDb.UpsertWithTxn(txn, node)
+	return txn.Upsert(node)
 }
 
 func (n *FairnessOptimisingGangScheduler) markJobsScheduledAndPreempted(result *schedulingResult, gctx *context.GangSchedulingContext, sctx *context.SchedulingContext) ([]*context.JobSchedulingContext, error) {
-	txn := n.nodeDb.Txn(true)
+	txn := n.nodeDb.WriteTxn()
 	defer txn.Abort()
 
 	allPreemptedJobs := []*context.JobSchedulingContext{}

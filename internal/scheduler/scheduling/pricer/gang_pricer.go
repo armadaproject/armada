@@ -29,13 +29,13 @@ type GangPricingResult struct {
 type GangPricer struct {
 	nodeScheduler NodeScheduler
 	jobDb         jobdb.JobRepository
-	nodeDb        *nodedb.NodeDb
+	nodeDb        nodedb.NodeDb
 }
 
 func NewGangPricer(
 	nodeScheduler NodeScheduler,
 	jobDb jobdb.JobRepository,
-	nodeDb *nodedb.NodeDb,
+	nodeDb nodedb.NodeDb,
 ) *GangPricer {
 	return &GangPricer{
 		nodeScheduler: nodeScheduler,
@@ -47,7 +47,10 @@ func NewGangPricer(
 // Price determines the lowest price across all nodes at which the provided gang can be scheduled at. This method
 // has no side effects and utilises the state provided at GangPricer instantiation.
 func (gp *GangPricer) Price(gctx *context.GangSchedulingContext) (GangPricingResult, error) {
-	nodes, err := gp.nodeDb.GetNodes()
+	txn := gp.nodeDb.WriteTxn()
+	defer txn.Abort()
+
+	nodes, err := txn.GetNodes()
 	if err != nil {
 		return GangPricingResult{
 			Evaluated:           false,
@@ -70,7 +73,7 @@ func (gp *GangPricer) Price(gctx *context.GangSchedulingContext) (GangPricingRes
 	schedulingCandidates := make([]*schedulingResult, 0, len(nodesByNodeUniformityLabel))
 
 	for _, groupedNodes := range nodesByNodeUniformityLabel {
-		result, err := gp.scheduleOnNodes(gctx, groupedNodes)
+		result, err := gp.scheduleOnNodes(txn, gctx, groupedNodes)
 		if err != nil {
 			return GangPricingResult{
 				Evaluated:           false,
@@ -110,7 +113,7 @@ func (gp *GangPricer) Price(gctx *context.GangSchedulingContext) (GangPricingRes
 // scheduleOnNodes
 // The function attempts to schedule a gang onto the nodes provided
 // It uses the nodeScheduler to score each node and picks the best one based on cost, which is derived from price
-func (gp *GangPricer) scheduleOnNodes(gctx *context.GangSchedulingContext, nodes []*internaltypes.Node) (*schedulingResult, error) {
+func (gp *GangPricer) scheduleOnNodes(txn nodedb.WriteTxn, gctx *context.GangSchedulingContext, nodes []*internaltypes.Node) (*schedulingResult, error) {
 	combinedResult := &schedulingResult{
 		scheduled:      true,
 		schedulingCost: 0,
@@ -150,7 +153,7 @@ func (gp *GangPricer) scheduleOnNodes(gctx *context.GangSchedulingContext, nodes
 		combinedResult.schedulingCost = max(combinedResult.schedulingCost, selectedCandidate.price)
 
 		// update node scheduled on + scheduling context, to reflect current jctx being scheduled
-		err := gp.updateState(selectedCandidate, nodes)
+		err := gp.updateState(txn, selectedCandidate, nodes)
 		if err != nil {
 			return nil, err
 		}
@@ -159,7 +162,7 @@ func (gp *GangPricer) scheduleOnNodes(gctx *context.GangSchedulingContext, nodes
 	return combinedResult, nil
 }
 
-func (gp *GangPricer) updateState(result *NodeSchedulingResult, nodes []*internaltypes.Node) error {
+func (gp *GangPricer) updateState(txn nodedb.WriteTxn, result *NodeSchedulingResult, nodes []*internaltypes.Node) error {
 	updatedNode := result.node.DeepCopyNilKeys()
 	jobsToPreempt := make([]*jobdb.Job, 0, len(result.jobIdsToPreempt))
 
@@ -174,11 +177,11 @@ func (gp *GangPricer) updateState(result *NodeSchedulingResult, nodes []*interna
 		jobsToPreempt = append(jobsToPreempt, job)
 	}
 
-	updatedNode, err := gp.nodeDb.UnbindJobsFromNode(jobsToPreempt, updatedNode)
+	updatedNode, err := txn.UnbindJobsFromNode(jobsToPreempt, updatedNode)
 	if err != nil {
 		return err
 	}
-	updatedNode, err = gp.nodeDb.BindJobToNode(updatedNode, result.jctx.Job, result.jctx.Job.PriorityClass().Priority)
+	updatedNode, err = txn.BindJobToNode(updatedNode, result.jctx.Job, result.jctx.Job.PriorityClass().Priority)
 	if err != nil {
 		return err
 	}

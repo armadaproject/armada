@@ -168,11 +168,11 @@ func TestSchedule_JobChecks(t *testing.T) {
 			jctx := context.JobSchedulingContextFromJob(tc.jobToSchedule)
 			nodeDb, err := NewNodeDb(testfixtures.TestSchedulingConfig())
 			require.NoError(t, err)
-			nodeDbTxn := nodeDb.Txn(true)
-			err = nodeDb.CreateAndInsertWithJobDbJobsWithTxn(nodeDbTxn, []*jobdb.Job{tc.existingJob}, node.DeepCopyNilKeys())
+			nodeDbTxn := nodeDb.WriteTxn()
+			err = nodeDbTxn.CreateAndInsertWithJobDbJobs([]*jobdb.Job{tc.existingJob}, node.DeepCopyNilKeys())
 			require.NoError(t, err)
 			nodeDbTxn.Commit()
-			node, err = nodeDb.GetNode(node.GetId())
+			node, err = nodeDb.ReadTxn().GetNode(node.GetId())
 			require.NoError(t, err)
 			jobDb := testfixtures.NewJobDbWithJobs([]*jobdb.Job{tc.existingJob})
 
@@ -319,11 +319,11 @@ func TestSchedule_PreemptsExpectedJobs(t *testing.T) {
 			}
 			nodeDb, err := NewNodeDb(testfixtures.TestSchedulingConfig())
 			require.NoError(t, err)
-			nodeDbTxn := nodeDb.Txn(true)
-			err = nodeDb.CreateAndInsertWithJobDbJobsWithTxn(nodeDbTxn, jobsOnNode, node.DeepCopyNilKeys())
+			nodeDbTxn := nodeDb.WriteTxn()
+			err = nodeDbTxn.CreateAndInsertWithJobDbJobs(jobsOnNode, node.DeepCopyNilKeys())
 			require.NoError(t, err)
 			nodeDbTxn.Commit()
-			node, err = nodeDb.GetNode(node.GetId())
+			node, err = nodeDb.ReadTxn().GetNode(node.GetId())
 			require.NoError(t, err)
 			jobDb := testfixtures.NewJobDbWithJobs(jobsOnNode)
 			nodeScheduler := NewMinPriceNodeScheduler(jobDb.ReadTxn())
@@ -348,7 +348,7 @@ func TestSchedule_PreemptsExpectedJobs(t *testing.T) {
 	}
 }
 
-func NewNodeDb(config configuration.SchedulingConfig) (*nodedb.NodeDb, error) {
+func NewNodeDb(config configuration.SchedulingConfig) (nodedb.NodeDb, error) {
 	nodeDb, err := nodedb.NewNodeDb(
 		config.PriorityClasses,
 		config.IndexedResources,

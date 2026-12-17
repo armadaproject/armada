@@ -7,8 +7,6 @@ import (
 	"golang.org/x/exp/maps"
 	"golang.org/x/exp/slices"
 
-	"github.com/hashicorp/go-memdb"
-
 	"github.com/armadaproject/armada/internal/common/armadacontext"
 	armadamaps "github.com/armadaproject/armada/internal/common/maps"
 	"github.com/armadaproject/armada/internal/scheduler/internaltypes"
@@ -19,9 +17,9 @@ import (
 
 type Evictor struct {
 	jobRepo    jobdb.JobRepository
-	nodeDb     *nodedb.NodeDb
+	nodeDb     nodedb.NodeDb
 	nodeFilter func(*armadacontext.Context, *internaltypes.Node) (bool, string)
-	jobFilter  func(*armadacontext.Context, *jobdb.Job) (bool, string)
+	jobFilter  func(*armadacontext.Context, nodedb.ReadTxn, *jobdb.Job) (bool, string)
 }
 
 type EvictorResult struct {
@@ -80,8 +78,8 @@ func (er *EvictorResult) SummaryString() string {
 
 func NewNodeEvictor(
 	jobRepo jobdb.JobRepository,
-	nodeDb *nodedb.NodeDb,
-	jobFilter func(*armadacontext.Context, *jobdb.Job) (bool, string),
+	nodeDb nodedb.NodeDb,
+	jobFilter func(*armadacontext.Context, nodedb.ReadTxn, *jobdb.Job) (bool, string),
 ) *Evictor {
 	return &Evictor{
 		jobRepo: jobRepo,
@@ -102,7 +100,7 @@ func NewNodeEvictor(
 // on nodes for which nodeIdsToEvict[nodeId] is true.
 func NewFilteredEvictor(
 	jobRepo jobdb.JobRepository,
-	nodeDb *nodedb.NodeDb,
+	nodeDb nodedb.NodeDb,
 	nodeIdsToEvict map[string]bool,
 	jobIdsToEvict map[string]bool,
 	notEvictReason string,
@@ -117,7 +115,7 @@ func NewFilteredEvictor(
 			shouldEvict := nodeIdsToEvict[node.GetId()]
 			return shouldEvict, ""
 		},
-		jobFilter: func(_ *armadacontext.Context, job *jobdb.Job) (bool, string) {
+		jobFilter: func(_ *armadacontext.Context, _ nodedb.ReadTxn, job *jobdb.Job) (bool, string) {
 			shouldEvict := jobIdsToEvict[job.Id()]
 			r := ""
 			if !shouldEvict {
@@ -133,7 +131,7 @@ func NewFilteredEvictor(
 func NewOversubscribedEvictor(
 	queueChecker queueChecker,
 	jobRepo jobdb.JobRepository,
-	nodeDb *nodedb.NodeDb,
+	nodeDb nodedb.NodeDb,
 ) *Evictor {
 	// Populating overSubscribedPriorities relies on
 	// - nodeFilter being called once before all calls to jobFilter and
@@ -159,7 +157,7 @@ func NewOversubscribedEvictor(
 			}
 			return len(overSubscribedPriorities) > 0, ""
 		},
-		jobFilter: func(ctx *armadacontext.Context, job *jobdb.Job) (bool, string) {
+		jobFilter: func(ctx *armadacontext.Context, nodeDbTxn nodedb.ReadTxn, job *jobdb.Job) (bool, string) {
 			if !queueChecker.QueueContextExists(job) {
 				ctx.Warnf("No queue context found for job %s.  This job cannot be evicted", job.Id())
 				return false, "invalid_queue"
@@ -168,7 +166,7 @@ func NewOversubscribedEvictor(
 			if !priorityClass.Preemptible {
 				return false, "job_not_preemptible"
 			}
-			priority, ok := nodeDb.GetScheduledAtPriority(job.Id())
+			priority, ok := nodeDbTxn.GetScheduledAtPriority(job.Id())
 			if !ok {
 				ctx.Warnf("can't evict job %s: not mapped to a priority", job.Id())
 				return false, "invalid_priority"
@@ -187,18 +185,18 @@ func NewOversubscribedEvictor(
 // Any node for which nodeFilter returns false is skipped.
 // Any job for which jobFilter returns true is evicted (if the node was not skipped).
 // If a job was evicted from a node, postEvictFunc is called with the corresponding job and node.
-func (evi *Evictor) Evict(ctx *armadacontext.Context, nodeDbTxn *memdb.Txn) (*EvictorResult, error) {
+func (evi *Evictor) Evict(ctx *armadacontext.Context, nodeDbTxn nodedb.WriteTxn) (*EvictorResult, error) {
 	evictedJctxsByJobId := make(map[string]*schedulercontext.JobSchedulingContext)
 	affectedNodesById := make(map[string]*internaltypes.Node)
 	nodeIdByJobId := make(map[string]string)
 	nodePreemptiblityStats := make([]NodePreemptiblityStats, 0)
 
-	it, err := nodedb.NewNodesIterator(nodeDbTxn)
+	nodes, err := nodeDbTxn.GetNodes()
 	if err != nil {
 		return nil, err
 	}
 
-	for node := it.NextNode(); node != nil; node = it.NextNode() {
+	for _, node := range nodes {
 		if evi.nodeFilter != nil {
 			include, skipReason := evi.nodeFilter(ctx, node)
 			if !include {
@@ -228,7 +226,7 @@ func (evi *Evictor) Evict(ctx *armadacontext.Context, nodeDbTxn *memdb.Txn) (*Ev
 				if job != nil && job.Stopping() {
 					reasons["job_stopping"] = true
 				} else if job != nil && !job.InTerminalState() {
-					shouldEvict, dontEvictReason := evi.jobFilter(ctx, job)
+					shouldEvict, dontEvictReason := evi.jobFilter(ctx, nodeDbTxn, job)
 					if shouldEvict {
 						jobs = append(jobs, job)
 					}
@@ -251,7 +249,7 @@ func (evi *Evictor) Evict(ctx *armadacontext.Context, nodeDbTxn *memdb.Txn) (*Ev
 		}
 		nodePreemptiblityStats = append(nodePreemptiblityStats, stats)
 
-		node, err := evi.nodeDb.EvictJobsFromNode(jobs, node)
+		node, err := nodeDbTxn.EvictJobsFromNode(jobs, node)
 		if err != nil {
 			return nil, err
 		}

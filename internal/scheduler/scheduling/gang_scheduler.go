@@ -3,7 +3,6 @@ package scheduling
 import (
 	"fmt"
 
-	"github.com/hashicorp/go-memdb"
 	"github.com/pkg/errors"
 
 	"github.com/armadaproject/armada/internal/common/armadacontext"
@@ -19,7 +18,7 @@ type GangScheduler struct {
 	constraints           schedulerconstraints.SchedulingConstraints
 	floatingResourceTypes *floatingresources.FloatingResourceTypes
 	schedulingContext     *context.SchedulingContext
-	nodeDb                *nodedb.NodeDb
+	nodeDb                nodedb.NodeDb
 	// If true, the unsuccessfulSchedulingKeys check is omitted.
 	skipUnsuccessfulSchedulingKeyCheck bool
 }
@@ -28,7 +27,7 @@ func NewGangScheduler(
 	sctx *context.SchedulingContext,
 	constraints schedulerconstraints.SchedulingConstraints,
 	floatingResourceTypes *floatingresources.FloatingResourceTypes,
-	nodeDb *nodedb.NodeDb,
+	nodeDb nodedb.NodeDb,
 	skipUnsuccessfulSchedulingKeyCheck bool,
 ) (*GangScheduler, error) {
 	return &GangScheduler{
@@ -191,7 +190,7 @@ func (sch *GangScheduler) trySchedule(ctx *armadacontext.Context, gctx *context.
 			continue
 		}
 		addNodeSelectorToGctx(gctx, nodeUniformity, value)
-		txn := sch.nodeDb.Txn(true)
+		txn := sch.nodeDb.WriteTxn()
 		var preemptedJobs []*nodedb.JobPreemptionInfo
 		ok, unschedulableReason, preemptedJobs, err = sch.tryScheduleGangWithTxn(ctx, txn, gctx)
 		if err != nil {
@@ -240,7 +239,7 @@ func (sch *GangScheduler) tryScheduleGang(ctx *armadacontext.Context, gctx *cont
 	var unschedulableReason string
 	var preemptedJobs []*nodedb.JobPreemptionInfo
 	var err error
-	txn := sch.nodeDb.Txn(true)
+	txn := sch.nodeDb.WriteTxn()
 	defer txn.Abort()
 	ok, unschedulableReason, preemptedJobs, err = sch.tryScheduleGangWithTxn(ctx, txn, gctx)
 	if ok && err == nil {
@@ -252,12 +251,12 @@ func (sch *GangScheduler) tryScheduleGang(ctx *armadacontext.Context, gctx *cont
 	return ok, unschedulableReason, err
 }
 
-func (sch *GangScheduler) tryScheduleGangWithTxn(_ *armadacontext.Context, txn *memdb.Txn, gctx *context.GangSchedulingContext) (bool, string, []*nodedb.JobPreemptionInfo, error) {
+func (sch *GangScheduler) tryScheduleGangWithTxn(_ *armadacontext.Context, txn nodedb.WriteTxn, gctx *context.GangSchedulingContext) (bool, string, []*nodedb.JobPreemptionInfo, error) {
 	var ok bool
 	var unschedulableReason string
 	var preemptedJobs []*nodedb.JobPreemptionInfo
 	var err error
-	if ok, preemptedJobs, err = sch.nodeDb.ScheduleManyWithTxn(txn, gctx); err == nil {
+	if ok, preemptedJobs, err = txn.ScheduleMany(gctx); err == nil {
 		if !ok {
 			if gctx.Cardinality() > 1 {
 				unschedulableReason = schedulerconstraints.GangDoesNotFitUnschedulableReason

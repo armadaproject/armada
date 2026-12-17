@@ -319,7 +319,7 @@ func (l *FairSchedulingAlgo) runPoolSchedulingRound(
 type FairSchedulingAlgoContext struct {
 	queues            map[string]*api.Queue
 	pool              string
-	nodeDb            *nodedb.NodeDb
+	nodeDb            nodedb.NodeDb
 	schedulingContext *schedulercontext.SchedulingContext
 	Txn               *jobdb.Txn
 }
@@ -838,7 +838,7 @@ func (l *FairSchedulingAlgo) constructNodeDb(
 	currentPoolJobs []*jobdb.Job,
 	otherPoolsJobs []*jobdb.Job,
 	nodes []*internaltypes.Node,
-) (*nodedb.NodeDb, error) {
+) (nodedb.NodeDb, error) {
 	nodeDbConfig := NodeDbIndexConfiguration{
 		IndexedResources:   l.schedulingConfig.IndexedResources,
 		IndexedTaints:      l.schedulingConfig.IndexedTaints,
@@ -866,7 +866,7 @@ func ConstructNodeDb(
 	currentPoolJobs []*jobdb.Job,
 	otherPoolsJobs []*jobdb.Job,
 	nodes []*internaltypes.Node,
-) (*nodedb.NodeDb, error) {
+) (nodedb.NodeDb, error) {
 	nodeDb, err := nodedb.NewNodeDb(
 		priorityClasses,
 		config.IndexedResources,
@@ -1058,7 +1058,7 @@ func (l *FairSchedulingAlgo) SchedulePool(
 
 	// Calculate "Idealised value" on every queue.  This is a metric that is useful on market-driven pools in order
 	// to determine the value of the jobs we schedule vs the value we theoretically could have scheduled.
-	nodes, err := fsctx.nodeDb.GetNodes()
+	nodes, err := fsctx.nodeDb.ReadTxn().GetNodes()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1110,14 +1110,15 @@ func (l *FairSchedulingAlgo) SchedulePool(
 		}
 		result.PreemptedJobs[i].Job = jobDbJob.WithQueued(false).WithFailed(true)
 	}
+	nodeDbTxn := fsctx.nodeDb.ReadTxn()
 	for i, jctx := range result.ScheduledJobs {
 		jobDbJob := jctx.Job
 		jobId := jobDbJob.Id()
-		node, err := fsctx.nodeDb.GetNode(jctx.PodSchedulingContext.NodeId)
+		node, err := nodeDbTxn.GetNode(jctx.PodSchedulingContext.NodeId)
 		if err != nil {
 			return nil, nil, err
 		}
-		priority, ok := fsctx.nodeDb.GetScheduledAtPriority(jobId)
+		priority, ok := nodeDbTxn.GetScheduledAtPriority(jobId)
 		if !ok {
 			return nil, nil, errors.Errorf("job %s not mapped to a priority", jobId)
 		}
@@ -1163,8 +1164,8 @@ func (l *FairSchedulingAlgo) updateOptimiserLastRunTime(pool configuration.PoolC
 }
 
 // populateNodeDb adds all the nodes and jobs associated with a particular pool to the nodeDb.
-func populateNodeDb(poolConfig configuration.PoolConfig, nodeDb *nodedb.NodeDb, currentPoolJobs []*jobdb.Job, otherPoolsJobs []*jobdb.Job, nodes []*internaltypes.Node) error {
-	txn := nodeDb.Txn(true)
+func populateNodeDb(poolConfig configuration.PoolConfig, nodeDb nodedb.NodeDb, currentPoolJobs []*jobdb.Job, otherPoolsJobs []*jobdb.Job, nodes []*internaltypes.Node) error {
+	txn := nodeDb.WriteTxn()
 	defer txn.Abort()
 
 	nodesById := armadaslices.GroupByFuncUnique(
@@ -1233,7 +1234,7 @@ func populateNodeDb(poolConfig configuration.PoolConfig, nodeDb *nodedb.NodeDb, 
 			node = node.MarkResourceUnallocatable(allocatedToOtherPools)
 		}
 
-		if err := nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, jobsByNodeId[node.GetId()], node); err != nil {
+		if err := txn.CreateAndInsertWithJobDbJobs(jobsByNodeId[node.GetId()], node); err != nil {
 			return err
 		}
 	}

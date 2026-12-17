@@ -54,7 +54,7 @@ func (n *FairnessOptimisingGangScheduler) reducePreemptions(ctx *armadacontext.C
 // tryKeepGang will attempt to retain gangsToKeep, shifting any jobs displaced from the incoming gang onto nodes
 // provided. If we cannot keep the gang, initialSchedulingResult will be returned.
 func (n *FairnessOptimisingGangScheduler) tryKeepGang(ctx *armadacontext.Context, nodes []*internaltypes.Node, initialSchedulingResult *schedulingResult, gangsToKeep map[string]*preemptibleGang) (bool, *schedulingResult, error) {
-	txn := n.nodeDb.Txn(true)
+	txn := n.nodeDb.WriteTxn()
 	defer txn.Abort()
 
 	reducedSchedulingResult := &schedulingResult{scheduled: true, nodeResults: make([]*nodeSchedulingResult, 0, len(initialSchedulingResult.nodeResults))}
@@ -81,7 +81,7 @@ func (n *FairnessOptimisingGangScheduler) tryKeepGang(ctx *armadacontext.Context
 	// Check which incoming gang members have been displaced by keeping gangToKeep
 	displaced := make([]*nodeSchedulingResult, 0)
 	for _, placement := range reducedSchedulingResult.nodeResults {
-		node, err := n.nodeDb.GetNodeWithTxn(txn, placement.node.GetId())
+		node, err := txn.GetNode(placement.node.GetId())
 		if err != nil {
 			return false, nil, err
 		}
@@ -111,7 +111,7 @@ func (n *FairnessOptimisingGangScheduler) tryKeepGang(ctx *armadacontext.Context
 			if !n.nodeDb.CrossPoolPlacementAllowed(originalNode.GetPool(), toPlace.jctx.Job) {
 				continue
 			}
-			node, err := n.nodeDb.GetNodeWithTxn(txn, originalNode.GetId())
+			node, err := txn.GetNode(originalNode.GetId())
 			if err != nil {
 				return false, nil, err
 			}

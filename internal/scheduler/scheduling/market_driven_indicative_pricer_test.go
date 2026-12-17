@@ -312,11 +312,11 @@ func TestMarketDrivenIndicativePricer_Price(t *testing.T) {
 			nodeDb, err := newNodeDb(schedulingConfig)
 			require.NoError(t, err)
 
-			txn := nodeDb.Txn(true)
+			txn := nodeDb.WriteTxn()
 			allRunningJobs := []*jobdb.Job{}
 			for _, nodeInfo := range tc.nodes {
 				jobs := assignJobsToNode(nodeInfo.Jobs, nodeInfo.Node)
-				err = nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, jobs, nodeInfo.Node.DeepCopyNilKeys())
+				err = txn.CreateAndInsertWithJobDbJobs(jobs, nodeInfo.Node.DeepCopyNilKeys())
 				require.NoError(t, err)
 				allRunningJobs = append(allRunningJobs, jobs...)
 			}
@@ -374,7 +374,7 @@ func createSctx(t *testing.T, totalResource internaltypes.ResourceList, queues [
 	return sctx
 }
 
-func newNodeDb(config configuration.SchedulingConfig) (*nodedb.NodeDb, error) {
+func newNodeDb(config configuration.SchedulingConfig) (nodedb.NodeDb, error) {
 	nodeDb, err := nodedb.NewNodeDb(
 		config.PriorityClasses,
 		config.IndexedResources,

@@ -480,9 +480,9 @@ func TestQueueScheduler(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			nodeDb, err := NewNodeDb(tc.SchedulingConfig, stringinterner.New(1024))
 			require.NoError(t, err)
-			txn := nodeDb.Txn(true)
+			txn := nodeDb.WriteTxn()
 			for _, node := range tc.Nodes {
-				err = nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, nil, node.DeepCopyNilKeys())
+				err = txn.CreateAndInsertWithJobDbJobs(nil, node.DeepCopyNilKeys())
 				require.NoError(t, err)
 			}
 			txn.Commit()
@@ -659,7 +659,7 @@ func TestQueueScheduler(t *testing.T) {
 				nodeId := jctx.PodSchedulingContext.NodeId
 				assert.NotEmpty(t, nodeId)
 
-				node, err := nodeDb.GetNode(nodeId)
+				node, err := nodeDb.ReadTxn().GetNode(nodeId)
 				require.NoError(t, err)
 				assert.NotEmpty(t, node)
 
@@ -747,23 +747,23 @@ func TestQueueScheduler_PreemptedJobsGetMarkedInSctx(t *testing.T) {
 	// Fully allocate the node with a low-priority jobs in queue A.
 	node := testfixtures.Test32CpuNode(testfixtures.TestPriorities)
 	existingJobs := testfixtures.N1Cpu4GiJobs("A", testfixtures.PriorityClass0, 32)
-	txn := nodeDb.Txn(true)
-	require.NoError(t, nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, existingJobs, node.DeepCopyNilKeys()))
+	txn := nodeDb.WriteTxn()
+	require.NoError(t, txn.CreateAndInsertWithJobDbJobs(existingJobs, node.DeepCopyNilKeys()))
 	txn.Commit()
 
 	// Evict the existing jobs and register them so they are candidates for fair-share preemption.
-	dbNode, err := nodeDb.GetNode(node.GetId())
+	txn = nodeDb.WriteTxn()
+	dbNode, err := txn.GetNode(node.GetId())
 	require.NoError(t, err)
-	evictedNode, err := nodeDb.EvictJobsFromNode(existingJobs, dbNode)
+	evictedNode, err := txn.EvictJobsFromNode(existingJobs, dbNode)
 	require.NoError(t, err)
-	txn = nodeDb.Txn(true)
-	require.NoError(t, nodeDb.UpsertWithTxn(txn, evictedNode))
+	require.NoError(t, txn.Upsert(evictedNode))
 	evictedJctxByJobId := make(map[string]*context.JobSchedulingContext, len(existingJobs))
 	for i, job := range existingJobs {
 		evictedJctx := context.JobSchedulingContextFromJob(job)
 		evictedJctx.SetAssignedNode(evictedNode)
 		evictedJctxByJobId[job.Id()] = evictedJctx
-		require.NoError(t, nodeDb.AddEvictedJobSchedulingContextWithTxn(txn, i, evictedJctx))
+		require.NoError(t, txn.AddEvictedJobSchedulingContext(i, evictedJctx))
 	}
 	txn.Commit()
 
@@ -884,16 +884,16 @@ func TestQueueScheduler_PreemptionRateLimit(t *testing.T) {
 
 			existingJobs := append(tc.existingJobsQueueA, tc.existingJobsQueueB...)
 			// candidates for fair-share preemption / rescheduling.
-			txn := nodeDb.Txn(true)
-			require.NoError(t, nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, existingJobs, tc.node))
+			txn := nodeDb.WriteTxn()
+			require.NoError(t, txn.CreateAndInsertWithJobDbJobs(existingJobs, tc.node))
 			txn.Commit()
 
-			dbNode, err := nodeDb.GetNode(tc.node.GetId())
+			txn = nodeDb.WriteTxn()
+			dbNode, err := txn.GetNode(tc.node.GetId())
 			require.NoError(t, err)
-			evictedNode, err := nodeDb.EvictJobsFromNode(existingJobs, dbNode)
+			evictedNode, err := txn.EvictJobsFromNode(existingJobs, dbNode)
 			require.NoError(t, err)
-			txn = nodeDb.Txn(true)
-			require.NoError(t, nodeDb.UpsertWithTxn(txn, evictedNode))
+			require.NoError(t, txn.Upsert(evictedNode))
 			evictedJctxs := make([]*context.JobSchedulingContext, len(existingJobs))
 			evictedJctxByQueue := make(map[string][]*context.JobSchedulingContext, 2)
 			for i, job := range existingJobs {
@@ -902,7 +902,7 @@ func TestQueueScheduler_PreemptionRateLimit(t *testing.T) {
 				evictedJctx.IsEvicted = true
 				evictedJctxs[i] = evictedJctx
 				evictedJctxByQueue[evictedJctx.Job.Queue()] = append(evictedJctxByQueue[evictedJctx.Job.Queue()], evictedJctx)
-				require.NoError(t, nodeDb.AddEvictedJobSchedulingContextWithTxn(txn, i, evictedJctx))
+				require.NoError(t, txn.AddEvictedJobSchedulingContext(i, evictedJctx))
 			}
 			txn.Commit()
 
@@ -952,8 +952,8 @@ func TestQueueScheduler_SkipsPreemptedCandidate(t *testing.T) {
 	nodeDb, err := NewNodeDb(config, stringinterner.New(1024))
 	require.NoError(t, err)
 
-	txn := nodeDb.Txn(true)
-	require.NoError(t, nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, nil, testfixtures.Test32CpuNode(testfixtures.TestPriorities)))
+	txn := nodeDb.WriteTxn()
+	require.NoError(t, txn.CreateAndInsertWithJobDbJobs(nil, testfixtures.Test32CpuNode(testfixtures.TestPriorities)))
 	txn.Commit()
 
 	sctx := newQueueSchedulerSctx(t, config, nodeDb.TotalKubernetesResources(), []string{"A"})
@@ -979,7 +979,7 @@ func TestQueueScheduler_SkipsPreemptedCandidate(t *testing.T) {
 	require.Equal(t, jobs[1].Id(), result.ScheduledJobs[0].JobId)
 }
 
-func NewNodeDb(config configuration.SchedulingConfig, stringInterner *stringinterner.StringInterner) (*nodedb.NodeDb, error) {
+func NewNodeDb(config configuration.SchedulingConfig, stringInterner *stringinterner.StringInterner) (nodedb.NodeDb, error) {
 	nodeDb, err := nodedb.NewNodeDb(
 		config.PriorityClasses,
 		config.IndexedResources,
@@ -1165,7 +1165,7 @@ func TestQueueCandidateGangIteratorPQ_Ordering_SchedulingPriority(t *testing.T) 
 
 type timeoutTestSetup struct {
 	config      configuration.SchedulingConfig
-	nodeDb      *nodedb.NodeDb
+	nodeDb      nodedb.NodeDb
 	sctx        *context.SchedulingContext
 	constraints schedulerconstraints.SchedulingConstraints
 }
@@ -1179,9 +1179,9 @@ func setupTimeoutTest(t *testing.T, queues []*api.Queue, jobsByQueue map[string]
 	nodeDb, err := NewNodeDb(config, stringinterner.New(1024))
 	require.NoError(t, err)
 
-	txn := nodeDb.Txn(true)
+	txn := nodeDb.WriteTxn()
 	for _, node := range testfixtures.N32CpuNodes(numNodes, testfixtures.TestPriorities) {
-		require.NoError(t, nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, nil, node.DeepCopyNilKeys()))
+		require.NoError(t, txn.CreateAndInsertWithJobDbJobs(nil, node.DeepCopyNilKeys()))
 	}
 	txn.Commit()
 	totalResources := nodeDb.TotalKubernetesResources()

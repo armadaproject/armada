@@ -1518,7 +1518,7 @@ func TestPopulateNodeDb(t *testing.T) {
 			err = populateNodeDb(*schedulingConfig.GetPoolConfig(testfixtures.TestPool), nodeDb, tc.Jobs, []*jobdb.Job{}, []*internaltypes.Node{tc.Node})
 			require.NoError(t, err)
 
-			nodes, err := nodeDb.GetNodes()
+			nodes, err := nodeDb.ReadTxn().GetNodes()
 			require.NoError(t, err)
 
 			if tc.ExpectNodeAdded {

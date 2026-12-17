@@ -50,7 +50,7 @@ type accounting struct {
 	// Map from node id to the pool to which the node belongs.
 	poolByNodeId map[string]string
 	// Separate nodeDb per pool
-	nodeDbByPool map[string]*nodedb.NodeDb
+	nodeDbByPool map[string]nodedb.NodeDb
 	// Allocation by pool for each queue and priority class.
 	// Stored across invocations of the scheduler.
 	allocationByPoolAndQueueAndPriorityClass map[string]map[string]map[string]internaltypes.ResourceList
@@ -178,7 +178,7 @@ func NewSimulator(
 		time:                         epochStart,
 		sink:                         sink,
 		accounting: accounting{
-			nodeDbByPool:                             make(map[string]*nodedb.NodeDb),
+			nodeDbByPool:                             make(map[string]nodedb.NodeDb),
 			poolByNodeId:                             make(map[string]string),
 			allocationByPoolAndQueueAndPriorityClass: make(map[string]map[string]map[string]internaltypes.ResourceList),
 			demandByQueueAndPriorityClass:            make(map[string]map[string]internaltypes.ResourceList),
@@ -359,8 +359,8 @@ func (s *Simulator) setupClusters() error {
 				}
 				dbNode := nodeFactory.FromSchedulerObjectsNode(node)
 
-				txn := nodeDb.Txn(true)
-				if err := nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, nil, dbNode); err != nil {
+				txn := nodeDb.WriteTxn()
+				if err := txn.CreateAndInsertWithJobDbJobs(nil, dbNode); err != nil {
 					txn.Abort()
 					return err
 				}
@@ -550,9 +550,12 @@ func (s *Simulator) handleScheduleEvent(ctx *armadacontext.Context) error {
 	txn := s.jobDb.WriteTxn()
 	defer txn.Abort()
 	for pool, nodeDb := range s.accounting.nodeDbByPool {
-		if err := nodeDb.Reset(); err != nil {
+		clearTxn := nodeDb.WriteTxn()
+		if err := clearTxn.ClearEvictedJobs(); err != nil {
+			clearTxn.Abort()
 			return err
 		}
+		clearTxn.Commit()
 		totalResources := s.accounting.totalResourcesByPool[pool]
 		fairnessCostProvider, err := fairness.NewDominantResourceFairness(
 			totalResources,
@@ -665,12 +668,13 @@ func (s *Simulator) handleScheduleEvent(ctx *armadacontext.Context) error {
 			}
 			preemptedJobs[i].Job = job.WithQueued(false).WithFailed(true)
 		}
+		nodeDbTxn := nodeDb.ReadTxn()
 		for i, jctx := range scheduledJobs {
 			job := jctx.Job
-			if node, err := nodeDb.GetNode(jctx.PodSchedulingContext.NodeId); err != nil {
+			if node, err := nodeDbTxn.GetNode(jctx.PodSchedulingContext.NodeId); err != nil {
 				return err
 			} else {
-				priority, ok := nodeDb.GetScheduledAtPriority(job.Id())
+				priority, ok := nodeDbTxn.GetScheduledAtPriority(job.Id())
 				if !ok {
 					return errors.Errorf("job %s not mapped to a priority", job.Id())
 				}
@@ -965,19 +969,22 @@ func (s *Simulator) unbindRunningJob(job *jobdb.Job) error {
 		return errors.Errorf("empty nodeId for run %s of job %s", run.Id(), job.Id())
 	}
 	nodeDb := s.accounting.nodeDbByPool[run.Pool()]
-	node, err := nodeDb.GetNode(run.NodeId())
+	nodeDbTxn := nodeDb.WriteTxn()
+	defer nodeDbTxn.Abort()
+	node, err := nodeDbTxn.GetNode(run.NodeId())
 	if err != nil {
 		return err
 	} else if node == nil {
 		return errors.Errorf("node %s not found", run.NodeId())
 	}
-	node, err = nodeDb.UnbindJobFromNode(job, node)
+	node, err = nodeDbTxn.UnbindJobFromNode(job, node)
 	if err != nil {
 		return err
 	}
-	if err := nodeDb.Upsert(node); err != nil {
+	if err := nodeDbTxn.Upsert(node); err != nil {
 		return err
 	}
+	nodeDbTxn.Commit()
 	return nil
 }
 

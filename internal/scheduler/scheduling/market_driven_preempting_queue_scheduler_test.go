@@ -684,11 +684,11 @@ func TestMarketDrivenPreemptingQueueScheduler(t *testing.T) {
 
 				nodeDb, err := NewNodeDb(tc.SchedulingConfig, stringinterner.New(1024))
 				require.NoError(t, err)
-				nodeDbTxn := nodeDb.Txn(true)
+				nodeDbTxn := nodeDb.WriteTxn()
 				for index, node := range tc.Nodes {
 					if !slices.Contains(round.IndiciesOfNodesOnCordonedCluster, index) {
 						// Nodes on cordoned clusters do not get added to the node db
-						err = nodeDb.CreateAndInsertWithJobDbJobsWithTxn(nodeDbTxn, jobsByNodeId[node.GetId()], node.DeepCopyNilKeys())
+						err = nodeDbTxn.CreateAndInsertWithJobDbJobs(jobsByNodeId[node.GetId()], node.DeepCopyNilKeys())
 						require.NoError(t, err)
 					}
 				}
@@ -805,7 +805,7 @@ func TestMarketDrivenPreemptingQueueScheduler(t *testing.T) {
 					nodeId := jctx.PodSchedulingContext.NodeId
 					assert.NotEmpty(t, nodeId)
 
-					node, err := nodeDb.GetNode(nodeId)
+					node, err := nodeDb.ReadTxn().GetNode(nodeId)
 					require.NoError(t, err)
 					assert.NotEmpty(t, node)
 
@@ -889,9 +889,9 @@ func TestMarketDrivenPreemptingQueueScheduler(t *testing.T) {
 				}
 
 				// We expect there to be no oversubscribed nodes.
-				it, err := nodedb.NewNodesIterator(nodeDb.Txn(false))
+				allNodes, err := nodeDb.ReadTxn().GetNodes()
 				require.NoError(t, err)
-				for node := it.NextNode(); node != nil; node = it.NextNode() {
+				for _, node := range allNodes {
 					for _, p := range priorities {
 						for _, r := range node.AllocatableAtPriority(p).GetAll() {
 							assert.False(t, r.IsNegative(), "resource oversubscribed by %s on node %s", r.String(), node.GetId())
@@ -935,10 +935,10 @@ func TestMarketDrivenPreemptingQueueScheduler(t *testing.T) {
 				for _, jctx := range result.ScheduledJobs {
 					job := jctx.Job
 					jobId := job.Id()
-					node, err := nodeDb.GetNode(jctx.PodSchedulingContext.NodeId)
+					node, err := nodeDb.ReadTxn().GetNode(jctx.PodSchedulingContext.NodeId)
 					require.NotNil(t, node)
 					require.NoError(t, err)
-					priority, ok := nodeDb.GetScheduledAtPriority(jobId)
+					priority, ok := nodeDb.ReadTxn().GetScheduledAtPriority(jobId)
 					require.True(t, ok)
 					scheduledJobs = append(
 						scheduledJobs,

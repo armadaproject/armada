@@ -16,7 +16,7 @@ import (
 
 type PreemptingNodeScheduler struct {
 	jobDb                   jobdb.JobRepository
-	nodeDb                  *nodedb.NodeDb
+	nodeDb                  nodedb.NodeDb
 	maximumJobSizeToPreempt *internaltypes.ResourceList
 	allowGangPreemption     bool
 }
@@ -25,7 +25,7 @@ type NodeScheduler interface {
 	Schedule(schedContext *SchedulingContext, jctx *context.JobSchedulingContext, node *internaltypes.Node) (*nodeSchedulingResult, error)
 }
 
-func NewPreemptingNodeScheduler(jobDb jobdb.JobRepository, nodeDb *nodedb.NodeDb, maximumJobSizeToPreempt *internaltypes.ResourceList, allowGangPreemption bool) *PreemptingNodeScheduler {
+func NewPreemptingNodeScheduler(jobDb jobdb.JobRepository, nodeDb nodedb.NodeDb, maximumJobSizeToPreempt *internaltypes.ResourceList, allowGangPreemption bool) *PreemptingNodeScheduler {
 	return &PreemptingNodeScheduler{
 		jobDb:                   jobDb,
 		nodeDb:                  nodeDb,
@@ -270,7 +270,7 @@ func (n *PreemptingNodeScheduler) getPreemptibleGang(
 			scheduledAtPriority = *member.LatestRun().ScheduledAtPriority()
 		}
 
-		memberNode, err := n.nodeDb.GetNodeWithTxn(schedContext.NodeDbTxn, nodeId)
+		memberNode, err := schedContext.NodeDbTxn.GetNode(nodeId)
 		if err != nil {
 			return nil, err
 		}

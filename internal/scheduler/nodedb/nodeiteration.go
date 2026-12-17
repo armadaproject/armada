@@ -65,7 +65,7 @@ func (index *NodeIndex) FromArgs(args ...interface{}) ([]byte, error) {
 func (index *NodeIndex) FromObject(raw interface{}) (bool, []byte, error) {
 	node := raw.(*internaltypes.Node)
 	if index.Urgency {
-		// No key means urgency-before-fairshare ordering is off and UpsertWithTxn never
+		// No key means urgency-before-fairshare ordering is off and upsert never
 		// computed one, so the urgency indexes are unused and must stay empty.
 		if node.Keys[index.KeyIndex] == nil {
 			return false, nil, nil
