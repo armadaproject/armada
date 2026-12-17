@@ -1656,20 +1656,21 @@ func (s *Scheduler) submitCheck(ctx *armadacontext.Context, txn *jobdb.Txn) ([]*
 		jobsToCheck = append(jobsToCheck, job)
 	}
 
-	invalidGangJobs, err := s.gangValidator.Validate(txn, jobsToCheck)
+	blockedGangJobs, err := s.gangValidator.Validate(txn, jobsToCheck)
 	if err != nil {
 		return nil, err
 	}
 	// Leave incomplete gangs unvalidated and without eligible pools until all
 	// members can be checked together. Invalid submissions are rejected below.
 	ready := jobsToCheck
-	gangJobDetails := make(map[string]*invalidGangJobDetails, len(invalidGangJobs))
-	if len(invalidGangJobs) > 0 {
-		for _, details := range invalidGangJobs {
-			gangJobDetails[details.jobId] = details
+	blockedGangJobsById := make(map[string]*invalidGangJobDetails, len(blockedGangJobs))
+	if len(blockedGangJobs) > 0 {
+		for _, details := range blockedGangJobs {
+			blockedGangJobsById[details.jobId] = details
 		}
 		ready = armadaslices.Filter(jobsToCheck, func(job *jobdb.Job) bool {
-			return gangJobDetails[job.Id()] == nil
+			_, blocked := blockedGangJobsById[job.Id()]
+			return !blocked
 		})
 	}
 	results, queueDurations, err := s.submitChecker.Check(ctx, ready)
@@ -1682,7 +1683,7 @@ func (s *Scheduler) submitCheck(ctx *armadacontext.Context, txn *jobdb.Txn) ([]*
 
 	// Placement ignores unknown resources. Check requests before assigning any
 	// pools so that one invalid member cannot leave a partially validated gang.
-	invalidRequests := make(map[gangKey]string)
+	invalidResourceRequestsByGang := make(map[gangKey]string)
 	for _, job := range ready {
 		if _, checked := results[job.Id()]; !checked {
 			continue
@@ -1690,7 +1691,7 @@ func (s *Scheduler) submitCheck(ctx *armadacontext.Context, txn *jobdb.Txn) ([]*
 		if err := job.ValidateResourceRequests(); err != nil {
 			reason := "invalid resource request: " + err.Error()
 			if job.IsInGang() {
-				invalidRequests[gangKeyForJob(job)] = fmt.Sprintf("gang member %s: %s", job.Id(), reason)
+				invalidResourceRequestsByGang[gangKeyForJob(job)] = fmt.Sprintf("gang member %s: %s", job.Id(), reason)
 			} else {
 				results[job.Id()] = schedulingResult{reason: reason}
 			}
@@ -1701,7 +1702,7 @@ func (s *Scheduler) submitCheck(ctx *armadacontext.Context, txn *jobdb.Txn) ([]*
 	jobsToUpdate := make([]*jobdb.Job, 0)
 	for _, job := range jobsToCheck {
 		result, checked := results[job.Id()]
-		if details := gangJobDetails[job.Id()]; details != nil {
+		if details, blocked := blockedGangJobsById[job.Id()]; blocked {
 			if details.awaitingGangMembers {
 				continue
 			}
@@ -1709,7 +1710,7 @@ func (s *Scheduler) submitCheck(ctx *armadacontext.Context, txn *jobdb.Txn) ([]*
 		} else if !checked {
 			// Deferred gang or a partial result due to the submit-check deadline.
 			continue
-		} else if reason, invalid := invalidRequests[gangKeyForJob(job)]; invalid {
+		} else if reason, invalid := invalidResourceRequestsByGang[gangKeyForJob(job)]; invalid {
 			result = schedulingResult{reason: reason}
 		}
 
