@@ -596,9 +596,9 @@ func TestGangScheduler(t *testing.T) {
 				testfixtures.TestResourceListFactory,
 			)
 			require.NoError(t, err)
-			txn := nodeDb.Txn(true)
+			txn := nodeDb.WriteTxn()
 			for _, node := range tc.Nodes {
-				err = nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, nil, node.DeepCopyNilKeys())
+				err = txn.CreateAndInsertWithJobDbJobs(nil, node.DeepCopyNilKeys())
 				require.NoError(t, err)
 			}
 			txn.Commit()
@@ -744,24 +744,24 @@ func TestGangScheduler_MarksPreemptedJobs(t *testing.T) {
 	require.NoError(t, err)
 
 	// Fully allocate the node with a low-priority incumbent job.
-	txn := nodeDb.Txn(true)
+	txn := nodeDb.WriteTxn()
 	incumbentJobs := testfixtures.N1Cpu4GiJobs("A", testfixtures.PriorityClass0, 32)
-	require.NoError(t, nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, incumbentJobs, node.DeepCopyNilKeys()))
+	require.NoError(t, txn.CreateAndInsertWithJobDbJobs(incumbentJobs, node.DeepCopyNilKeys()))
 	txn.Commit()
 
 	// Evict the incumbents and register them so they are candidates for fair-share preemption.
-	dbNode, err := nodeDb.GetNode(node.GetId())
+	txn = nodeDb.WriteTxn()
+	dbNode, err := txn.GetNode(node.GetId())
 	require.NoError(t, err)
-	evictedNode, err := nodeDb.EvictJobsFromNode(incumbentJobs, dbNode)
+	evictedNode, err := txn.EvictJobsFromNode(incumbentJobs, dbNode)
 	require.NoError(t, err)
-	txn = nodeDb.Txn(true)
-	require.NoError(t, nodeDb.UpsertWithTxn(txn, evictedNode))
+	require.NoError(t, txn.Upsert(evictedNode))
 	evictedJctxByJobId := make(map[string]*context.JobSchedulingContext, len(incumbentJobs))
 	for i, job := range incumbentJobs {
 		evictedJctx := context.JobSchedulingContextFromJob(job)
 		evictedJctx.SetAssignedNode(evictedNode)
 		evictedJctxByJobId[job.Id()] = evictedJctx
-		require.NoError(t, nodeDb.AddEvictedJobSchedulingContextWithTxn(txn, i, evictedJctx))
+		require.NoError(t, txn.AddEvictedJobSchedulingContext(i, evictedJctx))
 	}
 	txn.Commit()
 
@@ -850,9 +850,9 @@ func TestGangScheduler_FairsharePreemption_PreemptsWholeGang(t *testing.T) {
 	node1Jobs := append([]*jobdb.Job{g1}, node1Filler...)
 	node2Jobs := append([]*jobdb.Job{g2}, node2Filler...)
 
-	txn := nodeDb.Txn(true)
-	require.NoError(t, nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, node1Jobs, node1.DeepCopyNilKeys()))
-	require.NoError(t, nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, node2Jobs, node2.DeepCopyNilKeys()))
+	txn := nodeDb.WriteTxn()
+	require.NoError(t, txn.CreateAndInsertWithJobDbJobs(node1Jobs, node1.DeepCopyNilKeys()))
+	require.NoError(t, txn.CreateAndInsertWithJobDbJobs(node2Jobs, node2.DeepCopyNilKeys()))
 	txn.Commit()
 
 	// Evict and register all incumbents so they are fair-share preemption candidates.
@@ -862,17 +862,17 @@ func TestGangScheduler_FairsharePreemption_PreemptsWholeGang(t *testing.T) {
 	evictedJctxByJobId := make(map[string]*context.JobSchedulingContext)
 	idx := 0
 	registerEvicted := func(jobs []*jobdb.Job, n *internaltypes.Node) {
-		dbNode, err := nodeDb.GetNode(n.GetId())
+		tx := nodeDb.WriteTxn()
+		dbNode, err := tx.GetNode(n.GetId())
 		require.NoError(t, err)
-		evictedNode, err := nodeDb.EvictJobsFromNode(jobs, dbNode)
+		evictedNode, err := tx.EvictJobsFromNode(jobs, dbNode)
 		require.NoError(t, err)
-		tx := nodeDb.Txn(true)
-		require.NoError(t, nodeDb.UpsertWithTxn(tx, evictedNode))
+		require.NoError(t, tx.Upsert(evictedNode))
 		for _, job := range jobs {
 			evictedJctx := context.JobSchedulingContextFromJob(job)
 			evictedJctx.SetAssignedNode(evictedNode)
 			evictedJctxByJobId[job.Id()] = evictedJctx
-			require.NoError(t, nodeDb.AddEvictedJobSchedulingContextWithTxn(tx, idx, evictedJctx))
+			require.NoError(t, tx.AddEvictedJobSchedulingContext(idx, evictedJctx))
 			idx++
 		}
 		tx.Commit()

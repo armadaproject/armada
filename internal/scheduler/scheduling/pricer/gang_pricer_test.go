@@ -189,11 +189,11 @@ func TestMarketBasedGangScheduler_Price(t *testing.T) {
 			}
 			gctx := context.NewGangSchedulingContext(jctxs)
 
-			txn := nodeDb.Txn(true)
+			txn := nodeDb.WriteTxn()
 			allRunningJobs := []*jobdb.Job{}
 			for _, nodeInfo := range tc.Nodes {
 				jobs := assignJobsToNode(nodeInfo.Jobs, nodeInfo.Node)
-				err = nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, jobs, nodeInfo.Node.DeepCopyNilKeys())
+				err = txn.CreateAndInsertWithJobDbJobs(jobs, nodeInfo.Node.DeepCopyNilKeys())
 				require.NoError(t, err)
 				allRunningJobs = append(allRunningJobs, jobs...)
 			}

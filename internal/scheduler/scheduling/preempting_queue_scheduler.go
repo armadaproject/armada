@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/benbjohnson/immutable"
-	"github.com/hashicorp/go-memdb"
 	"github.com/pkg/errors"
 	"golang.org/x/exp/maps"
 	"golang.org/x/exp/slices"
@@ -40,7 +39,7 @@ type PreemptingQueueScheduler struct {
 	preemptCrossPoolJobsFirst        bool
 	protectUncappedAdjustedFairShare bool
 	jobRepo                          jobdb.JobRepository
-	nodeDb                           *nodedb.NodeDb
+	nodeDb                           nodedb.NodeDb
 	optimiserConfig                  *configuration.OptimiserConfig
 	optimiserEnabled                 bool
 	marketConfig                     *configuration.MarketSchedulingConfig
@@ -54,7 +53,7 @@ func NewPreemptingQueueScheduler(
 	floatingResourceTypes *floatingresources.FloatingResourceTypes,
 	config configuration.SchedulingConfig,
 	jobRepo jobdb.JobRepository,
-	nodeDb *nodedb.NodeDb,
+	nodeDb nodedb.NodeDb,
 	optimiserEnabled bool,
 	clk clock.Clock,
 ) *PreemptingQueueScheduler {
@@ -98,7 +97,7 @@ func (sch *PreemptingQueueScheduler) Schedule(ctx *armadacontext.Context) (*Sche
 		NewNodeEvictor(
 			sch.jobRepo,
 			sch.nodeDb,
-			func(ctx *armadacontext.Context, job *jobdb.Job) (bool, string) {
+			func(ctx *armadacontext.Context, _ nodedb.ReadTxn, job *jobdb.Job) (bool, string) {
 				if job.LatestRun().Pool() != sch.schedulingContext.Pool {
 					return false, "" // Cross-pool home-away job. These are usually preempted via urgency-based preemption, so don't fill in cantPreemptReason.
 				}
@@ -296,7 +295,7 @@ func (sch *PreemptingQueueScheduler) evict(ctx *armadacontext.Context, evictor *
 	if evictor == nil {
 		return &EvictorResult{}, NewInMemoryJobRepository(sch.schedulingContext.Pool, jobComparator), nil
 	}
-	txn := sch.nodeDb.Txn(true)
+	txn := sch.nodeDb.WriteTxn()
 	defer txn.Abort()
 
 	// Evict using the provided evictor.
@@ -307,7 +306,7 @@ func (sch *PreemptingQueueScheduler) evict(ctx *armadacontext.Context, evictor *
 
 	ctx.Infof("Evicting for pool %s (most may get re-scheduled this cycle so they won't necessarily be preempted) %s", sch.schedulingContext.Pool, result.SummaryString())
 
-	if err := sch.nodeDb.UpsertManyWithTxn(txn, maps.Values(result.AffectedNodesById)); err != nil {
+	if err := txn.UpsertMany(maps.Values(result.AffectedNodesById)); err != nil {
 		return nil, nil, err
 	}
 
@@ -318,7 +317,7 @@ func (sch *PreemptingQueueScheduler) evict(ctx *armadacontext.Context, evictor *
 		return nil, nil, err
 	}
 	ctx.Infof("Evicting remains of partially evicted gangs for pool %s (most may get re-scheduled this cycle so they won't necessarily be preempted) %s", sch.schedulingContext.Pool, gangEvictorResult.SummaryString())
-	if err := sch.nodeDb.UpsertManyWithTxn(txn, maps.Values(gangEvictorResult.AffectedNodesById)); err != nil {
+	if err := txn.UpsertMany(maps.Values(gangEvictorResult.AffectedNodesById)); err != nil {
 		return nil, nil, err
 	}
 	maps.Copy(result.EvictedJctxsByJobId, gangEvictorResult.EvictedJctxsByJobId)
@@ -341,11 +340,11 @@ func (sch *PreemptingQueueScheduler) evict(ctx *armadacontext.Context, evictor *
 
 	inMemoryJobRepo := NewInMemoryJobRepository(sch.schedulingContext.Pool, jobComparator)
 	inMemoryJobRepo.EnqueueMany(evictedJctxs)
-	txn.Commit()
-
-	if err := sch.nodeDb.Reset(); err != nil {
+	if err := txn.ClearEvictedJobs(); err != nil {
 		return nil, nil, err
 	}
+	txn.Commit()
+
 	if err := sch.addEvictedJobsToNodeDb(ctx, inMemoryJobRepo); err != nil {
 		return nil, nil, err
 	}
@@ -354,7 +353,7 @@ func (sch *PreemptingQueueScheduler) evict(ctx *armadacontext.Context, evictor *
 
 // When evicting jobs, gangs may have been partially evicted.
 // Here, we evict all jobs in any gang for which at least one job was already evicted.
-func (sch *PreemptingQueueScheduler) evictGangs(ctx *armadacontext.Context, txn *memdb.Txn, previousEvictorResult *EvictorResult) (*EvictorResult, error) {
+func (sch *PreemptingQueueScheduler) evictGangs(ctx *armadacontext.Context, txn nodedb.WriteTxn, previousEvictorResult *EvictorResult) (*EvictorResult, error) {
 	gangJobIds, gangNodeIds, err := sch.collectIdsForGangEviction(previousEvictorResult)
 	if err != nil {
 		return nil, err
@@ -609,7 +608,7 @@ func (sch *PreemptingQueueScheduler) addEvictedJobsToNodeDb(_ *armadacontext.Con
 			return err
 		}
 	}
-	txn := sch.nodeDb.Txn(true)
+	txn := sch.nodeDb.WriteTxn()
 	defer txn.Abort()
 	i := 0
 	for {
@@ -619,7 +618,7 @@ func (sch *PreemptingQueueScheduler) addEvictedJobsToNodeDb(_ *armadacontext.Con
 			break
 		} else {
 			for _, jctx := range gctx.JobSchedulingContexts {
-				if err := sch.nodeDb.AddEvictedJobSchedulingContextWithTxn(txn, i, jctx); err != nil {
+				if err := txn.AddEvictedJobSchedulingContext(i, jctx); err != nil {
 					return err
 				}
 				i++
@@ -771,6 +770,8 @@ func (sch *PreemptingQueueScheduler) schedule(
 
 // Unbind any preempted from the nodes they were evicted (and not re-scheduled) on.
 func (sch *PreemptingQueueScheduler) unbindJobs(jctxs []*schedulercontext.JobSchedulingContext) error {
+	txn := sch.nodeDb.WriteTxn()
+	defer txn.Abort()
 	for nodeId, jobsOnNode := range armadaslices.MapAndGroupByFuncs(
 		jctxs,
 		func(jctx *schedulercontext.JobSchedulingContext) string {
@@ -780,17 +781,18 @@ func (sch *PreemptingQueueScheduler) unbindJobs(jctxs []*schedulercontext.JobSch
 			return jcxt.Job
 		},
 	) {
-		node, err := sch.nodeDb.GetNode(nodeId)
+		node, err := txn.GetNode(nodeId)
 		if err != nil {
 			return err
 		}
-		node, err = sch.nodeDb.UnbindJobsFromNode(jobsOnNode, node)
+		node, err = txn.UnbindJobsFromNode(jobsOnNode, node)
 		if err != nil {
 			return err
 		}
-		if err := sch.nodeDb.Upsert(node); err != nil {
+		if err := txn.Upsert(node); err != nil {
 			return err
 		}
 	}
+	txn.Commit()
 	return nil
 }

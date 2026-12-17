@@ -126,11 +126,11 @@ func TestFairnessOptimisingScheduler_Schedule(t *testing.T) {
 			jctx := context.JobSchedulingContextFromJob(tc.Job)
 			gctx := context.NewGangSchedulingContext([]*context.JobSchedulingContext{jctx})
 
-			txn := nodeDb.Txn(true)
+			txn := nodeDb.WriteTxn()
 			allRunningJobs := []*jobdb.Job{}
 			for _, nodeInfo := range tc.Nodes {
 				jobs := assignJobsToNode(nodeInfo.Jobs, nodeInfo.Node)
-				err = nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, jobs, nodeInfo.Node.DeepCopyNilKeys())
+				err = txn.CreateAndInsertWithJobDbJobs(jobs, nodeInfo.Node.DeepCopyNilKeys())
 				require.NoError(t, err)
 				allRunningJobs = append(allRunningJobs, jobs...)
 
@@ -144,7 +144,7 @@ func TestFairnessOptimisingScheduler_Schedule(t *testing.T) {
 			require.NoError(t, err)
 			jobDbTxn.Commit()
 
-			nodes, err := nodeDb.GetNodes()
+			nodes, err := nodeDb.ReadTxn().GetNodes()
 			require.NoError(t, err)
 
 			jobsByQueue := armadaslices.GroupByFunc(allRunningJobs, func(job *jobdb.Job) string {
@@ -443,11 +443,11 @@ func TestFairnessOptimisingScheduler_Schedule_WhenSubmittingGangs(t *testing.T) 
 			}
 			gctx := context.NewGangSchedulingContext(jctxs)
 
-			txn := nodeDb.Txn(true)
+			txn := nodeDb.WriteTxn()
 			allRunningJobs := []*jobdb.Job{}
 			for _, nodeInfo := range tc.Nodes {
 				jobs := assignJobsToNode(nodeInfo.Jobs, nodeInfo.Node)
-				err = nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, jobs, nodeInfo.Node.DeepCopyNilKeys())
+				err = txn.CreateAndInsertWithJobDbJobs(jobs, nodeInfo.Node.DeepCopyNilKeys())
 				require.NoError(t, err)
 				allRunningJobs = append(allRunningJobs, jobs...)
 			}
@@ -458,7 +458,7 @@ func TestFairnessOptimisingScheduler_Schedule_WhenSubmittingGangs(t *testing.T) 
 			require.NoError(t, err)
 			jobDbTxn.Commit()
 
-			nodes, err := nodeDb.GetNodes()
+			nodes, err := nodeDb.ReadTxn().GetNodes()
 			require.NoError(t, err)
 
 			jobsByQueue := armadaslices.GroupByFunc(allRunningJobs, func(job *jobdb.Job) string {
@@ -549,11 +549,11 @@ func TestFairnessOptimisingScheduler_ScheduleGangsEvenly(t *testing.T) {
 			}
 			gctx := context.NewGangSchedulingContext(jctxs)
 
-			txn := nodeDb.Txn(true)
+			txn := nodeDb.WriteTxn()
 			allRunningJobs := []*jobdb.Job{}
 			for _, nodeInfo := range tc.Nodes {
 				jobs := assignJobsToNode(nodeInfo.Jobs, nodeInfo.Node)
-				err = nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, jobs, nodeInfo.Node.DeepCopyNilKeys())
+				err = txn.CreateAndInsertWithJobDbJobs(jobs, nodeInfo.Node.DeepCopyNilKeys())
 				require.NoError(t, err)
 				allRunningJobs = append(allRunningJobs, jobs...)
 			}
@@ -635,11 +635,11 @@ func TestFairnessOptimisingScheduler_ContextExpiry(t *testing.T) {
 			jobDb := testfixtures.NewJobDbWithJobs(armadaslices.Concatenate(runningJobs, jobs))
 			nodeDb, err := NewNodeDb(testfixtures.TestSchedulingConfig())
 			require.NoError(t, err)
-			txn := nodeDb.Txn(true)
-			require.NoError(t, nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, runningJobs, node.DeepCopyNilKeys()))
-			require.NoError(t, nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, nil, secondNode.DeepCopyNilKeys()))
+			txn := nodeDb.WriteTxn()
+			require.NoError(t, txn.CreateAndInsertWithJobDbJobs(runningJobs, node.DeepCopyNilKeys()))
+			require.NoError(t, txn.CreateAndInsertWithJobDbJobs(nil, secondNode.DeepCopyNilKeys()))
 			txn.Commit()
-			nodes, err := nodeDb.GetNodes()
+			nodes, err := nodeDb.ReadTxn().GetNodes()
 			require.NoError(t, err)
 			jobsByQueue := map[string][]*jobdb.Job{"B": runningJobs}
 			sctx := createSctx(t, testfixtures.CpuMem("100", "2000Gi"), queues, jobsByQueue)
@@ -690,9 +690,9 @@ func TestFairnessOptimisingScheduler_ReducePreemptions_SharedNode(t *testing.T) 
 	jobDb := testfixtures.NewJobDbWithJobs(armadaslices.Concatenate(runningJobs, otherRunningJobs, jobs))
 	nodeDb, err := NewNodeDb(testfixtures.TestSchedulingConfig())
 	require.NoError(t, err)
-	txn := nodeDb.Txn(true)
-	require.NoError(t, nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, runningJobs, nodes[0].DeepCopyNilKeys()))
-	require.NoError(t, nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, otherRunningJobs, nodes[1].DeepCopyNilKeys()))
+	txn := nodeDb.WriteTxn()
+	require.NoError(t, txn.CreateAndInsertWithJobDbJobs(runningJobs, nodes[0].DeepCopyNilKeys()))
+	require.NoError(t, txn.CreateAndInsertWithJobDbJobs(otherRunningJobs, nodes[1].DeepCopyNilKeys()))
 	txn.Commit()
 
 	// Both incoming jobs initially share node-0 after preempting its 8 CPU and 6 CPU jobs.
@@ -768,8 +768,8 @@ func TestFairnessOptimisingScheduler_AddedTolerations(t *testing.T) {
 					Tolerations: tc.crossPoolTolerations,
 				},
 			}})
-			txn := nodeDb.Txn(true)
-			require.NoError(t, nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, runningJobs, crossPoolNode.DeepCopyNilKeys()))
+			txn := nodeDb.WriteTxn()
+			require.NoError(t, txn.CreateAndInsertWithJobDbJobs(runningJobs, crossPoolNode.DeepCopyNilKeys()))
 			txn.Commit()
 
 			jobDbTxn := jobDb.ReadTxn()
@@ -827,7 +827,7 @@ func createSctx(t *testing.T, totalResource internaltypes.ResourceList, queues [
 func assertExpectedNodeUpdates(
 	t *testing.T, gctx *context.GangSchedulingContext,
 	preemptedJobs []*context.JobSchedulingContext,
-	nodeDb *nodedb.NodeDb, originalNodeStates []*internaltypes.Node,
+	nodeDb nodedb.NodeDb, originalNodeStates []*internaltypes.Node,
 	expectedScheduledNodes []*internaltypes.Node,
 ) {
 	preemptedJobsByNodeId := armadaslices.MapAndGroupByFuncs(preemptedJobs, func(jctx *context.JobSchedulingContext) string {
@@ -842,7 +842,7 @@ func assertExpectedNodeUpdates(
 		return node.GetId()
 	})
 
-	nodes, err := nodeDb.GetNodes()
+	nodes, err := nodeDb.ReadTxn().GetNodes()
 	assert.NoError(t, err)
 	for _, node := range nodes {
 		assert.False(t, internaltypes.ResourceList{}.Exceeds(node.AllocatableAtPriority(internaltypes.EvictedPriority)))

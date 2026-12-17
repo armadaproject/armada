@@ -178,11 +178,11 @@ func TestSchedule_JobChecks(t *testing.T) {
 			nodeDb, err := NewNodeDb(testfixtures.TestSchedulingConfig())
 			require.NoError(t, err)
 			nodeDb.ConfigureScheduling(nodedb.SchedulingOptions{CrossPoolScheduling: nodedb.CrossPoolScheduling{Pool: testfixtures.TestPool, PreemptCrossPoolJobsFirst: true}})
-			nodeDbTxn := nodeDb.Txn(true)
-			err = nodeDb.CreateAndInsertWithJobDbJobsWithTxn(nodeDbTxn, []*jobdb.Job{tc.existingJob}, node.DeepCopyNilKeys())
+			nodeDbTxn := nodeDb.WriteTxn()
+			err = nodeDbTxn.CreateAndInsertWithJobDbJobs([]*jobdb.Job{tc.existingJob}, node.DeepCopyNilKeys())
 			require.NoError(t, err)
 			nodeDbTxn.Commit()
-			node, err = nodeDb.GetNode(node.GetId())
+			node, err = nodeDb.ReadTxn().GetNode(node.GetId())
 			require.NoError(t, err)
 			jobDb := testfixtures.NewJobDbWithJobs([]*jobdb.Job{tc.existingJob})
 
@@ -205,8 +205,7 @@ func TestSchedule_JobChecks(t *testing.T) {
 			}
 			nodeScheduler := NewPreemptingNodeScheduler(jobDb.ReadTxn(), nodeDb, maximumJobSizeToPreempt, false)
 			schedContext := FromSchedulingContext(sctx)
-			schedContext.NodeDbTxn = nodeDb.Txn(false)
-			defer schedContext.NodeDbTxn.Abort()
+			schedContext.NodeDbTxn = nodeDb.ReadTxn()
 
 			result, err := nodeScheduler.Schedule(schedContext, jctx, node)
 			assert.NoError(t, err)
@@ -498,17 +497,16 @@ func TestSchedule_PreemptsExpectedJobs(t *testing.T) {
 			nodeDb, err := NewNodeDb(testfixtures.TestSchedulingConfig())
 			require.NoError(t, err)
 			nodeDb.ConfigureScheduling(nodedb.SchedulingOptions{CrossPoolScheduling: nodedb.CrossPoolScheduling{Pool: testfixtures.TestPool, PreemptCrossPoolJobsFirst: true}})
-			nodeDbTxn := nodeDb.Txn(true)
-			err = nodeDb.CreateAndInsertWithJobDbJobsWithTxn(nodeDbTxn, allJobsOnNode, node.DeepCopyNilKeys())
+			nodeDbTxn := nodeDb.WriteTxn()
+			err = nodeDbTxn.CreateAndInsertWithJobDbJobs(allJobsOnNode, node.DeepCopyNilKeys())
 			require.NoError(t, err)
 			nodeDbTxn.Commit()
-			node, err = nodeDb.GetNode(node.GetId())
+			node, err = nodeDb.ReadTxn().GetNode(node.GetId())
 			require.NoError(t, err)
 			jobDb := testfixtures.NewJobDbWithJobs(allJobsOnNode)
 			nodeScheduler := NewPreemptingNodeScheduler(jobDb.ReadTxn(), nodeDb, nil, false)
 			schedContext := FromSchedulingContext(sctx)
-			schedContext.NodeDbTxn = nodeDb.Txn(false)
-			defer schedContext.NodeDbTxn.Abort()
+			schedContext.NodeDbTxn = nodeDb.ReadTxn()
 
 			result, err := nodeScheduler.Schedule(schedContext, jctx, node)
 			assert.NoError(t, err)
@@ -553,11 +551,11 @@ func TestSchedule_Errors_WhenInformationMissingFromState(t *testing.T) {
 	jctx := context.JobSchedulingContextFromJob(jobToSchedule)
 	nodeDb, err := NewNodeDb(testfixtures.TestSchedulingConfig())
 	require.NoError(t, err)
-	nodeDbTxn := nodeDb.Txn(true)
-	err = nodeDb.CreateAndInsertWithJobDbJobsWithTxn(nodeDbTxn, []*jobdb.Job{existingJob}, node.DeepCopyNilKeys())
+	nodeDbTxn := nodeDb.WriteTxn()
+	err = nodeDbTxn.CreateAndInsertWithJobDbJobs([]*jobdb.Job{existingJob}, node.DeepCopyNilKeys())
 	require.NoError(t, err)
 	nodeDbTxn.Commit()
-	node, err = nodeDb.GetNode(node.GetId())
+	node, err = nodeDb.ReadTxn().GetNode(node.GetId())
 	require.NoError(t, err)
 	jobDb := testfixtures.NewJobDbWithJobs([]*jobdb.Job{})
 
@@ -566,8 +564,7 @@ func TestSchedule_Errors_WhenInformationMissingFromState(t *testing.T) {
 	result, err := nodeScheduler.Schedule(schedContext, jctx, node)
 	require.ErrorContains(t, err, "node db transaction is nil")
 	assert.Nil(t, result)
-	nodeDbReadTxn := nodeDb.Txn(false)
-	defer nodeDbReadTxn.Abort()
+	nodeDbReadTxn := nodeDb.ReadTxn()
 	schedContext.NodeDbTxn = nodeDbReadTxn
 
 	result, err = nodeScheduler.Schedule(schedContext, jctx, node)
@@ -715,24 +712,23 @@ func TestSchedule_GangPreemption(t *testing.T) {
 			jobDb := testfixtures.NewJobDbWithJobs(jobs)
 			nodeDb, err := NewNodeDb(testfixtures.TestSchedulingConfig())
 			require.NoError(t, err)
-			txn := nodeDb.Txn(true)
-			require.NoError(t, nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, jobs[:1], nodes[0]))
+			txn := nodeDb.WriteTxn()
+			require.NoError(t, txn.CreateAndInsertWithJobDbJobs(jobs[:1], nodes[0]))
 			var siblingJobs []*jobdb.Job
 			if !sibling.InTerminalState() && !sibling.Queued() {
 				siblingJobs = jobs[1:]
 			}
-			require.NoError(t, nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, siblingJobs, nodes[1]))
+			require.NoError(t, txn.CreateAndInsertWithJobDbJobs(siblingJobs, nodes[1]))
 			if tc.siblingEvicted {
-				evicted, err := nodeDb.EvictJobsFromNode(siblingJobs, nodes[1])
+				evicted, err := txn.EvictJobsFromNode(siblingJobs, nodes[1])
 				require.NoError(t, err)
-				require.NoError(t, nodeDb.UpsertWithTxn(txn, evicted))
+				require.NoError(t, txn.Upsert(evicted))
 			}
 			txn.Commit()
 			sctx := setUpSctx(t, []*api.Queue{queueA, queueB}, jobs, testfixtures.CpuMem("100", "2000Gi"))
 			nodeScheduler := NewPreemptingNodeScheduler(jobDb.ReadTxn(), nodeDb, &maximumJobSize, !tc.disableGangPreemption)
 			schedContext := FromSchedulingContext(sctx)
-			schedContext.NodeDbTxn = nodeDb.Txn(false)
-			defer schedContext.NodeDbTxn.Abort()
+			schedContext.NodeDbTxn = nodeDb.ReadTxn()
 
 			result, err := nodeScheduler.Schedule(schedContext, context.JobSchedulingContextFromJob(jobToSchedule), nodes[0])
 			require.NoError(t, err)
@@ -751,7 +747,7 @@ func TestSchedule_GangPreemption(t *testing.T) {
 	}
 }
 
-func NewNodeDb(config configuration.SchedulingConfig) (*nodedb.NodeDb, error) {
+func NewNodeDb(config configuration.SchedulingConfig) (nodedb.NodeDb, error) {
 	nodeDb, err := nodedb.NewNodeDb(
 		config.PriorityClasses,
 		config.IndexedResources,

@@ -9,6 +9,7 @@ import (
 	"github.com/armadaproject/armada/internal/common/armadacontext"
 	"github.com/armadaproject/armada/internal/common/stringinterner"
 	"github.com/armadaproject/armada/internal/scheduler/jobdb"
+	"github.com/armadaproject/armada/internal/scheduler/nodedb"
 	"github.com/armadaproject/armada/internal/scheduler/testfixtures"
 	"github.com/armadaproject/armada/pkg/armadaevents"
 )
@@ -26,15 +27,15 @@ func TestEvictor_Evict_SkipsJobsInStopping(t *testing.T) {
 
 	nodeDb, err := NewNodeDb(config, stringinterner.New(1024))
 	require.NoError(t, err)
-	nodeDbTxn := nodeDb.Txn(true)
-	require.NoError(t, nodeDb.CreateAndInsertWithJobDbJobsWithTxn(nodeDbTxn, jobs, node.DeepCopyNilKeys()))
+	nodeDbTxn := nodeDb.WriteTxn()
+	require.NoError(t, nodeDbTxn.CreateAndInsertWithJobDbJobs(jobs, node.DeepCopyNilKeys()))
 	nodeDbTxn.Commit()
 	jobDbTxn := testfixtures.NewJobDbWithJobs(jobs).ReadTxn()
 
-	evictor := NewNodeEvictor(jobDbTxn, nodeDb, func(_ *armadacontext.Context, _ *jobdb.Job) (bool, string) {
+	evictor := NewNodeEvictor(jobDbTxn, nodeDb, func(_ *armadacontext.Context, _ nodedb.ReadTxn, _ *jobdb.Job) (bool, string) {
 		return true, ""
 	})
-	result, err := evictor.Evict(armadacontext.Background(), nodeDb.Txn(true))
+	result, err := evictor.Evict(armadacontext.Background(), nodeDb.WriteTxn())
 	require.NoError(t, err)
 
 	evictedJobIds := make([]string, 0, len(result.EvictedJctxsByJobId))

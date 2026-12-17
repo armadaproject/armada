@@ -95,13 +95,13 @@ func TestGangKeyIndex_ReturnsSiblingsAndSkipsNonGang(t *testing.T) {
 	nonGangJobs := testfixtures.N1Cpu4GiJobs("A", testfixtures.PriorityClass0, 1)
 	allJobs := append(append([]*jobdb.Job{}, gangJobs...), nonGangJobs...)
 
-	txn := nodeDb.Txn(true)
-	require.NoError(t, nodeDb.CreateAndInsertWithJobDbJobsWithTxn(txn, allJobs, node))
+	txn := nodeDb.db.Txn(true)
+	require.NoError(t, nodeDb.createAndInsertWithJobDbJobs(txn, allJobs, node))
 	txn.Commit()
 
 	evictJobs(t, nodeDb, allJobs, node.GetId(), 0)
 
-	txn = nodeDb.Txn(false)
+	txn = nodeDb.db.Txn(false)
 	defer txn.Abort()
 
 	// Gang key returns both gang members.

@@ -88,7 +88,7 @@ type SchedulingInformation struct {
 	// Value of ProtectedFractionOfFairShare from config
 	ProtectedFractionOfFairShare float64
 	// The nodeDb used in the scheduling round
-	NodeDb *nodedb.NodeDb
+	NodeDb nodedb.NodeDb
 	// Scheduling summary for gang shapes we're interested in. Prices are determined if the job is deemed schedulable.
 	MarketDrivenIndicativePrices IndicativeGangPricesByJobShape
 }
