@@ -473,7 +473,7 @@ func (l *FairSchedulingAlgo) newFairSchedulingAlgoContext(ctx *armadacontext.Con
 
 	// Only fetch queued and running jobs when the scan needs them.
 	var allJobs []*jobdb.Job
-	if !l.useRunningAggregateDemand || l.compareRunningAggregateDemand {
+	if l.runningScanRequired() {
 		allJobs = append(allJobs, txn.GetAllLeasedJobs()...)
 	}
 	if l.queuedScanRequired() {
@@ -627,7 +627,18 @@ func (l *FairSchedulingAlgo) computeQueuedAggregateDemand() bool {
 
 // queuedScanRequired reports whether queued jobs must be fetched and scanned.
 func (l *FairSchedulingAlgo) queuedScanRequired() bool {
-	return !l.useQueuedAggregateDemand || l.compareQueuedAggregateDemand
+	return scanRequired(l.useQueuedAggregateDemand, l.compareQueuedAggregateDemand)
+}
+
+// runningScanRequired reports whether running jobs must be fetched and scanned.
+func (l *FairSchedulingAlgo) runningScanRequired() bool {
+	return scanRequired(l.useRunningAggregateDemand, l.compareRunningAggregateDemand)
+}
+
+// scanRequired reports whether the scan is needed: always unless the aggregate
+// is used, and also when comparing the aggregate against the scan.
+func scanRequired(useAggregate, compareAggregate bool) bool {
+	return !useAggregate || compareAggregate
 }
 
 // newCalculateJobSchedulingInfo returns the per-round scheduling info.
