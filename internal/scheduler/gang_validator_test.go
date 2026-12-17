@@ -18,15 +18,30 @@ func TestGangValidator_Validate(t *testing.T) {
 		existingJobs              []*jobdb.Job
 		jobsToValidate            []*jobdb.Job
 		expectedInvalidJobIndexes []int
+		expectedWaitingJobIndexes []int
 	}{
 		"valid gang submission - single submission": {
 			jobsToValidate: createNQueuedGangJob(2, "id-1", 2),
 		},
 		"valid gang submission - partial submission": {
-			jobsToValidate: createNQueuedGangJob(1, "id-1", 2),
+			jobsToValidate:            createNQueuedGangJob(2, "id-1", 3),
+			expectedWaitingJobIndexes: []int{0, 1},
+		},
+		"cancelled sibling does not complete a gang": {
+			existingJobs:              []*jobdb.Job{createNQueuedGangJob(1, "id-1", 2)[0].WithCancelled(true).WithQueued(false)},
+			jobsToValidate:            createNQueuedGangJob(1, "id-1", 2),
+			expectedWaitingJobIndexes: []int{0},
+		},
+		"same gang ID in different queues": {
+			jobsToValidate:            []*jobdb.Job{createNQueuedGangJob(1, "id-1", 2)[0], createNQueuedGangJob(1, "id-1", 2)[0].WithQueue("other")},
+			expectedWaitingJobIndexes: []int{0, 1},
+		},
+		"inconsistent sizes below both cardinalities": {
+			jobsToValidate:            armadaslices.Concatenate(createNQueuedGangJob(1, "id-1", 3), createNQueuedGangJob(1, "id-1", 4)),
+			expectedInvalidJobIndexes: []int{0, 1},
 		},
 		"valid gang submission - multiple submission": {
-			existingJobs:   createNQueuedGangJob(1, "id-1", 2),
+			existingJobs:   []*jobdb.Job{createNQueuedGangJob(1, "id-1", 2)[0].WithValidated(true)},
 			jobsToValidate: createNQueuedGangJob(1, "id-1", 2),
 		},
 		"valid non-gang jobs": {
@@ -103,15 +118,23 @@ func TestGangValidator_Validate(t *testing.T) {
 
 			result, err := gangValidator.Validate(txn, tc.jobsToValidate)
 			assert.NoError(t, err)
-			assert.Equal(t, len(tc.expectedInvalidJobIndexes), len(result))
-
-			invalidJobIds := armadaslices.Map(result, func(r *invalidGangJobDetails) string {
-				return r.jobId
-			})
-
+			var invalidIDs, waitingIDs []string
+			for _, details := range result {
+				if details.awaitingGangMembers {
+					assert.Empty(t, details.reason)
+					waitingIDs = append(waitingIDs, details.jobId)
+				} else {
+					assert.NotEmpty(t, details.reason)
+					invalidIDs = append(invalidIDs, details.jobId)
+				}
+			}
+			assert.Len(t, invalidIDs, len(tc.expectedInvalidJobIndexes))
+			assert.Len(t, waitingIDs, len(tc.expectedWaitingJobIndexes))
 			for _, index := range tc.expectedInvalidJobIndexes {
-				job := tc.jobsToValidate[index]
-				assert.Contains(t, invalidJobIds, job.Id())
+				assert.Contains(t, invalidIDs, tc.jobsToValidate[index].Id())
+			}
+			for _, index := range tc.expectedWaitingJobIndexes {
+				assert.Contains(t, waitingIDs, tc.jobsToValidate[index].Id())
 			}
 		})
 	}
