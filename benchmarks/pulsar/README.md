@@ -11,7 +11,7 @@ Redis streams are cheap keys; a Pulsar topic is a managed ledger plus metadata p
 - restart the broker and measure recovery,
 - clean up and verify metadata is reclaimed.
 
-See [TESTING.md](TESTING.md) for the full step-by-step test runbook (T0 pre-flight through T8 cleanup).
+See [INSTALL.md](INSTALL.md) for installing Pulsar 5.0.1 + Oxia on the cluster, and [TESTING.md](TESTING.md) for the full step-by-step test runbook (T0 pre-flight through T8 cleanup).
 
 ## Versions
 
@@ -29,6 +29,8 @@ benchmarks/pulsar/
   metrics.go               Prometheus metrics + JSON report
   compose/compose.yaml     single-node Pulsar 5.0.1 + Oxia (smoke)
   helm/values-oxia.yaml    starting point for the 5M-topic cluster
+  helm/values-oxia-dev.yaml small single-node dev install
+  INSTALL.md               how to install Pulsar 5.0.1 + Oxia on the cluster
   prometheus/prometheus.yml scrape config for workers + Pulsar + Oxia
   Dockerfile               scratch image for in-cluster workers
   k8s/worker-job.yaml      Indexed Job example (multi-worker sharding)
@@ -151,17 +153,20 @@ At 10k handles use e.g. 10 pods × `-handles=1000`; for 10k TCP connections use 
 
 ## 5M cluster (Helm)
 
-If your dev cluster already runs a suitable Pulsar + Oxia deployment, skip this section and use its endpoints in "Run from a dev pod" above.
+If your dev cluster already runs a suitable Pulsar + Oxia deployment, skip this section and use its endpoints in "Run from a dev pod" above. For the complete install walkthrough — prerequisites, storage classes/PVCs, verification, auth/TLS, uninstall and troubleshooting — see [INSTALL.md](INSTALL.md).
+
+Quick version:
 
 ```bash
 helm repo add apachepulsar https://pulsar.apache.org/charts
 helm repo update
-helm install pulsar apache/pulsar -n pulsar --create-namespace \
-  -f benchmarks/pulsar/helm/values-oxia.yaml
+helm install pulsar apachepulsar/pulsar --version 4.8.0 \
+  -n pulsar --create-namespace \
+  -f benchmarks/pulsar/helm/values-oxia.yaml --timeout 15m
 kubectl -n pulsar wait --timeout=15m --for=condition=ready pod -l component=proxy
 ```
 
-`values-oxia.yaml` sets `clusterName: pulsar`, enables Oxia, 3 brokers, 3 bookies, 48 Oxia shards, replication factor 3. It is a **starting point**: calibrate broker heap, Oxia `dbCacheSizeMb`/`storageSize`, and shard count after the first ramp stage.
+`values-oxia.yaml` sets `clusterName: pulsar`, enables Oxia, 3 brokers, 3 bookies, 48 Oxia shards, replication factor 3. It is a **starting point**: calibrate broker heap, Oxia `dbCacheSizeMb`/`storageSize`, and shard count after the first ramp stage. `values-oxia-dev.yaml` is a smaller single-node install for dev clusters and smoke tests.
 
 The proper way to run the large stages is from inside the cluster with the worker Job (service names `pulsar-broker:8080` and `pulsar-proxy:6650`). For small local stages you can port-forward and run `run.sh` from the host:
 

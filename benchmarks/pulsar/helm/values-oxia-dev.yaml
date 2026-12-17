@@ -1,0 +1,58 @@
+# Small single-node Pulsar 5.0.1 + Oxia install for smoke tests / dev clusters.
+# Use values-oxia.yaml for the 5M-topic capacity run. See ../INSTALL.md.
+clusterName: pulsar
+
+# The chart also installs its victoria-metrics-k8s-stack dependency by default.
+# If the cluster already has monitoring, uncomment to disable it (see INSTALL.md).
+# victoria-metrics-k8s-stack:
+#   enabled: false
+
+components:
+  zookeeper: false
+  oxia: true
+
+defaultPulsarImageRepository: apachepulsar/pulsar
+defaultPulsarImageTag: 5.0.1
+
+proxy:
+  replicaCount: 1
+
+oxia:
+  initialShardCount: 1
+  replicationFactor: 1
+  server:
+    replicas: 1
+    cpuLimit: 1
+    memoryLimit: 2Gi
+    dbCacheSizeMb: 512
+    storageSize: 10Gi
+
+bookkeeper:
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: 2
+      memory: 2Gi
+  volumes:
+    journal:
+      size: 10Gi
+    ledgers:
+      size: 10Gi
+
+broker:
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: 1
+      memory: 4Gi
+    limits:
+      cpu: 4
+      memory: 8Gi
+  configData:
+    PULSAR_MEM: >
+      -Xms2g -Xmx2g -XX:MaxDirectMemorySize=2g
+      -XX:+AlwaysPreTouch -XX:+ExitOnOutOfMemoryError
+    brokerDeleteInactiveTopicsEnabled: "false"

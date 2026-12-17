@@ -1,11 +1,19 @@
 # Starting point for a Pulsar 5.0.1 + Oxia cluster used by the 5M-topic run.
+# Full install guide: benchmarks/pulsar/INSTALL.md.
 # Install with:
-#   helm install pulsar apache/pulsar -n pulsar --create-namespace \
+#   helm install pulsar apachepulsar/pulsar --version 4.8.0 \
+#     -n pulsar --create-namespace \
 #     -f benchmarks/pulsar/helm/values-oxia.yaml
 #
 # These are capacity-testing values, not production recommendations. Calibrate the
 # broker heap, Oxia shard count, and storage after the first ramp stage.
+# For a small single-node dev install use values-oxia-dev.yaml instead.
 clusterName: pulsar
+
+# The chart also installs its victoria-metrics-k8s-stack dependency by default.
+# If the cluster already has monitoring, uncomment to disable it (see INSTALL.md).
+# victoria-metrics-k8s-stack:
+#   enabled: false
 
 components:
   zookeeper: false

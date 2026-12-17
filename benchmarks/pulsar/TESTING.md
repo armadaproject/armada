@@ -15,6 +15,8 @@ Step-by-step instructions for every test in the Pulsar capacity test. Commands a
 
 ### Confirm the target cluster
 
+If the dev cluster does not have a Pulsar 5.0 + Oxia deployment yet, install it first with [INSTALL.md](INSTALL.md) (`helm/values-oxia-dev.yaml` for a small dev install, `helm/values-oxia.yaml` for the 5M run).
+
 ```bash
 kubectl get pods -n <namespace> | grep -i -E 'oxia|broker|bookie'
 ```
