@@ -70,8 +70,7 @@ type FairSchedulingAlgo struct {
 	floatingResourceTypes *floatingresources.FloatingResourceTypes
 	shortJobPenalty       *ShortJobPenalty
 	tracer                trace.Tracer
-	// Whether to compare the queued aggregate against the scan.
-	// The scan remains authoritative; the aggregate is only read for monitoring.
+	// Whether to compare the queued aggregate against the scan; scan wins.
 	compareQueuedAggregateDemand bool
 	// Whether queued demand is sourced from the aggregate.
 	useQueuedAggregateDemand bool
@@ -616,8 +615,7 @@ type jobSchedulingInfo struct {
 	runningDemandByQueueAndPriorityClass map[string]map[string]internaltypes.ResourceList
 }
 
-// computeQueuedAggregateDemand reports whether the queued aggregate demand must
-// be computed, i.e. it is either compared against the scan or used as the source.
+// computeQueuedAggregateDemand reports whether queued aggregate demand is needed.
 func (l *FairSchedulingAlgo) computeQueuedAggregateDemand() bool {
 	return l.compareQueuedAggregateDemand || l.useQueuedAggregateDemand
 }

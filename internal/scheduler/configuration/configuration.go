@@ -155,13 +155,11 @@ type HistogramConfig struct {
 	Count  int
 }
 
-// AggregateDemandConfig controls the rollout of a single JobDb aggregate.
+// AggregateDemandConfig controls rollout of one JobDb aggregate.
 type AggregateDemandConfig struct {
-	// Compare derives the aggregate-derived value alongside the scan and
-	// publishes any difference. The scan-derived value remains authoritative.
+	// Compare publishes any difference between aggregate and scan; scan wins.
 	Compare bool
-	// Use sources the value from the aggregate instead of scanning jobs. When
-	// set (and Compare is off), the corresponding jobs are not fetched at all.
+	// Use sources the value from the aggregate instead of scanning jobs.
 	Use bool
 }
 
@@ -222,10 +220,10 @@ type SchedulingConfig struct {
 	MaxNewJobSchedulingDurationPerQueue time.Duration `validate:"omitempty,ltfield=MaxSchedulingDuration"`
 	// Set to true to enable scheduler assertions. This results in some performance loss.
 	EnableAssertions bool
-	// Experimental - controls the rollout of the JobDb queued-jobs aggregate.
-	// Named AggregateDemand rather than QueuedAggregate for config compatibility.
+	// Experimental - controls the JobDb queued-jobs aggregate.
+	// Kept as AggregateDemand rather than QueuedAggregate for config compatibility.
 	ExperimentalAggregateDemand AggregateDemandConfig
-	// Experimental - controls the rollout of the JobDb running-jobs aggregate.
+	// Experimental - controls the JobDb running-jobs aggregate.
 	ExperimentalRunningAggregate AggregateDemandConfig
 	// If true, the scheduler tracks per-node pod capacity and refuses to schedule
 	// jobs onto nodes that have exhausted their pod limit.

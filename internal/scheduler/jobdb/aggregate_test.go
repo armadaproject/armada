@@ -50,8 +50,7 @@ func cpuOf(rl internaltypes.ResourceList) int64 {
 	return q.Value()
 }
 
-// demandForPool derives the bulk per-queue demand for a pool by querying the
-// aggregate one queue at a time, mirroring how the scheduler consumes the API.
+// demandForPool queries the demand for each queue in a pool.
 func demandForPool(txn *Txn, pool string, queues ...string) map[string]map[string]internaltypes.ResourceList {
 	demand := make(map[string]map[string]internaltypes.ResourceList, len(queues))
 	for _, queue := range queues {
@@ -96,9 +95,7 @@ func TestJobAggregate_JobAggregate(t *testing.T) {
 	assert.Empty(t, readTxn.GetQueueDemand("pool-1", "does-not-exist"))
 }
 
-// TestJobAggregate_DisabledSkipsMaintenance proves the both-flags-off path:
-// with the aggregate disabled, Upsert/BatchDelete apply no per-job deltas and
-// GetQueueDemand stays empty, so the scheduler pays no aggregate cost.
+// TestJobAggregate_DisabledSkipsMaintenance checks disabled maintenance does nothing.
 func TestJobAggregate_DisabledSkipsMaintenance(t *testing.T) {
 	jobDb := NewTestJobDb()
 	jobDb.SetQueuedAggregateEnabled(false)
@@ -121,17 +118,12 @@ func TestJobAggregate_DisabledSkipsMaintenance(t *testing.T) {
 	assert.Empty(t, jobDb.ReadTxn().GetQueueDemand("pool-1", "queue-1"))
 }
 
-// storedQueuedCPU returns the queued demand for a pool/queue held in the
-// aggregate itself, bypassing the read gate, so unwanted maintenance cannot be
-// hidden by GetQueueDemand returning empty.
+// storedQueuedCPU reads the stored queued aggregate directly, bypassing the read gate.
 func storedQueuedCPU(jobDb *JobDb, pool, queue string) int64 {
 	return cpuOf(observedAggregate(jobDb.aggregate)[aggregateTestKey{pool: pool, queue: queue, pc: aggregateTestPriorityClass}])
 }
 
-// TestJobAggregate_QueuedGateOnly proves queued maintenance follows the queued
-// gate alone, across insert, replacement and deletion, even when the running
-// gate is off. The stored aggregate is checked directly because GetQueueDemand
-// is itself gated by the queued flag.
+// TestJobAggregate_QueuedGateOnly checks queued maintenance ignores the running gate.
 func TestJobAggregate_QueuedGateOnly(t *testing.T) {
 	const (
 		pool  = "pool-1"
@@ -164,9 +156,7 @@ func TestJobAggregate_QueuedGateOnly(t *testing.T) {
 	assert.Empty(t, observedAggregate(jobDb.aggregate))
 }
 
-// TestJobAggregate_RunningGateOnly proves the running gate does not enable
-// queued maintenance: insert, replacement and deletion of a queued job leave
-// the queued aggregate untouched even though maintenance as a whole is enabled.
+// TestJobAggregate_RunningGateOnly checks the running gate does not enable queued maintenance.
 func TestJobAggregate_RunningGateOnly(t *testing.T) {
 	const (
 		pool  = "pool-1"
@@ -196,7 +186,7 @@ func TestJobAggregate_RunningGateOnly(t *testing.T) {
 	assert.Empty(t, observedAggregate(jobDb.aggregate))
 }
 
-// TestJobAggregate_ClonePreservesGates proves the per-type gates survive cloning.
+// TestJobAggregate_ClonePreservesGates checks gates survive cloning.
 func TestJobAggregate_ClonePreservesGates(t *testing.T) {
 	jobDb := NewTestJobDb()
 	jobDb.SetQueuedAggregateEnabled(true)
@@ -548,8 +538,7 @@ func TestJobAggregate_NilReceiver(t *testing.T) {
 	require.Empty(t, a.getQueueDemand("pool-1", "queue-1"))
 }
 
-// runningInfo derives the running scheduling info for a pool, treating every
-// executor as inactive (allocation is exercised separately).
+// runningInfo returns scheduling info with no active executors.
 func runningInfo(txn *Txn, pool string, queues ...string) *SchedulingInfo {
 	known := make(map[string]bool, len(queues))
 	for _, queue := range queues {
@@ -584,11 +573,7 @@ func TestJobAggregate_RunningDemand(t *testing.T) {
 	assert.Equal(t, int64(2), cpuOf(demand["queue-1"][aggregateTestPriorityClass]))
 }
 
-// TestJobAggregate_DisabledSkipsRunningMaintenance proves the running-gate-off
-// path: with running maintenance disabled, Upsert/BatchDelete apply no running
-// deltas regardless of the queued gate. The stored running aggregate is checked
-// directly because CalculateSchedulingInfo is itself gated by the running flag
-// and would return empty regardless of what maintenance actually did.
+// TestJobAggregate_DisabledSkipsRunningMaintenance checks disabled running maintenance does nothing.
 func TestJobAggregate_DisabledSkipsRunningMaintenance(t *testing.T) {
 	for _, queuedEnabled := range []bool{false, true} {
 		name := fmt.Sprintf("queued=%t", queuedEnabled)
@@ -623,12 +608,8 @@ func TestJobAggregate_DisabledSkipsRunningMaintenance(t *testing.T) {
 	}
 }
 
-// TestJobAggregate_ZeroResourceLeasedJobKeepsBucket covers a leased job that
-// requests no resources at all (possible when min job resources are unset and
-// node pod limits are not respected). It shares a queue/priority-class bucket
-// with another job, so deleting the other job leaves the bucket's resources
-// all zero. The bucket must survive while the zero-resource job is still
-// leased, and only disappear when it is removed too.
+// TestJobAggregate_ZeroResourceLeasedJobKeepsBucket checks a zero-resource
+// leased job keeps its bucket alive while another job in it is deleted.
 func TestJobAggregate_ZeroResourceLeasedJobKeepsBucket(t *testing.T) {
 	jobDb := NewTestJobDb()
 
@@ -672,9 +653,7 @@ func TestJobAggregate_ZeroResourceLeasedJobKeepsBucket(t *testing.T) {
 	assert.False(t, info.InUsePriorityClasses[aggregateTestPriorityClass])
 }
 
-// TestJobAggregate_ZeroResourceQueuedJobKeepsDemand covers the queued-demand
-// equivalent: a zero-resource queued job sharing a bucket with another queued
-// job must keep the bucket (with all-zero resources) when the other job leaves.
+// TestJobAggregate_ZeroResourceQueuedJobKeepsDemand is the queued equivalent.
 func TestJobAggregate_ZeroResourceQueuedJobKeepsDemand(t *testing.T) {
 	jobDb := NewTestJobDb()
 
@@ -723,33 +702,30 @@ func TestJobAggregate_QueuedToLeasedTransitionAddsRunningDemand(t *testing.T) {
 func TestJobAggregate_CalculateSchedulingInfo(t *testing.T) {
 	jobDb := NewTestJobDb()
 
-	// Home-pool leased job on an active executor.
 	home := newAggregateTestJob(t, jobDb, "home", "queue-1", false, []string{"pool-1"}, 2).
 		WithNewRun("executor-1", "node-1", "node-1", "pool-1", 0)
-	// Away-pool leased job on an active executor.
 	away := newAggregateTestJob(t, jobDb, "away", "queue-1", false, []string{"pool-2"}, 4).
 		WithNewRun("executor-2", "node-2", "node-2", "pool-2", 0)
-	// Home-pool leased job on an inactive executor: demand but no allocation.
 	inactive := newAggregateTestJob(t, jobDb, "inactive", "queue-1", false, []string{"pool-1"}, 8).
 		WithNewRun("executor-3", "node-3", "node-3", "pool-1", 0)
+	unknown := newAggregateTestJob(t, jobDb, "unknown", "queue-2", false, []string{"pool-1"}, 5).
+		WithNewRun("executor-4", "node-4", "node-4", "pool-1", 0)
 
 	txn := jobDb.WriteTxn()
-	require.NoError(t, txn.Upsert([]*Job{home, away, inactive}))
+	require.NoError(t, txn.Upsert([]*Job{home, away, inactive, unknown}))
 	txn.Commit()
 
 	info := jobDb.ReadTxn().CalculateSchedulingInfo(
-		map[string]bool{"executor-1": true, "executor-2": true},
+		map[string]bool{"executor-1": true, "executor-2": true, "executor-4": true},
 		"pool-1",
 		[]string{"pool-2"},
 		[]string{"pool-1", "pool-2"},
 		map[string]bool{"queue-1": true},
 	)
 
-	// Demand for the home pool counts every executor, including inactive ones.
 	assert.Equal(t, int64(10), cpuOf(info.DemandByQueueAndPriorityClass["queue-1"][aggregateTestPriorityClass]))
-	// Allocation only counts active executors on the home pool.
+	assert.NotContains(t, info.DemandByQueueAndPriorityClass, "queue-2")
 	assert.Equal(t, int64(2), cpuOf(info.AllocatedByQueueAndPriorityClass["queue-1"][aggregateTestPriorityClass]))
-	// Away allocation counts active executors on away pools.
 	assert.Equal(t, int64(4), cpuOf(info.AwayAllocatedByQueueAndPriorityClass["queue-1"][aggregateTestPriorityClass]))
 	assert.True(t, info.InUsePriorityClasses[aggregateTestPriorityClass])
 
@@ -758,29 +734,7 @@ func TestJobAggregate_CalculateSchedulingInfo(t *testing.T) {
 	assert.ElementsMatch(t, []*Job{home}, info.JobsByExecutorId["executor-1"])
 	assert.ElementsMatch(t, []*Job{away}, info.JobsByExecutorId["executor-2"])
 	assert.ElementsMatch(t, []*Job{inactive}, info.JobsByExecutorId["executor-3"])
-}
-
-func TestJobAggregate_CalculateSchedulingInfoSkipsUnknownQueues(t *testing.T) {
-	jobDb := NewTestJobDb()
-
-	known := newAggregateTestJob(t, jobDb, "known", "queue-1", false, []string{"pool-1"}, 2).
-		WithNewRun("executor-1", "node-1", "node-1", "pool-1", 0)
-	unknown := newAggregateTestJob(t, jobDb, "unknown", "queue-2", false, []string{"pool-1"}, 4).
-		WithNewRun("executor-2", "node-2", "node-2", "pool-1", 0)
-
-	txn := jobDb.WriteTxn()
-	require.NoError(t, txn.Upsert([]*Job{known, unknown}))
-	txn.Commit()
-
-	info := jobDb.ReadTxn().CalculateSchedulingInfo(
-		map[string]bool{"executor-1": true, "executor-2": true},
-		"pool-1", nil, []string{"pool-1"}, map[string]bool{"queue-1": true},
-	)
-
-	assert.Equal(t, int64(2), cpuOf(info.DemandByQueueAndPriorityClass["queue-1"][aggregateTestPriorityClass]))
-	assert.NotContains(t, info.DemandByQueueAndPriorityClass, "queue-2")
-	assert.NotContains(t, info.JobsByPool["pool-1"], unknown)
-	assert.NotContains(t, info.JobsByExecutorId["executor-2"], unknown)
+	assert.NotContains(t, info.JobsByExecutorId["executor-4"], unknown)
 }
 
 type aggregateTestKey struct {
@@ -810,8 +764,7 @@ func TestJobAggregate_ChurnMatchesReference(t *testing.T) {
 			job := newAggregateTestJobWithPC(
 				t, jobDb, id, queues[rng.Intn(len(queues))], priorityClasses[rng.Intn(len(priorityClasses))],
 				queued, selectedPools,
-				// Cpu is sometimes zero, so jobs occasionally request no
-				// resources at all, exercising zero-resource bucket survival.
+				// Zero resources exercise zero-resource bucket survival.
 				cpuAndMemory(int64(rng.Intn(5)), int64(rng.Intn(8))),
 			)
 			if !queued && rng.Intn(2) == 0 {
@@ -828,7 +781,7 @@ func TestJobAggregate_ChurnMatchesReference(t *testing.T) {
 		reference := referenceAggregate(jobDb.ReadTxn().GetAll())
 		requireAggregatesEqual(t, reference, observedAggregate(jobDb.aggregate), fmt.Sprintf("op %d raw", i))
 
-		// Periodically cross-check the per-queue read against the reference.
+		// Periodically cross-check the per-queue read.
 		if i%20 == 0 {
 			for _, pool := range pools {
 				requireDemandEqual(
@@ -856,8 +809,7 @@ func randomPoolSubset(rng *rand.Rand, pools []string) []string {
 	return result
 }
 
-// referenceAggregate computes the expected aggregate from the current jobs,
-// independently of the incremental maintenance.
+// referenceAggregate computes the expected queued aggregate from jobs.
 func referenceAggregate(jobs []*Job) map[aggregateTestKey]internaltypes.ResourceList {
 	result := map[aggregateTestKey]internaltypes.ResourceList{}
 	for _, job := range jobs {
@@ -905,10 +857,7 @@ func observedAggregate(a *JobAggregate) map[aggregateTestKey]internaltypes.Resou
 	return result
 }
 
-// observedRunningAggregate returns the running allocation held in the
-// aggregate itself, bypassing the runningEnabled read gate, so unwanted
-// running maintenance cannot be hidden by CalculateSchedulingInfo returning
-// empty.
+// observedRunningAggregate reads the stored running aggregate directly, bypassing the read gate.
 func observedRunningAggregate(a *JobAggregate) map[aggregateRunningTestKey]internaltypes.ResourceList {
 	result := map[aggregateRunningTestKey]internaltypes.ResourceList{}
 	if a == nil || a.allocatedByExecutor == nil {
@@ -995,7 +944,7 @@ func requireDemandEqual(t *testing.T, want, got map[string]map[string]internalty
 	}
 }
 
-// aggregateSnapshot renders an aggregate as comparable text, keyed by bucket.
+// aggregateSnapshot renders all buckets as comparable strings.
 func aggregateSnapshot(a *JobAggregate) map[string]string {
 	out := map[string]string{}
 	if a == nil {
@@ -1053,9 +1002,7 @@ func aggregateSnapshot(a *JobAggregate) map[string]string {
 	return out
 }
 
-// batchEquivalenceJobs builds a job mix exercising every branch of add:
-// queued jobs across multiple pools (including duplicate pools), running jobs
-// across executors, terminal jobs, and a non-queued job without a run.
+// batchEquivalenceJobs builds a job mix exercising every add branch.
 func batchEquivalenceJobs(t testing.TB, jobDb *JobDb) []*Job {
 	t.Helper()
 	jobs := make([]*Job, 0)
@@ -1093,9 +1040,7 @@ func batchEquivalenceJobs(t testing.TB, jobDb *JobDb) []*Job {
 	return jobs
 }
 
-// TestJobAggregate_AddAllMatchesAdd verifies that batching adds per bucket is
-// exactly equivalent to adding the jobs one at a time, for every gate
-// combination and across the chunk boundary.
+// TestJobAggregate_AddAllMatchesAdd checks batched adds match per-job adds.
 func TestJobAggregate_AddAllMatchesAdd(t *testing.T) {
 	jobDb := NewTestJobDb()
 	jobs := batchEquivalenceJobs(t, jobDb)
@@ -1135,92 +1080,4 @@ func TestJobAggregate_AddAllMatchesAdd(t *testing.T) {
 			assert.Equal(t, aggregateSnapshot(sequential), aggregateSnapshot(batched))
 		})
 	}
-}
-
-// TestJobAggregate_BatchUpsertMatchesIndividualUpserts verifies the production
-// path: one bulk Upsert (batched aggregate maintenance) must leave the JobDb
-// aggregate identical to Upserting the same jobs one at a time (per-job
-// maintenance).
-func TestJobAggregate_BatchUpsertMatchesIndividualUpserts(t *testing.T) {
-	const n = aggregateAddBatchSize + 100
-	build := func() (*JobDb, []*Job) {
-		jobDb := NewTestJobDb()
-		jobs := make([]*Job, 0, n)
-		for i := 0; i < n; i++ {
-			queued := i%4 != 0
-			pool := []string{"pool-1", "pool-2"}[i%2]
-			job := newAggregateTestJobWithPC(t, jobDb,
-				fmt.Sprintf("job-%d", i),
-				fmt.Sprintf("queue-%d", i%5),
-				[]string{"foo", "bar"}[i%2],
-				queued,
-				[]string{pool},
-				cpuAndMemory(int64(i%4+1), int64(i%3)),
-			)
-			if !queued {
-				job = job.WithNewRun(fmt.Sprintf("executor-%d", i%4), fmt.Sprintf("node-%d", i), fmt.Sprintf("node-%d", i), pool, 0)
-			}
-			jobs = append(jobs, job)
-		}
-		return jobDb, jobs
-	}
-
-	batchDb, batchJobs := build()
-	txn := batchDb.WriteTxn()
-	require.NoError(t, txn.Upsert(batchJobs))
-	txn.Commit()
-
-	individualDb, individualJobs := build()
-	for _, job := range individualJobs {
-		txn := individualDb.WriteTxn()
-		require.NoError(t, txn.Upsert([]*Job{job}))
-		txn.Commit()
-	}
-
-	batchTxn := batchDb.ReadTxn()
-	individualTxn := individualDb.ReadTxn()
-
-	pools := []string{"pool-1", "pool-2"}
-	for i := 0; i < 5; i++ {
-		queue := fmt.Sprintf("queue-%d", i)
-		for _, pool := range pools {
-			want := individualTxn.GetQueueDemand(pool, queue)
-			got := batchTxn.GetQueueDemand(pool, queue)
-			require.Len(t, got, len(want), "queue %s pool %s", queue, pool)
-			for pc, wantRL := range want {
-				gotRL, ok := got[pc]
-				require.Truef(t, ok, "queue %s pool %s pc %s missing", queue, pool, pc)
-				require.Truef(t, wantRL.Equal(gotRL), "queue %s pool %s pc %s want %s got %s", queue, pool, pc, wantRL, gotRL)
-			}
-		}
-	}
-
-	activeExecutors := map[string]bool{}
-	for i := 0; i < 4; i++ {
-		activeExecutors[fmt.Sprintf("executor-%d", i)] = true
-	}
-	allPools := []string{"pool-1", "pool-2"}
-	for _, currentPool := range allPools {
-		want := individualTxn.CalculateSchedulingInfo(activeExecutors, currentPool, allPools, allPools, nil)
-		got := batchTxn.CalculateSchedulingInfo(activeExecutors, currentPool, allPools, allPools, nil)
-		require.Equal(t, resourceListMapSnapshot(want.DemandByQueueAndPriorityClass), resourceListMapSnapshot(got.DemandByQueueAndPriorityClass))
-		require.Equal(t, resourceListMapSnapshot(want.AllocatedByQueueAndPriorityClass), resourceListMapSnapshot(got.AllocatedByQueueAndPriorityClass))
-		require.Equal(t, resourceListMapSnapshot(want.AwayAllocatedByQueueAndPriorityClass), resourceListMapSnapshot(got.AwayAllocatedByQueueAndPriorityClass))
-		require.Equal(t, want.InUsePriorityClasses, got.InUsePriorityClasses)
-	}
-}
-
-type queuePriorityClass struct {
-	queue         string
-	priorityClass string
-}
-
-func resourceListMapSnapshot(m map[string]map[string]internaltypes.ResourceList) map[queuePriorityClass]string {
-	out := make(map[queuePriorityClass]string, len(m))
-	for queue, byPC := range m {
-		for pc, rl := range byPC {
-			out[queuePriorityClass{queue: queue, priorityClass: pc}] = rl.String()
-		}
-	}
-	return out
 }

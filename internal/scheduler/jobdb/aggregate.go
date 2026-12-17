@@ -7,49 +7,29 @@ import (
 	"github.com/armadaproject/armada/internal/scheduler/internaltypes"
 )
 
-// SchedulingInfo is the per-pool running scheduling information derived from the
-// JobDb aggregate and the set of leased jobs. It mirrors the running half of
-// what the scheduler computes by scanning leased jobs (see
-// calculateJobSchedulingInfo in the scheduling package).
+// SchedulingInfo is running scheduling information derived from the aggregate.
 type SchedulingInfo struct {
-	// Leased jobs by executor, restricted to the pools relevant to the round.
-	JobsByExecutorId map[string][]*Job
-	// Leased jobs by pool.
-	JobsByPool map[string][]*Job
-	// Running demand by queue, then priority class, for the current pool.
-	DemandByQueueAndPriorityClass map[string]map[string]internaltypes.ResourceList
-	// Allocation by queue, then priority class, for the current pool on active
-	// executors.
-	AllocatedByQueueAndPriorityClass map[string]map[string]internaltypes.ResourceList
-	// Away allocation by queue, then priority class, on active executors.
+	JobsByExecutorId                     map[string][]*Job
+	JobsByPool                           map[string][]*Job
+	DemandByQueueAndPriorityClass        map[string]map[string]internaltypes.ResourceList
+	AllocatedByQueueAndPriorityClass     map[string]map[string]internaltypes.ResourceList
 	AwayAllocatedByQueueAndPriorityClass map[string]map[string]internaltypes.ResourceList
-	// Priority classes used by any leased job.
-	InUsePriorityClasses map[string]bool
+	InUsePriorityClasses                 map[string]bool
 }
 
-// JobAggregate maintains an incrementally updated aggregate of the active jobs
-// in the JobDb so the scheduler can read queued demand and running demand
-// without scanning every job.
+// JobAggregate incrementally tracks queued and running demand for the JobDb.
 type JobAggregate struct {
-	// queuedEnabled and runningEnabled gate maintenance of the queued and running
-	// aggregates independently. When both are false the aggregate stays empty
-	// and no per-job maintenance is done.
+	// queuedEnabled and runningEnabled gate maintenance of each aggregate.
 	queuedEnabled  bool
 	runningEnabled bool
 	// Queued demand by pool, then queue, then priority class.
 	queuedDemand *immutable.Map[string, *immutable.Map[string, *immutable.Map[string, *aggregateBucket]]]
-	// Allocation by pool, then executor, then queue, then priority class. Running
-	// demand and in-use priority classes are derived from this.
+	// Running demand by pool, then executor, then queue, then priority class.
 	allocatedByExecutor *immutable.Map[string, *immutable.Map[string, *immutable.Map[string, *immutable.Map[string, *aggregateBucket]]]]
 }
 
-// aggregateBucket is the value of a queue/priority-class bucket: the summed
-// resources of the jobs contributing to it and the number of contributing
-// jobs. The count matters because jobs may request no resources at all (e.g.
-// when respectNodePodLimits is off and minJobResources does not require
-// positive requests): such a job must keep its bucket (with all-zero
-// resources) alive so derived reads still report its queue, priority class and
-// demand. A bucket is pruned only when the last contributing job leaves.
+// aggregateBucket sums resources and the contributing job count for one bucket.
+// The count keeps a bucket alive while a zero-resource job still contributes.
 type aggregateBucket struct {
 	resources internaltypes.ResourceList
 	jobs      int
@@ -62,7 +42,7 @@ func NewJobAggregate() *JobAggregate {
 	}
 }
 
-// add returns a copy of b with rl added and one more contributing job.
+// add returns a copy of b with rl added and one more job.
 func (b *aggregateBucket) add(rl internaltypes.ResourceList) *aggregateBucket {
 	if b == nil {
 		return &aggregateBucket{resources: rl, jobs: 1}
@@ -70,9 +50,6 @@ func (b *aggregateBucket) add(rl internaltypes.ResourceList) *aggregateBucket {
 	return &aggregateBucket{resources: b.resources.Add(rl), jobs: b.jobs + 1}
 }
 
-// merge returns a copy of b combined with other. Both the summed resources and
-// the contributing job counts add, so merging per-bucket totals accumulated
-// from a batch is equivalent to adding each job individually.
 func (b *aggregateBucket) merge(other *aggregateBucket) *aggregateBucket {
 	if b == nil {
 		return other
@@ -83,13 +60,22 @@ func (b *aggregateBucket) merge(other *aggregateBucket) *aggregateBucket {
 	return &aggregateBucket{resources: b.resources.Add(other.resources), jobs: b.jobs + other.jobs}
 }
 
-// subtract returns a copy of b with rl and one contributing job removed. The
-// caller prunes the bucket when the returned bucket has no remaining jobs.
-func (b *aggregateBucket) subtract(rl internaltypes.ResourceList) *aggregateBucket {
+// subtract returns a copy of b with rl and one job removed, or false on an
+// invariant violation.
+func (b *aggregateBucket) subtract(rl internaltypes.ResourceList) (*aggregateBucket, bool) {
 	if b == nil {
-		return nil
+		return nil, false
 	}
-	return &aggregateBucket{resources: b.resources.Subtract(rl), jobs: b.jobs - 1}
+	remaining := &aggregateBucket{resources: b.resources.Subtract(rl), jobs: b.jobs - 1}
+	if remaining.resources.HasNegativeValues() {
+		recordAggregateInvariantViolation("remove_negative_remaining")
+		return nil, false
+	}
+	if remaining.jobs < 0 {
+		recordAggregateInvariantViolation("remove_negative_job_count")
+		return nil, false
+	}
+	return remaining, true
 }
 
 // SetEnabled toggles queued and running aggregate maintenance independently.
@@ -103,8 +89,7 @@ func (a *JobAggregate) enabled() bool {
 	return a.queuedEnabled || a.runningEnabled
 }
 
-// Clone returns a copy of the aggregate for use by a write transaction. The copy
-// shares the current state; changes to it are not visible until committed.
+// Clone returns a copy of the aggregate for use by a write transaction.
 func (a *JobAggregate) Clone() *JobAggregate {
 	if a == nil {
 		return NewJobAggregate()
@@ -117,11 +102,7 @@ func (a *JobAggregate) Clone() *JobAggregate {
 	}
 }
 
-// add incorporates job into the aggregate. Jobs that are in a terminal state are
-// ignored. Queued jobs contribute queued demand for every pool they are eligible
-// for (when queued maintenance is on); leased (running) jobs contribute running
-// demand and allocation for the pool and executor of their current run (when
-// running maintenance is on).
+// add incorporates job into the enabled queued or running aggregate.
 func (a *JobAggregate) add(job *Job) {
 	if a == nil || job == nil || job.InTerminalState() {
 		return
@@ -137,8 +118,7 @@ func (a *JobAggregate) add(job *Job) {
 	}
 }
 
-// aggregateAddBatchSize bounds the temporary per-bucket maps built by addAll,
-// so batching a very large upsert cannot grow memory with the batch size.
+// aggregateAddBatchSize bounds the temporary maps used by addAll.
 const aggregateAddBatchSize = 4096
 
 type queuedAggregateKey struct {
@@ -154,21 +134,13 @@ type runningAggregateKey struct {
 	priorityClass string
 }
 
-// addAll incorporates jobs into the aggregate using one immutable-map update
-// per distinct bucket instead of one per job.
-//
-// Adding jobs to a bucket is associative and commutative: both the resources
-// and the contributing job count are summed. Accumulating per-bucket totals
-// and merging them therefore produces exactly the same aggregate as calling
-// add once per job, but avoids copying the immutable trie for every job.
-// This matters most at scheduler startup, where the whole JobDb is built by a
-// single Upsert.
+// addAll batches adds per bucket so each immutable map is updated once per
+// bucket instead of once per job. Results match calling add for each job.
 func (a *JobAggregate) addAll(jobs []*Job) {
 	if a == nil || len(jobs) == 0 || (!a.queuedEnabled && !a.runningEnabled) {
 		return
 	}
 	if len(jobs) == 1 {
-		// Avoid the temporary maps for the common small-batch case.
 		a.add(jobs[0])
 		return
 	}
@@ -232,7 +204,6 @@ func (a *JobAggregate) addBatch(jobs []*Job) {
 	a.applyRunningBatch(running)
 }
 
-// applyQueuedBatch merges per-bucket totals into the queued-demand aggregate.
 func (a *JobAggregate) applyQueuedBatch(batch map[queuedAggregateKey]*aggregateBucket) {
 	for key, bucket := range batch {
 		poolMap, _ := a.queuedDemand.Get(key.pool)
@@ -248,7 +219,6 @@ func (a *JobAggregate) applyQueuedBatch(batch map[queuedAggregateKey]*aggregateB
 	}
 }
 
-// applyRunningBatch merges per-bucket totals into the running-allocation aggregate.
 func (a *JobAggregate) applyRunningBatch(batch map[runningAggregateKey]*aggregateBucket) {
 	for key, bucket := range batch {
 		poolMap, _ := a.allocatedByExecutor.Get(key.pool)
@@ -269,8 +239,7 @@ func (a *JobAggregate) applyRunningBatch(batch map[runningAggregateKey]*aggregat
 	}
 }
 
-// remove removes job from the aggregate. The job must be in the same state as
-// when it was added; any inconsistency is reported as an invariant violation.
+// remove removes job from the aggregate.
 func (a *JobAggregate) remove(job *Job) {
 	if a == nil || job == nil || job.InTerminalState() {
 		return
@@ -332,13 +301,8 @@ func (a *JobAggregate) removeQueued(job *Job) {
 			recordAggregateInvariantViolation("remove_missing_priority_class")
 			continue
 		}
-		remaining := current.subtract(req)
-		if remaining.resources.HasNegativeValues() {
-			recordAggregateInvariantViolation("remove_negative_remaining")
-			continue
-		}
-		if remaining.jobs < 0 {
-			recordAggregateInvariantViolation("remove_negative_job_count")
+		remaining, ok := current.subtract(req)
+		if !ok {
 			continue
 		}
 		if remaining.jobs == 0 {
@@ -374,7 +338,13 @@ func (a *JobAggregate) addLeased(job *Job, run *JobRun) {
 	if executorMap == nil {
 		executorMap = immutable.NewMap[string, *immutable.Map[string, *aggregateBucket]](nil)
 	}
-	a.allocatedByExecutor = a.allocatedByExecutor.Set(pool, poolMap.Set(executor, addQueuePriority(executorMap, queue, pc, req)))
+	queueMap, _ := executorMap.Get(queue)
+	if queueMap == nil {
+		queueMap = immutable.NewMap[string, *aggregateBucket](nil)
+	}
+	current, _ := queueMap.Get(pc)
+	executorMap = executorMap.Set(queue, queueMap.Set(pc, current.add(req)))
+	a.allocatedByExecutor = a.allocatedByExecutor.Set(pool, poolMap.Set(executor, executorMap))
 }
 
 func (a *JobAggregate) removeLeased(job *Job, run *JobRun) {
@@ -411,8 +381,7 @@ func (a *JobAggregate) removeLeased(job *Job, run *JobRun) {
 }
 
 // getQueueDemand returns queued demand for the given pool and queue by priority
-// class. It does not know about cordoned queues; callers decide whether to
-// query a queue at all.
+// class.
 func (a *JobAggregate) getQueueDemand(pool string, queue string) map[string]internaltypes.ResourceList {
 	if a == nil || a.queuedDemand == nil {
 		return map[string]internaltypes.ResourceList{}
@@ -434,26 +403,6 @@ func (a *JobAggregate) getQueueDemand(pool string, queue string) map[string]inte
 	return demand
 }
 
-// addQueuePriority adds req to the priority-class bucket of queue in a
-// queue -> priority class -> bucket map.
-func addQueuePriority(
-	m *immutable.Map[string, *immutable.Map[string, *aggregateBucket]],
-	queue string,
-	pc string,
-	req internaltypes.ResourceList,
-) *immutable.Map[string, *immutable.Map[string, *aggregateBucket]] {
-	queueMap, _ := m.Get(queue)
-	if queueMap == nil {
-		queueMap = immutable.NewMap[string, *aggregateBucket](nil)
-	}
-	current, _ := queueMap.Get(pc)
-	return m.Set(queue, queueMap.Set(pc, current.add(req)))
-}
-
-// subQueuePriority removes req from the priority-class bucket of queue in a
-// queue -> priority class -> bucket map, pruning buckets with no remaining
-// jobs. The second return value is false if the bucket was missing or
-// inconsistent, in which case an invariant violation is recorded.
 func subQueuePriority(
 	m *immutable.Map[string, *immutable.Map[string, *aggregateBucket]],
 	queue string,
@@ -470,13 +419,8 @@ func subQueuePriority(
 		recordAggregateInvariantViolation("remove_missing_priority_class")
 		return m, false
 	}
-	remaining := current.subtract(req)
-	if remaining.resources.HasNegativeValues() {
-		recordAggregateInvariantViolation("remove_negative_remaining")
-		return m, false
-	}
-	if remaining.jobs < 0 {
-		recordAggregateInvariantViolation("remove_negative_job_count")
+	remaining, ok := current.subtract(req)
+	if !ok {
 		return m, false
 	}
 	if remaining.jobs == 0 {
@@ -490,8 +434,6 @@ func subQueuePriority(
 	return m.Set(queue, queueMap), true
 }
 
-// addResource adds rl to the priority-class bucket of queue in a
-// queue -> priority class -> resources map.
 func addResource(dst map[string]map[string]internaltypes.ResourceList, queue string, pc string, rl internaltypes.ResourceList) {
 	byPriorityClass, ok := dst[queue]
 	if !ok {
@@ -499,11 +441,4 @@ func addResource(dst map[string]map[string]internaltypes.ResourceList, queue str
 		dst[queue] = byPriorityClass
 	}
 	byPriorityClass[pc] = byPriorityClass[pc].Add(rl)
-}
-
-func queueKnown(knownQueues map[string]bool, queue string) bool {
-	if knownQueues == nil {
-		return true
-	}
-	return knownQueues[queue]
 }
