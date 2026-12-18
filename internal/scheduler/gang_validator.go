@@ -87,7 +87,11 @@ func (g *GangValidator) validateGang(txn *jobdb.Txn, key *gangKey, gangJobs []*j
 
 	// Validate all gang members are queued and have consistent priority class
 	representativeJob := allGangMembersInDb[0]
+	earliestSubmitted := representativeJob.Created()
 	for _, gangJob := range allGangMembersInDb {
+		if g.incompleteGangTimeout > 0 {
+			earliestSubmitted = min(earliestSubmitted, gangJob.Created())
+		}
 		if !gangJob.Queued() {
 			reason := fmt.Sprintf("cannot submit to gang that has running jobs - example running job %s", gangJob.Id())
 			return false, reason, nil
