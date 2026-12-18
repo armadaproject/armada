@@ -101,7 +101,9 @@ func TestReportSchedulerResult_ReportsCategory(t *testing.T) {
 		internaltypes.NewNodeTaint(v1.Taint{Key: "example.com/z"}, "platform", false),
 		internaltypes.NewNodeTaint(v1.Taint{Key: "example.com/a"}, "maintenance", false),
 	})
-	require.NoError(t, nodeDb.Upsert(node))
+	nodeDbTxn := nodeDb.WriteTxn()
+	require.NoError(t, nodeDbTxn.Upsert(node))
+	nodeDbTxn.Commit()
 
 	m := newCycleMetrics(pulsarutils.NoOpPublisher[*metricevents.Event]{}, "")
 	m.ReportSchedulerResult(armadacontext.Background(), scheduling.SchedulerResult{
