@@ -28,18 +28,21 @@ var JobStateMap = map[int16]api.JobState{
 	lookout.JobRejectedOrdinal:  api.JobState_REJECTED,
 }
 
-// JobRunStateMap is a mapping between database state and api Job Run states
+// JobRunStateMap is a mapping between database state and api Job Run states. It has every state that Lookout records for
+// a run, as a run in a state that is not here is reported as RUN_STATE_UNKNOWN.
 var JobRunStateMap = map[int16]api.JobRunState{
-	lookout.JobRunLeasedOrdinal:    api.JobRunState_RUN_STATE_LEASED,
-	lookout.JobRunPendingOrdinal:   api.JobRunState_RUN_STATE_PENDING,
-	lookout.JobRunRunningOrdinal:   api.JobRunState_RUN_STATE_RUNNING,
-	lookout.JobRunSucceededOrdinal: api.JobRunState_RUN_STATE_SUCCEEDED,
-	lookout.JobRunFailedOrdinal:    api.JobRunState_RUN_STATE_FAILED,
-	// Lookout seems to have no concept of cancelling runs!
-	// lookout.JobRunC:               api.JobRunState_RUN_STATE_CANCELLED,
-	lookout.JobRunPreemptedOrdinal:     api.JobRunState_RUN_STATE_PREEMPTED,
-	lookout.JobRunLeaseExpiredOrdinal:  api.JobRunState_RUN_STATE_LEASE_EXPIRED,
-	lookout.JobRunLeaseReturnedOrdinal: api.JobRunState_RUNS_STATE_LEASE_RETURNED,
+	lookout.JobRunLeasedOrdinal:           api.JobRunState_RUN_STATE_LEASED,
+	lookout.JobRunPendingOrdinal:          api.JobRunState_RUN_STATE_PENDING,
+	lookout.JobRunRunningOrdinal:          api.JobRunState_RUN_STATE_RUNNING,
+	lookout.JobRunSucceededOrdinal:        api.JobRunState_RUN_STATE_SUCCEEDED,
+	lookout.JobRunFailedOrdinal:           api.JobRunState_RUN_STATE_FAILED,
+	lookout.JobRunCancelledOrdinal:        api.JobRunState_RUN_STATE_CANCELLED,
+	lookout.JobRunPreemptedOrdinal:        api.JobRunState_RUN_STATE_PREEMPTED,
+	lookout.JobRunLeaseExpiredOrdinal:     api.JobRunState_RUN_STATE_LEASE_EXPIRED,
+	lookout.JobRunLeaseReturnedOrdinal:    api.JobRunState_RUNS_STATE_LEASE_RETURNED,
+	lookout.JobRunTerminatedOrdinal:       api.JobRunState_RUN_STATE_TERMINATED,
+	lookout.JobRunUnableToScheduleOrdinal: api.JobRunState_RUN_STATE_UNABLE_TO_SCHEDULE,
+	lookout.JobRunMaxRunsExceededOrdinal:  api.JobRunState_RUN_STATE_MAX_RUNS_EXCEEDED,
 }
 
 type QueryApi struct {
@@ -80,7 +83,9 @@ func (q *QueryApi) GetJobDetails(ctx context.Context, req *api.JobDetailsRequest
 		decompressor := q.decompressorFactory()
 		for _, row := range resultRows {
 			var jobSpec *api.Job = nil
-			if req.ExpandJobSpec {
+			// A job that has no job spec stored has none to give, which is not a reason to fail the request for the
+			// jobs that it was made for: nothing can be decompressed from nothing.
+			if req.ExpandJobSpec && len(row.JobSpec) > 0 {
 				jobSpec, err = protoutil.DecompressAndUnmarshall[*api.Job](row.JobSpec, &api.Job{}, decompressor)
 				if err != nil {
 					return err

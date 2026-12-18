@@ -2438,6 +2438,10 @@ pub enum JobRunState {
     RunStateCancelled = 7,
     RunStateLeaseExpired = 8,
     RunsStateLeaseReturned = 9,
+    /// The rest are states that Lookout records for a run, and that a run could not be told from UNKNOWN by.
+    RunStateTerminated = 10,
+    RunStateUnableToSchedule = 11,
+    RunStateMaxRunsExceeded = 12,
 }
 impl JobRunState {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -2456,6 +2460,9 @@ impl JobRunState {
             Self::RunStateCancelled => "RUN_STATE_CANCELLED",
             Self::RunStateLeaseExpired => "RUN_STATE_LEASE_EXPIRED",
             Self::RunsStateLeaseReturned => "RUNS_STATE_LEASE_RETURNED",
+            Self::RunStateTerminated => "RUN_STATE_TERMINATED",
+            Self::RunStateUnableToSchedule => "RUN_STATE_UNABLE_TO_SCHEDULE",
+            Self::RunStateMaxRunsExceeded => "RUN_STATE_MAX_RUNS_EXCEEDED",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -2471,6 +2478,9 @@ impl JobRunState {
             "RUN_STATE_CANCELLED" => Some(Self::RunStateCancelled),
             "RUN_STATE_LEASE_EXPIRED" => Some(Self::RunStateLeaseExpired),
             "RUNS_STATE_LEASE_RETURNED" => Some(Self::RunsStateLeaseReturned),
+            "RUN_STATE_TERMINATED" => Some(Self::RunStateTerminated),
+            "RUN_STATE_UNABLE_TO_SCHEDULE" => Some(Self::RunStateUnableToSchedule),
+            "RUN_STATE_MAX_RUNS_EXCEEDED" => Some(Self::RunStateMaxRunsExceeded),
             _ => None,
         }
     }

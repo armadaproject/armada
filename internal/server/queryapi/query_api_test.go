@@ -564,3 +564,47 @@ func newJobRunDetails(jobId string, runId string, state api.JobRunState, leased 
 		IngressAddresses: ingressAddresses,
 	}
 }
+
+// A state that Lookout records and the API has no state for is reported as unknown, which a client cannot tell from a
+// state that nobody has heard of. So when Lookout gets a state, the API has to as well, and this fails until it does.
+func TestEveryRunStateLookoutRecordsHasOneInTheApi(t *testing.T) {
+	for ordinal, name := range lookout.JobRunStateMap {
+		state, ok := JobRunStateMap[int16(ordinal)]
+		assert.True(t, ok, "Lookout has the run state %s (%d), which the API has no state for", name, ordinal)
+		assert.NotEqual(t, api.JobRunState_RUN_STATE_UNKNOWN, state, "run state %s", name)
+	}
+}
+
+func TestEveryJobStateLookoutRecordsHasOneInTheApi(t *testing.T) {
+	for ordinal, name := range lookout.JobStateMap {
+		state, ok := JobStateMap[int16(ordinal)]
+		assert.True(t, ok, "Lookout has the job state %s (%d), which the API has no state for", name, ordinal)
+		assert.NotEqual(t, api.JobState_UNKNOWN, state, "job state %s", name)
+	}
+}
+
+// A job that has no job spec stored, such as one whose spec was never kept, is still a job that can be had, without the
+// spec. Asking for the specs of several jobs does not fail for the one that has none.
+func TestGetJobDetails_AJobWithNoJobSpecIsReturnedWithoutIt(t *testing.T) {
+	compressor, err := compress.NewZlibCompressor(0)
+	require.NoError(t, err)
+	withSpec := newJob("has-spec", lookout.JobQueuedOrdinal, "")
+	withSpec.JobSpec = protoutil.MustMarshallAndCompress(&api.Job{Id: "has-spec", JobSetId: "set-1", Queue: "q1"}, compressor)
+	withoutSpec := newJob("no-spec", lookout.JobRejectedOrdinal, "") // JobSpec is empty
+
+	ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 30*time.Second)
+	defer cancel()
+	require.NoError(t, lookout.WithLookoutDb(func(db *pgxpool.Pool) error {
+		jobs := []database.Job{withSpec, withoutSpec}
+		require.NoError(t, dbcommon.UpsertPartitionedWithTransaction(ctx, db, "job", []string{"job_id"}, jobs))
+		queryApi := New(db, defaultMaxQueryItems, func() compress.Decompressor { return compress.NewZlibDecompressor() })
+
+		resp, err := queryApi.GetJobDetails(ctx, &api.JobDetailsRequest{JobIds: []string{"has-spec", "no-spec"}, ExpandJobSpec: true})
+
+		require.NoError(t, err)
+		assert.Equal(t, "set-1", resp.JobDetails["has-spec"].JobSpec.JobSetId)
+		require.Contains(t, resp.JobDetails, "no-spec")
+		assert.Nil(t, resp.JobDetails["no-spec"].JobSpec)
+		return nil
+	}))
+}
