@@ -600,6 +600,96 @@ func TestConvertJobError(t *testing.T) {
 	assert.Equal(t, expected, apiEvents)
 }
 
+func TestConvertPreemptionSequence(t *testing.T) {
+	runPreempted := func(retryable bool) *armadaevents.EventSequence_Event {
+		return &armadaevents.EventSequence_Event{
+			Created: baseTimeProto,
+			Event: &armadaevents.EventSequence_Event_JobRunPreempted{
+				JobRunPreempted: &armadaevents.JobRunPreempted{
+					PreemptedJobId: jobId,
+					PreemptedRunId: runId,
+					Reason:         "preempted by a job of a higher priority",
+					Retryable:      retryable,
+				},
+			},
+		}
+	}
+	jobErrors := func(terminal bool) *armadaevents.EventSequence_Event {
+		return &armadaevents.EventSequence_Event{
+			Created: baseTimeProto,
+			Event: &armadaevents.EventSequence_Event_JobErrors{
+				JobErrors: &armadaevents.JobErrors{
+					JobId: jobId,
+					Errors: []*armadaevents.Error{{
+						Terminal:           terminal,
+						FailureCategory:    "preemption",
+						FailureSubcategory: "fairshare",
+						Reason: &armadaevents.Error_JobRunPreemptedError{
+							JobRunPreemptedError: &armadaevents.JobRunPreemptedError{Reason: "preempted by a job of a higher priority"},
+						},
+					}},
+				},
+			},
+		}
+	}
+	preempted := func(retryable bool) *api.EventMessage {
+		return &api.EventMessage{Events: &api.EventMessage_Preempted{Preempted: &api.JobPreemptedEvent{
+			JobId:     jobId,
+			JobSetId:  jobSetName,
+			Queue:     queue,
+			Created:   protoutil.ToTimestamp(baseTime),
+			RunId:     runId,
+			Reason:    "preempted by a job of a higher priority",
+			Requestor: "testUser",
+			Retryable: retryable,
+		}}}
+	}
+	failed := func(retryable bool) *api.EventMessage {
+		return &api.EventMessage{Events: &api.EventMessage_Failed{Failed: &api.JobFailedEvent{
+			JobId:              jobId,
+			JobSetId:           jobSetName,
+			Queue:              queue,
+			Created:            protoutil.ToTimestamp(baseTime),
+			Reason:             "preempted by a job of a higher priority",
+			Cause:              api.Cause_Error,
+			FailureCategory:    "preemption",
+			FailureSubcategory: "fairshare",
+			Retryable:          retryable,
+		}}}
+	}
+
+	tests := map[string]struct {
+		events                         []*armadaevents.EventSequence_Event
+		emitJobFailedEventOnPreemption bool
+		expected                       []*api.EventMessage
+	}{
+		"a preemption that ends the job is not retryable": {
+			events:   []*armadaevents.EventSequence_Event{runPreempted(false), jobErrors(true)},
+			expected: []*api.EventMessage{preempted(false)},
+		},
+		"a preemption that a retry policy retries is retryable": {
+			events:   []*armadaevents.EventSequence_Event{runPreempted(true), jobErrors(false)},
+			expected: []*api.EventMessage{preempted(true)},
+		},
+		"a retried preemption is retryable when its JobErrors is in another message": {
+			events:   []*armadaevents.EventSequence_Event{runPreempted(true)},
+			expected: []*api.EventMessage{preempted(true)},
+		},
+		"a retried preemption with the setting on also gives a retryable JobFailedEvent": {
+			events:                         []*armadaevents.EventSequence_Event{runPreempted(true), jobErrors(false)},
+			emitJobFailedEventOnPreemption: true,
+			expected:                       []*api.EventMessage{preempted(true), failed(true)},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			apiEvents, err := FromEventSequence(toEventSeq(tc.events...), tc.emitJobFailedEventOnPreemption)
+			require.NoError(t, err)
+			assert.Equal(t, tc.expected, apiEvents)
+		})
+	}
+}
+
 func TestConvertJobErrorOnPreemption(t *testing.T) {
 	preemptedError := &armadaevents.Error{
 		Terminal:           true,
