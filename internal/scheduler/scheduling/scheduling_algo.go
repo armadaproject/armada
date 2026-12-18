@@ -198,10 +198,11 @@ func (l *FairSchedulingAlgo) Schedule(
 		}
 		var outcome *PoolSchedulingOutcome
 		var schedulingResult *SchedulingResult
+		var setupTime, processingTime time.Duration
 		if reconciliation.Err() != nil {
 			outcome = reconciliation.Outcome()
 		} else {
-			outcome, schedulingResult, err = l.runPoolSchedulingRound(ctx, pool, txn, executors, shortJobPenalty)
+			outcome, schedulingResult, setupTime, processingTime, err = l.runPoolSchedulingRound(ctx, pool, txn, executors, shortJobPenalty)
 			if err != nil {
 				return nil, observe.Error(span, err)
 			}
@@ -227,6 +228,8 @@ func (l *FairSchedulingAlgo) Schedule(
 			SchedulingResult:     schedulingResult,
 			StartTime:            startTime,
 			EndTime:              endTime,
+			SetupTime:            setupTime,
+			ProcessingTime:       processingTime,
 			Outcome:              *outcome,
 		}
 
@@ -257,19 +260,21 @@ func (l *FairSchedulingAlgo) runPoolSchedulingRound(
 	txn *jobdb.Txn,
 	executors []*schedulerobjects.Executor,
 	shortJobPenalty *ShortJobPenaltySnapshot,
-) (*PoolSchedulingOutcome, *SchedulingResult, error) {
+) (*PoolSchedulingOutcome, *SchedulingResult, time.Duration, time.Duration, error) {
 	select {
 	case <-ctx.Done():
-		return NewPoolSchedulingOutcome(PoolSchedulingTerminationReasonTimeout, fmt.Errorf("scheduling round hit global maximum scheduling duration")), nil, nil
+		return NewPoolSchedulingOutcome(PoolSchedulingTerminationReasonTimeout, fmt.Errorf("scheduling round hit global maximum scheduling duration")), nil, 0, 0, nil
 	default:
 	}
 
 	// It is important to pass the validated executors here
 	// This is because the validation ensures those nodes are inline with the jobs
 	// If we use a different copy of nodes (possibly more to date copy) it may no longer align with the jobs/runs
+	setupStart := time.Now()
 	fsctx, err := l.newFairSchedulingAlgoContext(ctx, txn, executors, pool, shortJobPenalty)
+	setupTime := time.Since(setupStart)
 	if err != nil {
-		return NewPoolSchedulingOutcome(PoolSchedulingTerminationReasonSchedulingDisabled, errors.WithMessagef(err, "failed to create scheduling algo context")), nil, nil
+		return NewPoolSchedulingOutcome(PoolSchedulingTerminationReasonSchedulingDisabled, errors.WithMessagef(err, "failed to create scheduling algo context")), nil, setupTime, 0, nil
 	}
 
 	if fsctx.nodeDb.NumNodes() <= 0 {
@@ -283,21 +288,22 @@ func (l *FairSchedulingAlgo) runPoolSchedulingRound(
 				AdditionalSchedulingInfo: &SchedulingInformation{
 					NodeDb: fsctx.nodeDb,
 				},
-			}, nil
+			}, setupTime, 0, nil
 	}
 
-	start := time.Now()
+	processingStart := time.Now()
 	schedulingResult, sctx, err := l.SchedulePool(ctx, fsctx, pool)
+	processingTime := time.Since(processingStart)
 	if err != nil {
-		ctx.Infof("Scheduled on pool %s in %v - failed with error %s", pool.Name, time.Now().Sub(start), err)
+		ctx.Infof("Scheduled on pool %s in %v - failed with error %s", pool.Name, processingTime, err)
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-			return NewPoolSchedulingOutcome(PoolSchedulingTerminationReasonTimeout, err), nil, nil
+			return NewPoolSchedulingOutcome(PoolSchedulingTerminationReasonTimeout, err), nil, setupTime, processingTime, nil
 		} else if err != nil {
-			return NewPoolSchedulingOutcome(PoolSchedulingTerminationReasonError, errors.WithMessagef(err, "failed scheduling on pool %s", pool.Name)), nil, nil
+			return NewPoolSchedulingOutcome(PoolSchedulingTerminationReasonError, errors.WithMessagef(err, "failed scheduling on pool %s", pool.Name)), nil, setupTime, processingTime, nil
 		}
 	}
 
-	ctx.Infof("Scheduled on pool %s in %v", pool.Name, time.Now().Sub(start))
+	ctx.Infof("Scheduled on pool %s in %v", pool.Name, processingTime)
 	if l.schedulingContextRepository != nil {
 		l.schedulingContextRepository.StoreSchedulingContext(sctx)
 	}
@@ -307,13 +313,13 @@ func (l *FairSchedulingAlgo) runPoolSchedulingRound(
 
 	terminationReason := terminationReasonFromString(sctx.TerminationReason)
 	if err := txn.Upsert(preemptedJobs); err != nil {
-		return nil, nil, err
+		return nil, nil, setupTime, processingTime, err
 	}
 	if err := txn.Upsert(scheduledJobs); err != nil {
-		return nil, nil, err
+		return nil, nil, setupTime, processingTime, err
 	}
 
-	return NewPoolSchedulingOutcome(terminationReason, nil), schedulingResult, nil
+	return NewPoolSchedulingOutcome(terminationReason, nil), schedulingResult, setupTime, processingTime, nil
 }
 
 type FairSchedulingAlgoContext struct {

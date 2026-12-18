@@ -32,6 +32,7 @@ var (
 	poolQueueAndResourceLabels             = []string{poolLabel, queueLabel, resourceLabel}
 	poolQueueHierarchyLabels               = []string{poolLabel, groupLabel, queueLabel, pathRootToGroupLabel, pathGroupToQueueLabel}
 	poolAndOutcomeLabels                   = []string{poolLabel, outcomeLabel, terminationReasonLabel}
+	poolAndStageLabels                     = []string{poolLabel, stageLabel}
 	loopTypeAndOutcomeLabels               = []string{typeLabel, outcomeLabel}
 	nodeLabels                             = []string{poolLabel, nodeLabel, clusterLabel, nodeTypeLabel, resourceLabel, reservationLabel, schedulableLabel, overAllocatedLabel, physicalPoolLabel, capacityClassLabel, scalableUnitLabel, nodeCategoryLabel}
 	defaultType                            = "unknown"
@@ -404,6 +405,7 @@ type cycleMetrics struct {
 	failedJobs              *prometheus.CounterVec
 	poolSchedulingOutcome   *prometheus.CounterVec
 	poolSchedulingCycleTime *prometheus.HistogramVec
+	poolSchedulingStageTime *prometheus.HistogramVec
 	schedulingDuration      prometheus.Histogram
 	scheduleCycleOutcome    *prometheus.CounterVec
 	scheduleCycleTime       prometheus.Histogram
@@ -497,6 +499,15 @@ func newCycleMetrics(publisher pulsarutils.Publisher[*metricevents.Event], scala
 		poolLabels,
 	)
 
+	poolSchedulingStageTime := prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name:    ArmadaSchedulerMetricsPrefix + "pool_scheduling_stage_time",
+			Help:    "Time taken by setup/dataloading and processing/scheduling within a pool cycle.",
+			Buckets: prometheus.ExponentialBuckets(10.0, 1.1, 110),
+		},
+		poolAndStageLabels,
+	)
+
 	submitCheckDuration := prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Name:    ArmadaSchedulerMetricsPrefix + "submit_check_times",
@@ -514,6 +525,7 @@ func newCycleMetrics(publisher pulsarutils.Publisher[*metricevents.Event], scala
 		failedJobs:              failedJobs,
 		poolSchedulingOutcome:   poolSchedulingOutcome,
 		poolSchedulingCycleTime: poolSchedulingCycleTime,
+		poolSchedulingStageTime: poolSchedulingStageTime,
 		schedulingDuration:      schedulingDuration,
 		scheduleCycleTime:       scheduleCycleTime,
 		scheduleCycleOutcome:    scheduleCycleOutcome,
@@ -588,6 +600,13 @@ func (m *cycleMetrics) ReportPoolSchedulingCycleTime(pool string, cycleTime time
 	m.poolSchedulingCycleTime.WithLabelValues(pool).Observe(float64(cycleTime.Milliseconds()))
 }
 
+func (m *cycleMetrics) ReportPoolSchedulingStageTime(pool string, stage string, duration time.Duration) {
+	if duration <= 0 {
+		return
+	}
+	m.poolSchedulingStageTime.WithLabelValues(pool, stage).Observe(float64(duration.Milliseconds()))
+}
+
 func (m *cycleMetrics) ReportSubmitCheckDuration(durations map[string]time.Duration) {
 	for queue, duration := range durations {
 		m.submitCheckDuration.WithLabelValues(queue).Observe(float64(duration) / float64(time.Millisecond))
@@ -602,6 +621,8 @@ func (m *cycleMetrics) ReportSchedulerResult(ctx *armadacontext.Context, result 
 	for _, poolResult := range result.PoolResults {
 		m.ReportPoolSchedulingOutcome(poolResult.Name, poolResult.Outcome)
 		m.ReportPoolSchedulingCycleTime(poolResult.Name, poolResult.GetDuration())
+		m.ReportPoolSchedulingStageTime(poolResult.Name, setupStage, poolResult.SetupTime)
+		m.ReportPoolSchedulingStageTime(poolResult.Name, processingStage, poolResult.ProcessingTime)
 		if poolResult.ReconciliationResult != nil {
 			for _, info := range poolResult.ReconciliationResult.FailedJobs {
 				m.failedJobs.WithLabelValues(poolResult.Name, info.Job.Queue(), info.Job.PriorityClassName(), reconcilerFailureType).Inc()
@@ -782,6 +803,7 @@ func (m *cycleMetrics) describe(ch chan<- *prometheus.Desc) {
 		m.failedJobs.Describe(ch)
 		m.poolSchedulingOutcome.Describe(ch)
 		m.poolSchedulingCycleTime.Describe(ch)
+		m.poolSchedulingStageTime.Describe(ch)
 		m.schedulingDuration.Describe(ch)
 		m.scheduleCycleTime.Describe(ch)
 		m.scheduleCycleOutcome.Describe(ch)
@@ -835,6 +857,7 @@ func (m *cycleMetrics) collect(ch chan<- prometheus.Metric) {
 		m.failedJobs.Collect(ch)
 		m.poolSchedulingOutcome.Collect(ch)
 		m.poolSchedulingCycleTime.Collect(ch)
+		m.poolSchedulingStageTime.Collect(ch)
 		m.schedulingDuration.Collect(ch)
 		m.scheduleCycleTime.Collect(ch)
 		m.scheduleCycleOutcome.Collect(ch)
