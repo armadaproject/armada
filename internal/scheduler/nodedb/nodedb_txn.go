@@ -1,25 +1,27 @@
 package nodedb
 
 import (
-	"github.com/hashicorp/go-memdb"
-
 	"github.com/armadaproject/armada/internal/scheduler/internaltypes"
 	"github.com/armadaproject/armada/internal/scheduler/jobdb"
 	"github.com/armadaproject/armada/internal/scheduler/scheduling/context"
 )
 
-// nodeDbTxn is NodeDb's ReadTxn and WriteTxn: a go-memdb txn bound to the NodeDb that created it.
+// nodeDbTxn is NodeDb's ReadTxn and WriteTxn: a store txn bound to the NodeDb that created it.
+//
+// Note: the scheduled-at priority record (BindJobToNode/GetScheduledAtPriority) is held on
+// NodeDb, not in the store, so it is not scoped to the txn: it is visible before Commit and
+// survives Abort.
 type nodeDbTxn struct {
 	nodeDb *NodeDb
-	txn    *memdb.Txn
+	txn    storeTxn
 }
 
 func (nodeDb *NodeDb) ReadTxn() ReadTxn {
-	return &nodeDbTxn{nodeDb: nodeDb, txn: nodeDb.db.Txn(false)}
+	return &nodeDbTxn{nodeDb: nodeDb, txn: nodeDb.store.readTxn()}
 }
 
 func (nodeDb *NodeDb) WriteTxn() WriteTxn {
-	return &nodeDbTxn{nodeDb: nodeDb, txn: nodeDb.db.Txn(true)}
+	return &nodeDbTxn{nodeDb: nodeDb, txn: nodeDb.store.writeTxn()}
 }
 
 func (t *nodeDbTxn) Commit() { t.txn.Commit() }

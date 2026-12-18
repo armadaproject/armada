@@ -42,7 +42,7 @@ func TestNodesIterator(t *testing.T) {
 			if !assert.NoError(t, err) {
 				return
 			}
-			it, err := NewNodesIterator(nodeDb.db.Txn(false))
+			nodes, err := nodeDb.ReadTxn().GetNodes()
 			if !assert.NoError(t, err) {
 				return
 			}
@@ -63,7 +63,7 @@ func TestNodesIterator(t *testing.T) {
 			}
 
 			actual := make([]int, 0)
-			for node := it.NextNode(); node != nil; node = it.NextNode() {
+			for _, node := range nodes {
 				actual = append(actual, indexById[node.GetId()])
 			}
 
@@ -312,7 +312,7 @@ func TestNodeTypeIterator(t *testing.T) {
 			require.NoError(t, err)
 
 			entries := make([]*internaltypes.Node, len(tc.nodes))
-			txn := nodeDb.db.Txn(true)
+			txn := nodeDb.store.writeTxn()
 			for i, node := range tc.nodes {
 				// Set monotonically increasing node IDs to ensure nodes appear in predictable order.
 				newNodeId := fmt.Sprintf("%d", i)
@@ -337,9 +337,8 @@ func TestNodeTypeIterator(t *testing.T) {
 			}
 			require.NotEqual(t, -1, keyIndex)
 			it, err := NewNodeTypeIterator(
-				nodeDb.db.Txn(false),
+				nodeDb.store.readTxn(),
 				tc.nodeTypeId,
-				nodeIndexName(keyIndex),
 				tc.priority,
 				keyIndex,
 				nodeDb.indexedResources,
@@ -640,7 +639,7 @@ func TestNodeTypesIterator(t *testing.T) {
 			nodeDb, err := newNodeDbWithNodes(nil)
 			require.NoError(t, err)
 
-			txn := nodeDb.db.Txn(true)
+			txn := nodeDb.store.writeTxn()
 			entries := make([]*internaltypes.Node, len(tc.nodes))
 			for i, node := range tc.nodes {
 				// Set monotonically increasing node IDs to ensure nodes appear in predictable order.
@@ -661,9 +660,8 @@ func TestNodeTypesIterator(t *testing.T) {
 				assert.Nil(t, err)
 			}
 			it, err := NewNodeTypesIterator(
-				nodeDb.db.Txn(false),
+				nodeDb.store.readTxn(),
 				tc.nodeTypeIds,
-				nodeDb.indexNameByPriority[tc.priority],
 				tc.priority,
 				nodeDb.keyIndexByPriority[tc.priority],
 				nodeDb.indexedResources,
@@ -723,7 +721,7 @@ func BenchmarkNodeTypeIterator(b *testing.B) {
 	indexedResourceRequests[1] = oneTiB.ScaledValue(0)
 	nodeTypeId := maps.Keys(nodeDb.nodeTypes)[0]
 	var priority int32
-	txn := nodeDb.db.Txn(false)
+	txn := nodeDb.store.readTxn()
 	defer txn.Abort()
 
 	b.ResetTimer()
@@ -731,7 +729,6 @@ func BenchmarkNodeTypeIterator(b *testing.B) {
 		it, err := NewNodeTypeIterator(
 			txn,
 			nodeTypeId,
-			nodeDb.indexNameByPriority[priority],
 			priority,
 			nodeDb.keyIndexByPriority[priority],
 			nodeDb.indexedResources,
@@ -785,7 +782,7 @@ func TestNodeTypesIterator_UrgencyOrdersByNoEvictionView(t *testing.T) {
 	nodeB := withLabel(testfixtures.Test32CpuNode(testfixtures.TestPriorities), "b")
 	nodeB = testfixtures.WithIndexNode(1, testfixtures.WithIdNodes("node-b", []*internaltypes.Node{nodeB})[0])
 
-	txn := nodeDb.db.Txn(true)
+	txn := nodeDb.store.writeTxn()
 	require.NoError(t, nodeDb.createAndInsertWithJobDbJobs(txn, testfixtures.N1Cpu4GiJobs("A", testfixtures.PriorityClass1, 4), nodeA))
 	evictable := testfixtures.N1Cpu4GiJobs("B", testfixtures.PriorityClass1, 12)
 	require.NoError(t, nodeDb.createAndInsertWithJobDbJobs(txn, evictable, nodeB))
@@ -795,7 +792,7 @@ func TestNodeTypesIterator_UrgencyOrdersByNoEvictionView(t *testing.T) {
 	require.NoError(t, err)
 	evictedB, err := nodeDb.evictJobsFromNode(evictable, storedB)
 	require.NoError(t, err)
-	txn = nodeDb.db.Txn(true)
+	txn = nodeDb.store.writeTxn()
 	require.NoError(t, nodeDb.upsert(txn, evictedB))
 	txn.Commit()
 
@@ -817,9 +814,8 @@ func TestNodeTypesIterator_UrgencyOrdersByNoEvictionView(t *testing.T) {
 	}
 
 	it, err := NewNodeTypesIterator(
-		nodeDb.db.Txn(false),
+		nodeDb.store.readTxn(),
 		[]uint64{storedA.GetNodeTypeId(), evictedB.GetNodeTypeId()},
-		nodeDb.urgencyIndexNameByPriority[priority],
 		priority,
 		nodeDb.urgencyKeyIndexByPriority[priority],
 		nodeDb.indexedResources,
