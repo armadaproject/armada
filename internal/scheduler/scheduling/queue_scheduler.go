@@ -45,7 +45,7 @@ func NewQueueScheduler(
 	sctx *schedulercontext.SchedulingContext,
 	constraints schedulerconstraints.SchedulingConstraints,
 	floatingResourceTypes *floatingresources.FloatingResourceTypes,
-	nodeDb nodedb.NodeDb,
+	nodeDb nodedb.NodeRepository,
 	jobIteratorByQueue map[string]JobContextIterator,
 	skipUnsuccessfulSchedulingKeyCheck bool,
 	compareSchedulingPriority bool,

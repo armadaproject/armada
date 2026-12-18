@@ -39,7 +39,7 @@ type PreemptingQueueScheduler struct {
 	preemptCrossPoolJobsFirst        bool
 	protectUncappedAdjustedFairShare bool
 	jobRepo                          jobdb.JobRepository
-	nodeDb                           nodedb.NodeDb
+	nodeDb                           nodedb.NodeRepository
 	optimiserConfig                  *configuration.OptimiserConfig
 	optimiserEnabled                 bool
 	marketConfig                     *configuration.MarketSchedulingConfig
@@ -53,7 +53,7 @@ func NewPreemptingQueueScheduler(
 	floatingResourceTypes *floatingresources.FloatingResourceTypes,
 	config configuration.SchedulingConfig,
 	jobRepo jobdb.JobRepository,
-	nodeDb nodedb.NodeDb,
+	nodeDb nodedb.NodeRepository,
 	optimiserEnabled bool,
 	clk clock.Clock,
 ) *PreemptingQueueScheduler {

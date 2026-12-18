@@ -319,7 +319,7 @@ func (l *FairSchedulingAlgo) runPoolSchedulingRound(
 type FairSchedulingAlgoContext struct {
 	queues            map[string]*api.Queue
 	pool              string
-	nodeDb            nodedb.NodeDb
+	nodeDb            nodedb.NodeRepository
 	schedulingContext *schedulercontext.SchedulingContext
 	Txn               *jobdb.Txn
 }
@@ -856,7 +856,7 @@ func (l *FairSchedulingAlgo) constructNodeDb(
 	currentPoolJobs []*jobdb.Job,
 	otherPoolsJobs []*jobdb.Job,
 	nodes []*internaltypes.Node,
-) (nodedb.NodeDb, error) {
+) (nodedb.NodeRepository, error) {
 	nodeDbConfig := NodeDbIndexConfiguration{
 		IndexedResources:   l.schedulingConfig.IndexedResources,
 		IndexedTaints:      l.schedulingConfig.IndexedTaints,
@@ -884,7 +884,7 @@ func ConstructNodeDb(
 	currentPoolJobs []*jobdb.Job,
 	otherPoolsJobs []*jobdb.Job,
 	nodes []*internaltypes.Node,
-) (nodedb.NodeDb, error) {
+) (nodedb.NodeRepository, error) {
 	nodeDb, err := nodedb.NewNodeDb(
 		priorityClasses,
 		config.IndexedResources,
@@ -1182,7 +1182,7 @@ func (l *FairSchedulingAlgo) updateOptimiserLastRunTime(pool configuration.PoolC
 }
 
 // populateNodeDb adds all the nodes and jobs associated with a particular pool to the nodeDb.
-func populateNodeDb(poolConfig configuration.PoolConfig, nodeDb nodedb.NodeDb, currentPoolJobs []*jobdb.Job, otherPoolsJobs []*jobdb.Job, nodes []*internaltypes.Node) error {
+func populateNodeDb(poolConfig configuration.PoolConfig, nodeDb nodedb.NodeRepository, currentPoolJobs []*jobdb.Job, otherPoolsJobs []*jobdb.Job, nodes []*internaltypes.Node) error {
 	txn := nodeDb.WriteTxn()
 	defer txn.Abort()
 

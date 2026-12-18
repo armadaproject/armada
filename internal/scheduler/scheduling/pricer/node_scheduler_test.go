@@ -348,7 +348,7 @@ func TestSchedule_PreemptsExpectedJobs(t *testing.T) {
 	}
 }
 
-func NewNodeDb(config configuration.SchedulingConfig) (nodedb.NodeDb, error) {
+func NewNodeDb(config configuration.SchedulingConfig) (nodedb.NodeRepository, error) {
 	nodeDb, err := nodedb.NewNodeDb(
 		config.PriorityClasses,
 		config.IndexedResources,

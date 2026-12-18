@@ -50,7 +50,7 @@ type accounting struct {
 	// Map from node id to the pool to which the node belongs.
 	poolByNodeId map[string]string
 	// Separate nodeDb per pool
-	nodeDbByPool map[string]nodedb.NodeDb
+	nodeDbByPool map[string]nodedb.NodeRepository
 	// Allocation by pool for each queue and priority class.
 	// Stored across invocations of the scheduler.
 	allocationByPoolAndQueueAndPriorityClass map[string]map[string]map[string]internaltypes.ResourceList
@@ -179,7 +179,7 @@ func NewSimulator(
 		time:                         epochStart,
 		sink:                         sink,
 		accounting: accounting{
-			nodeDbByPool:                             make(map[string]nodedb.NodeDb),
+			nodeDbByPool:                             make(map[string]nodedb.NodeRepository),
 			poolByNodeId:                             make(map[string]string),
 			allocationByPoolAndQueueAndPriorityClass: make(map[string]map[string]map[string]internaltypes.ResourceList),
 			demandByQueueAndPriorityClass:            make(map[string]map[string]internaltypes.ResourceList),

@@ -18,7 +18,7 @@ type GangScheduler struct {
 	constraints           schedulerconstraints.SchedulingConstraints
 	floatingResourceTypes *floatingresources.FloatingResourceTypes
 	schedulingContext     *context.SchedulingContext
-	nodeDb                nodedb.NodeDb
+	nodeDb                nodedb.NodeRepository
 	// If true, the unsuccessfulSchedulingKeys check is omitted.
 	skipUnsuccessfulSchedulingKeyCheck bool
 }
@@ -27,7 +27,7 @@ func NewGangScheduler(
 	sctx *context.SchedulingContext,
 	constraints schedulerconstraints.SchedulingConstraints,
 	floatingResourceTypes *floatingresources.FloatingResourceTypes,
-	nodeDb nodedb.NodeDb,
+	nodeDb nodedb.NodeRepository,
 	skipUnsuccessfulSchedulingKeyCheck bool,
 ) (*GangScheduler, error) {
 	return &GangScheduler{

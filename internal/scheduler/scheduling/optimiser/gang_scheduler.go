@@ -27,7 +27,7 @@ type GangScheduler interface {
 type FairnessOptimisingGangScheduler struct {
 	nodeScheduler                    NodeScheduler
 	jobDb                            jobdb.JobRepository
-	nodeDb                           nodedb.NodeDb
+	nodeDb                           nodedb.NodeRepository
 	minFairnessImprovementPercentage float64
 	allowGangPreemption              bool
 }
@@ -35,7 +35,7 @@ type FairnessOptimisingGangScheduler struct {
 func NewFairnessOptimisingScheduler(
 	nodeScheduler NodeScheduler,
 	jobDb jobdb.JobRepository,
-	nodeDb nodedb.NodeDb,
+	nodeDb nodedb.NodeRepository,
 	minFairnessImprovementPercentage float64,
 	allowGangPreemption bool,
 ) *FairnessOptimisingGangScheduler {

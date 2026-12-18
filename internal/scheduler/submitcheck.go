@@ -45,7 +45,7 @@ func (d deadline) exceeded(now time.Time) bool {
 }
 
 type schedulerState struct {
-	nodeDbByPool              map[string]nodedb.NodeDb
+	nodeDbByPool              map[string]nodedb.NodeRepository
 	constraintsByPool         map[string]constraints.SchedulingConstraints
 	jobSchedulingResultsCache *lru.Cache
 }
@@ -144,7 +144,7 @@ func (srv *SubmitChecker) updateExecutors(ctx *armadacontext.Context) error {
 		srv.schedulingConfig.PriorityClasses,
 		srv.resourceListFactory)
 
-	nodeDbByPool := map[string]nodedb.NodeDb{}
+	nodeDbByPool := map[string]nodedb.NodeRepository{}
 	constraintsByPool := map[string]constraints.SchedulingConstraints{}
 
 	allNodes := []*internaltypes.Node{}

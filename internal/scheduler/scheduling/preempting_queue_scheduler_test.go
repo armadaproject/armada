@@ -110,7 +110,7 @@ func TestEvict_JobsEvictedInFairshareOrder(t *testing.T) {
 
 	// Read the evicted jobs back in the order they were added to the NodeDb (by index).
 	// This test inspects the memdb implementation's state.
-	evictedJobs, err := nodeDb.(*nodedb.MemDbNodeDb).EvictedJobSchedulingContextsByIndex()
+	evictedJobs, err := nodeDb.(*nodedb.NodeDb).EvictedJobSchedulingContextsByIndex()
 	require.NoError(t, err)
 	var actualQueueOrder []string
 	for _, evicted := range evictedJobs {
@@ -3003,7 +3003,7 @@ func TestPreemptingQueueSchedulerTimeouts(t *testing.T) {
 
 type gangEvictionTestFixture struct {
 	config    configuration.SchedulingConfig
-	nodeDb    nodedb.NodeDb
+	nodeDb    nodedb.NodeRepository
 	sctx      *schedulingcontext.SchedulingContext
 	scheduler *PreemptingQueueScheduler
 	jobDbTxn  *jobdb.Txn

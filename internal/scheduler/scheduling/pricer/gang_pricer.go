@@ -29,13 +29,13 @@ type GangPricingResult struct {
 type GangPricer struct {
 	nodeScheduler NodeScheduler
 	jobDb         jobdb.JobRepository
-	nodeDb        nodedb.NodeDb
+	nodeDb        nodedb.NodeRepository
 }
 
 func NewGangPricer(
 	nodeScheduler NodeScheduler,
 	jobDb jobdb.JobRepository,
-	nodeDb nodedb.NodeDb,
+	nodeDb nodedb.NodeRepository,
 ) *GangPricer {
 	return &GangPricer{
 		nodeScheduler: nodeScheduler,

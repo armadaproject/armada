@@ -374,7 +374,7 @@ func createSctx(t *testing.T, totalResource internaltypes.ResourceList, queues [
 	return sctx
 }
 
-func newNodeDb(config configuration.SchedulingConfig) (nodedb.NodeDb, error) {
+func newNodeDb(config configuration.SchedulingConfig) (nodedb.NodeRepository, error) {
 	nodeDb, err := nodedb.NewNodeDb(
 		config.PriorityClasses,
 		config.IndexedResources,

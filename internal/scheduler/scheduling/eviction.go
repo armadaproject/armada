@@ -17,7 +17,7 @@ import (
 
 type Evictor struct {
 	jobRepo    jobdb.JobRepository
-	nodeDb     nodedb.NodeDb
+	nodeDb     nodedb.NodeRepository
 	nodeFilter func(*armadacontext.Context, *internaltypes.Node) (bool, string)
 	jobFilter  func(*armadacontext.Context, nodedb.ReadTxn, *jobdb.Job) (bool, string)
 }
@@ -78,7 +78,7 @@ func (er *EvictorResult) SummaryString() string {
 
 func NewNodeEvictor(
 	jobRepo jobdb.JobRepository,
-	nodeDb nodedb.NodeDb,
+	nodeDb nodedb.NodeRepository,
 	jobFilter func(*armadacontext.Context, nodedb.ReadTxn, *jobdb.Job) (bool, string),
 ) *Evictor {
 	return &Evictor{
@@ -100,7 +100,7 @@ func NewNodeEvictor(
 // on nodes for which nodeIdsToEvict[nodeId] is true.
 func NewFilteredEvictor(
 	jobRepo jobdb.JobRepository,
-	nodeDb nodedb.NodeDb,
+	nodeDb nodedb.NodeRepository,
 	nodeIdsToEvict map[string]bool,
 	jobIdsToEvict map[string]bool,
 	notEvictReason string,
@@ -131,7 +131,7 @@ func NewFilteredEvictor(
 func NewOversubscribedEvictor(
 	queueChecker queueChecker,
 	jobRepo jobdb.JobRepository,
-	nodeDb nodedb.NodeDb,
+	nodeDb nodedb.NodeRepository,
 ) *Evictor {
 	// Populating overSubscribedPriorities relies on
 	// - nodeFilter being called once before all calls to jobFilter and

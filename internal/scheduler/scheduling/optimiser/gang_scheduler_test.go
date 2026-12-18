@@ -827,7 +827,7 @@ func createSctx(t *testing.T, totalResource internaltypes.ResourceList, queues [
 func assertExpectedNodeUpdates(
 	t *testing.T, gctx *context.GangSchedulingContext,
 	preemptedJobs []*context.JobSchedulingContext,
-	nodeDb nodedb.NodeDb, originalNodeStates []*internaltypes.Node,
+	nodeDb nodedb.NodeRepository, originalNodeStates []*internaltypes.Node,
 	expectedScheduledNodes []*internaltypes.Node,
 ) {
 	preemptedJobsByNodeId := armadaslices.MapAndGroupByFuncs(preemptedJobs, func(jctx *context.JobSchedulingContext) string {

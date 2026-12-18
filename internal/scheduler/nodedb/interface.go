@@ -8,8 +8,8 @@ import (
 	"github.com/armadaproject/armada/internal/scheduler/scheduling/context"
 )
 
-// A NodeDb is not guaranteed safe for concurrent use. Use it from one goroutine and at most one transaction at a time
-type NodeDb interface {
+// A NodeRepository is not guaranteed safe for concurrent use. Use it from one goroutine and at most one transaction at a time
+type NodeRepository interface {
 	ReadTxn() ReadTxn
 	WriteTxn() WriteTxn
 

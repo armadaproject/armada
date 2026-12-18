@@ -979,7 +979,7 @@ func TestQueueScheduler_SkipsPreemptedCandidate(t *testing.T) {
 	require.Equal(t, jobs[1].Id(), result.ScheduledJobs[0].JobId)
 }
 
-func NewNodeDb(config configuration.SchedulingConfig, stringInterner *stringinterner.StringInterner) (nodedb.NodeDb, error) {
+func NewNodeDb(config configuration.SchedulingConfig, stringInterner *stringinterner.StringInterner) (nodedb.NodeRepository, error) {
 	nodeDb, err := nodedb.NewNodeDb(
 		config.PriorityClasses,
 		config.IndexedResources,
@@ -1165,7 +1165,7 @@ func TestQueueCandidateGangIteratorPQ_Ordering_SchedulingPriority(t *testing.T) 
 
 type timeoutTestSetup struct {
 	config      configuration.SchedulingConfig
-	nodeDb      nodedb.NodeDb
+	nodeDb      nodedb.NodeRepository
 	sctx        *context.SchedulingContext
 	constraints schedulerconstraints.SchedulingConstraints
 }

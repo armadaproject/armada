@@ -85,7 +85,7 @@ func TestUrgencyIndexMembership(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			var opts []func(*MemDbNodeDb)
+			var opts []func(*NodeDb)
 			if tc.urgencyBeforeFairsharePreemption {
 				opts = append(opts, withUrgencyBeforeFairsharePreemption)
 			}
@@ -1162,7 +1162,7 @@ func TestFairshareAndUrgencyPreemption(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			var opts []func(*MemDbNodeDb)
+			var opts []func(*NodeDb)
 			if tc.urgencyBeforeFairsharePreemption {
 				opts = append(opts, withUrgencyBeforeFairsharePreemption)
 			}
@@ -2003,11 +2003,11 @@ func TestBindUnbind_NonPreemptibleReleasesEveryBucket(t *testing.T) {
 // withUrgencyBeforeFairsharePreemption enables urgency-before-fairshare preemption ordering.
 // It has to be applied before any node is inserted, since that is what decides whether nodes are
 // added to the urgency index; newNodeDbWithNodes guarantees that ordering.
-func withUrgencyBeforeFairsharePreemption(nodeDb *MemDbNodeDb) {
+func withUrgencyBeforeFairsharePreemption(nodeDb *NodeDb) {
 	nodeDb.ConfigureScheduling(SchedulingOptions{UrgencyBeforeFairsharePreemption: true})
 }
 
-func newNodeDbWithNodes(nodes []*internaltypes.Node, opts ...func(*MemDbNodeDb)) (*MemDbNodeDb, error) {
+func newNodeDbWithNodes(nodes []*internaltypes.Node, opts ...func(*NodeDb)) (*NodeDb, error) {
 	nodeDb, err := NewNodeDb(
 		testfixtures.TestPriorityClasses,
 		testfixtures.TestResources,
@@ -2033,7 +2033,7 @@ func newNodeDbWithNodes(nodes []*internaltypes.Node, opts ...func(*MemDbNodeDb))
 }
 
 func BenchmarkNodeDbStringFromPodRequirementsNotMetReason(b *testing.B) {
-	nodeDb := &MemDbNodeDb{
+	nodeDb := &NodeDb{
 		podRequirementsNotMetReasonStringCache: make(map[uint64]string, 128),
 	}
 	reason := &UntoleratedTaint{
@@ -2054,7 +2054,7 @@ func randomString(n int) string {
 	return s
 }
 
-func evictJobs(t *testing.T, nodeDb *MemDbNodeDb, jobs []*jobdb.Job, nodeId string, startIndex int) int {
+func evictJobs(t *testing.T, nodeDb *NodeDb, jobs []*jobdb.Job, nodeId string, startIndex int) int {
 	t.Helper()
 	node, err := nodeDb.ReadTxn().GetNode(nodeId)
 	require.NoError(t, err)

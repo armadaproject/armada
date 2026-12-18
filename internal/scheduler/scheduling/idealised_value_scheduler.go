@@ -27,7 +27,7 @@ type IdealisedValueScheduler struct {
 	constraints           schedulerconstraints.SchedulingConstraints
 	floatingResourceTypes *floatingresources.FloatingResourceTypes
 	schedulingConfig      configuration.SchedulingConfig
-	nodeDb                nodedb.NodeDb
+	nodeDb                nodedb.NodeRepository
 	jobRepo               jobdb.JobRepository
 	runningJobs           []*jobdb.Job
 }
@@ -107,7 +107,7 @@ func (sch *IdealisedValueScheduler) Schedule(ctx *armadacontext.Context) (*Sched
 	return qs.Schedule(ctx)
 }
 
-func createNodeDb(schedulingConfig configuration.SchedulingConfig, rlf *internaltypes.ResourceListFactory, node *internaltypes.Node) (nodedb.NodeDb, error) {
+func createNodeDb(schedulingConfig configuration.SchedulingConfig, rlf *internaltypes.ResourceListFactory, node *internaltypes.Node) (nodedb.NodeRepository, error) {
 	nodeDb, err := nodedb.NewNodeDb(
 		schedulingConfig.PriorityClasses,
 		schedulingConfig.IndexedResources,
