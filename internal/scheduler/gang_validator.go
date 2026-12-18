@@ -116,6 +116,12 @@ func (g *GangValidator) validateGang(txn *jobdb.Txn, key *gangKey, gangJobs []*j
 	}
 
 	awaitingGangMembers = len(allGangMembersInDb) < representativeJob.GetGangInfo().Cardinality()
+	if awaitingGangMembers && g.incompleteGangTimeout > 0 &&
+		g.clock.Now().Sub(time.Unix(0, earliestSubmitted)) >= g.incompleteGangTimeout {
+		reason := fmt.Sprintf("gang %s is incomplete after %s: received %d of %d members",
+			key.gangId, g.incompleteGangTimeout, len(allGangMembersInDb), representativeJob.GetGangInfo().Cardinality())
+		return false, reason, nil
+	}
 	return awaitingGangMembers, "", nil
 }
 
