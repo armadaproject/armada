@@ -437,6 +437,39 @@ func SwaggerJsonTemplate() string {
 		"        }\n" +
 		"      }\n" +
 		"    },\n" +
+		"    \"/v1/jobs/list\": {\n" +
+		"      \"post\": {\n" +
+		"        \"tags\": [\n" +
+		"          \"Jobs\"\n" +
+		"        ],\n" +
+		"        \"summary\": \"Lists the jobs that meet the filters, in an order, a page at a time.\",\n" +
+		"        \"operationId\": \"ListJobs\",\n" +
+		"        \"parameters\": [\n" +
+		"          {\n" +
+		"            \"name\": \"body\",\n" +
+		"            \"in\": \"body\",\n" +
+		"            \"required\": true,\n" +
+		"            \"schema\": {\n" +
+		"              \"$ref\": \"#/definitions/apiListJobsRequest\"\n" +
+		"            }\n" +
+		"          }\n" +
+		"        ],\n" +
+		"        \"responses\": {\n" +
+		"          \"200\": {\n" +
+		"            \"description\": \"A successful response.\",\n" +
+		"            \"schema\": {\n" +
+		"              \"$ref\": \"#/definitions/apiListJobsResponse\"\n" +
+		"            }\n" +
+		"          },\n" +
+		"          \"default\": {\n" +
+		"            \"description\": \"An unexpected error response.\",\n" +
+		"            \"schema\": {\n" +
+		"              \"$ref\": \"#/definitions/runtimeError\"\n" +
+		"            }\n" +
+		"          }\n" +
+		"        }\n" +
+		"      }\n" +
+		"    },\n" +
 		"    \"/v1/jobset/cancel\": {\n" +
 		"      \"post\": {\n" +
 		"        \"tags\": [\n" +
@@ -1441,6 +1474,35 @@ func SwaggerJsonTemplate() string {
 		"        }\n" +
 		"      }\n" +
 		"    },\n" +
+		"    \"apiJobFilter\": {\n" +
+		"      \"description\": \"A condition that the jobs of ListJobs must meet.\",\n" +
+		"      \"type\": \"object\",\n" +
+		"      \"properties\": {\n" +
+		"        \"field\": {\n" +
+		"          \"description\": \"The field of the job to compare: one of jobId, runId, queue, jobSet, owner, namespace, state, cpu, memory,\\nephemeralStorage, gpu, priority, priorityClass, submitted, cluster, node and pool. Which matches a field supports is\\nup to the server, which says so when a filter is not valid. For an annotation it is the name of the annotation, with\\nis_annotation set.\",\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
+		"        \"isAnnotation\": {\n" +
+		"          \"type\": \"boolean\"\n" +
+		"        },\n" +
+		"        \"match\": {\n" +
+		"          \"$ref\": \"#/definitions/apiJobMatch\"\n" +
+		"        },\n" +
+		"        \"numberValue\": {\n" +
+		"          \"description\": \"For a number, such as cpu in millicores, memory in bytes, or priority.\",\n" +
+		"          \"type\": \"string\",\n" +
+		"          \"format\": \"int64\"\n" +
+		"        },\n" +
+		"        \"stringListValue\": {\n" +
+		"          \"description\": \"For JOB_MATCH_ANY_OF.\",\n" +
+		"          \"$ref\": \"#/definitions/apiStringList\"\n" +
+		"        },\n" +
+		"        \"stringValue\": {\n" +
+		"          \"description\": \"For text, such as a queue or an annotation. A state is its name in upper case, such as RUNNING, and a time is\\nin RFC 3339 format.\",\n" +
+		"          \"type\": \"string\"\n" +
+		"        }\n" +
+		"      }\n" +
+		"    },\n" +
 		"    \"apiJobIngressInfoEvent\": {\n" +
 		"      \"type\": \"object\",\n" +
 		"      \"properties\": {\n" +
@@ -1561,6 +1623,45 @@ func SwaggerJsonTemplate() string {
 		"          \"type\": \"string\"\n" +
 		"        }\n" +
 		"      }\n" +
+		"    },\n" +
+		"    \"apiJobMatch\": {\n" +
+		"      \"description\": \"How the value of a JobFilter is compared with the field of a job. Which matches a field supports is up to the\\nserver, which says so when a filter is not valid.\\n\\n - JOB_MATCH_ANY_OF: The field is any of the values of string_list_value.\\n - JOB_MATCH_EXISTS: The annotation is set, whatever its value. No value is needed.\",\n" +
+		"      \"type\": \"string\",\n" +
+		"      \"default\": \"JOB_MATCH_UNSPECIFIED\",\n" +
+		"      \"enum\": [\n" +
+		"        \"JOB_MATCH_UNSPECIFIED\",\n" +
+		"        \"JOB_MATCH_EXACT\",\n" +
+		"        \"JOB_MATCH_ANY_OF\",\n" +
+		"        \"JOB_MATCH_STARTS_WITH\",\n" +
+		"        \"JOB_MATCH_CONTAINS\",\n" +
+		"        \"JOB_MATCH_GREATER_THAN\",\n" +
+		"        \"JOB_MATCH_LESS_THAN\",\n" +
+		"        \"JOB_MATCH_GREATER_THAN_OR_EQUAL_TO\",\n" +
+		"        \"JOB_MATCH_LESS_THAN_OR_EQUAL_TO\",\n" +
+		"        \"JOB_MATCH_EXISTS\"\n" +
+		"      ]\n" +
+		"    },\n" +
+		"    \"apiJobOrder\": {\n" +
+		"      \"description\": \"What the jobs of ListJobs are ordered by. Jobs that have the same value of the field, such as the time they were\\nsubmitted, are in no fixed order, so the pages of such an order that are found with skip and take can repeat a job or\\nmiss one. Order by jobId, which no two jobs share, to avoid that. A page is found with skip and take, which count the\\njobs that meet the filters at the time of the request, so jobs that are added, removed or changed between requests can\\nstill move jobs from one page to another, whatever the order is.\",\n" +
+		"      \"type\": \"object\",\n" +
+		"      \"properties\": {\n" +
+		"        \"direction\": {\n" +
+		"          \"$ref\": \"#/definitions/apiJobOrderDirection\"\n" +
+		"        },\n" +
+		"        \"field\": {\n" +
+		"          \"description\": \"The field to order by: one of jobId, jobSet, queue, state, submitted and lastTransitionTime. Of these, only\\nlastTransitionTime cannot also be filtered on.\",\n" +
+		"          \"type\": \"string\"\n" +
+		"        }\n" +
+		"      }\n" +
+		"    },\n" +
+		"    \"apiJobOrderDirection\": {\n" +
+		"      \"type\": \"string\",\n" +
+		"      \"default\": \"JOB_ORDER_DIRECTION_UNSPECIFIED\",\n" +
+		"      \"enum\": [\n" +
+		"        \"JOB_ORDER_DIRECTION_UNSPECIFIED\",\n" +
+		"        \"JOB_ORDER_DIRECTION_ASC\",\n" +
+		"        \"JOB_ORDER_DIRECTION_DESC\"\n" +
+		"      ]\n" +
 		"    },\n" +
 		"    \"apiJobPendingEvent\": {\n" +
 		"      \"type\": \"object\",\n" +
@@ -1871,6 +1972,62 @@ func SwaggerJsonTemplate() string {
 		"        \"RUN_STATE_MAX_RUNS_EXCEEDED\"\n" +
 		"      ]\n" +
 		"    },\n" +
+		"    \"apiJobRunSummary\": {\n" +
+		"      \"type\": \"object\",\n" +
+		"      \"properties\": {\n" +
+		"        \"cluster\": {\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
+		"        \"exitCode\": {\n" +
+		"          \"description\": \"The exit code of the run. It is not set when there is none.\",\n" +
+		"          \"type\": \"integer\",\n" +
+		"          \"format\": \"int32\"\n" +
+		"        },\n" +
+		"        \"failureCategory\": {\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
+		"        \"failureSubcategory\": {\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
+		"        \"finishedTs\": {\n" +
+		"          \"type\": \"string\",\n" +
+		"          \"format\": \"date-time\"\n" +
+		"        },\n" +
+		"        \"ingressAddresses\": {\n" +
+		"          \"type\": \"object\",\n" +
+		"          \"additionalProperties\": {\n" +
+		"            \"type\": \"string\"\n" +
+		"          }\n" +
+		"        },\n" +
+		"        \"leasedTs\": {\n" +
+		"          \"type\": \"string\",\n" +
+		"          \"format\": \"date-time\"\n" +
+		"        },\n" +
+		"        \"node\": {\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
+		"        \"pendingTs\": {\n" +
+		"          \"type\": \"string\",\n" +
+		"          \"format\": \"date-time\"\n" +
+		"        },\n" +
+		"        \"podName\": {\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
+		"        \"pool\": {\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
+		"        \"runId\": {\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
+		"        \"startedTs\": {\n" +
+		"          \"type\": \"string\",\n" +
+		"          \"format\": \"date-time\"\n" +
+		"        },\n" +
+		"        \"state\": {\n" +
+		"          \"$ref\": \"#/definitions/apiJobRunState\"\n" +
+		"        }\n" +
+		"      }\n" +
+		"    },\n" +
 		"    \"apiJobRunningEvent\": {\n" +
 		"      \"type\": \"object\",\n" +
 		"      \"properties\": {\n" +
@@ -2179,6 +2336,115 @@ func SwaggerJsonTemplate() string {
 		"        }\n" +
 		"      }\n" +
 		"    },\n" +
+		"    \"apiJobSummary\": {\n" +
+		"      \"description\": \"A job as it is listed: what is known of it without its job spec. See JobDetails for a job with its spec.\",\n" +
+		"      \"type\": \"object\",\n" +
+		"      \"properties\": {\n" +
+		"        \"annotations\": {\n" +
+		"          \"type\": \"object\",\n" +
+		"          \"additionalProperties\": {\n" +
+		"            \"type\": \"string\"\n" +
+		"          }\n" +
+		"        },\n" +
+		"        \"cancelReason\": {\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
+		"        \"cancelTs\": {\n" +
+		"          \"type\": \"string\",\n" +
+		"          \"format\": \"date-time\"\n" +
+		"        },\n" +
+		"        \"cancelUser\": {\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
+		"        \"cluster\": {\n" +
+		"          \"description\": \"Where the latest run is, or was.\",\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
+		"        \"cpu\": {\n" +
+		"          \"description\": \"What the job requests: cpu in millicores, and memory and ephemeral storage in bytes.\",\n" +
+		"          \"type\": \"string\",\n" +
+		"          \"format\": \"int64\"\n" +
+		"        },\n" +
+		"        \"duplicate\": {\n" +
+		"          \"type\": \"boolean\"\n" +
+		"        },\n" +
+		"        \"ephemeralStorage\": {\n" +
+		"          \"type\": \"string\",\n" +
+		"          \"format\": \"int64\"\n" +
+		"        },\n" +
+		"        \"exitCode\": {\n" +
+		"          \"description\": \"The exit code of the latest run. It is not set when there is none.\",\n" +
+		"          \"type\": \"integer\",\n" +
+		"          \"format\": \"int32\"\n" +
+		"        },\n" +
+		"        \"gpu\": {\n" +
+		"          \"type\": \"string\",\n" +
+		"          \"format\": \"int64\"\n" +
+		"        },\n" +
+		"        \"jobId\": {\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
+		"        \"jobset\": {\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
+		"        \"lastTransitionTs\": {\n" +
+		"          \"type\": \"string\",\n" +
+		"          \"format\": \"date-time\"\n" +
+		"        },\n" +
+		"        \"latestRunId\": {\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
+		"        \"memory\": {\n" +
+		"          \"type\": \"string\",\n" +
+		"          \"format\": \"int64\"\n" +
+		"        },\n" +
+		"        \"namespace\": {\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
+		"        \"node\": {\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
+		"        \"owner\": {\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
+		"        \"pool\": {\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
+		"        \"preemptUser\": {\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
+		"        \"priority\": {\n" +
+		"          \"type\": \"string\",\n" +
+		"          \"format\": \"int64\"\n" +
+		"        },\n" +
+		"        \"priorityClass\": {\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
+		"        \"queue\": {\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
+		"        \"reprioritizeUser\": {\n" +
+		"          \"type\": \"string\"\n" +
+		"        },\n" +
+		"        \"runs\": {\n" +
+		"          \"type\": \"array\",\n" +
+		"          \"items\": {\n" +
+		"            \"$ref\": \"#/definitions/apiJobRunSummary\"\n" +
+		"          }\n" +
+		"        },\n" +
+		"        \"runtimeSeconds\": {\n" +
+		"          \"type\": \"integer\",\n" +
+		"          \"format\": \"int32\"\n" +
+		"        },\n" +
+		"        \"state\": {\n" +
+		"          \"$ref\": \"#/definitions/apiJobState\"\n" +
+		"        },\n" +
+		"        \"submittedTs\": {\n" +
+		"          \"type\": \"string\",\n" +
+		"          \"format\": \"date-time\"\n" +
+		"        }\n" +
+		"      }\n" +
+		"    },\n" +
 		"    \"apiJobUtilisationEvent\": {\n" +
 		"      \"type\": \"object\",\n" +
 		"      \"properties\": {\n" +
@@ -2231,6 +2497,47 @@ func SwaggerJsonTemplate() string {
 		"          \"type\": \"object\",\n" +
 		"          \"additionalProperties\": {\n" +
 		"            \"$ref\": \"#/definitions/resourceQuantity\"\n" +
+		"          }\n" +
+		"        }\n" +
+		"      }\n" +
+		"    },\n" +
+		"    \"apiListJobsRequest\": {\n" +
+		"      \"type\": \"object\",\n" +
+		"      \"properties\": {\n" +
+		"        \"activeJobSets\": {\n" +
+		"          \"description\": \"Only the jobs of job sets that are still active.\",\n" +
+		"          \"type\": \"boolean\"\n" +
+		"        },\n" +
+		"        \"filters\": {\n" +
+		"          \"description\": \"A job must meet every filter. No filters means every job.\",\n" +
+		"          \"type\": \"array\",\n" +
+		"          \"items\": {\n" +
+		"            \"$ref\": \"#/definitions/apiJobFilter\"\n" +
+		"          }\n" +
+		"        },\n" +
+		"        \"order\": {\n" +
+		"          \"description\": \"If not set, the jobs are ordered by job id, newest first, as a job id starts with the time of its creation.\",\n" +
+		"          \"$ref\": \"#/definitions/apiJobOrder\"\n" +
+		"        },\n" +
+		"        \"skip\": {\n" +
+		"          \"description\": \"How many jobs to skip, for paging.\",\n" +
+		"          \"type\": \"integer\",\n" +
+		"          \"format\": \"int32\"\n" +
+		"        },\n" +
+		"        \"take\": {\n" +
+		"          \"description\": \"The most jobs to return, from 1 to the limit of the server.\",\n" +
+		"          \"type\": \"integer\",\n" +
+		"          \"format\": \"int32\"\n" +
+		"        }\n" +
+		"      }\n" +
+		"    },\n" +
+		"    \"apiListJobsResponse\": {\n" +
+		"      \"type\": \"object\",\n" +
+		"      \"properties\": {\n" +
+		"        \"jobs\": {\n" +
+		"          \"type\": \"array\",\n" +
+		"          \"items\": {\n" +
+		"            \"$ref\": \"#/definitions/apiJobSummary\"\n" +
 		"          }\n" +
 		"        }\n" +
 		"      }\n" +
@@ -2575,6 +2882,17 @@ func SwaggerJsonTemplate() string {
 		"        },\n" +
 		"        \"queue\": {\n" +
 		"          \"$ref\": \"#/definitions/apiQueue\"\n" +
+		"        }\n" +
+		"      }\n" +
+		"    },\n" +
+		"    \"apiStringList\": {\n" +
+		"      \"type\": \"object\",\n" +
+		"      \"properties\": {\n" +
+		"        \"values\": {\n" +
+		"          \"type\": \"array\",\n" +
+		"          \"items\": {\n" +
+		"            \"type\": \"string\"\n" +
+		"          }\n" +
 		"        }\n" +
 		"      }\n" +
 		"    },\n" +

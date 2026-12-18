@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/armadaproject/armada/internal/common/database/lookout"
 	"github.com/armadaproject/armada/internal/common/podname"
 	protoutil "github.com/armadaproject/armada/internal/common/proto"
+	"github.com/armadaproject/armada/internal/lookout/repository"
 	"github.com/armadaproject/armada/internal/server/queryapi/database"
 	"github.com/armadaproject/armada/pkg/api"
 )
@@ -49,14 +51,40 @@ type QueryApi struct {
 	db                  QueryDB
 	decompressorFactory func() compress.Decompressor
 	maxQueryItems       int
+
+	// For ListJobs, which reads jobs the way Lookout does, through the same db, so that it is mirrored with the rest.
+	tables          *repository.LookoutTables
+	jobs            *repository.SqlGetJobsRepository
+	listJobsTimeout time.Duration
 }
 
-func New(db QueryDB, maxQueryItems int, decompressorFactory func() compress.Decompressor) *QueryApi {
-	return &QueryApi{
+// Option changes how a QueryApi is made.
+type Option func(*QueryApi)
+
+// WithListJobsTimeout sets how long ListJobs may take, which is the time its query is given in the database. Without it,
+// or if it is not positive, it is 30 seconds.
+func WithListJobsTimeout(timeout time.Duration) Option {
+	return func(q *QueryApi) {
+		if timeout > 0 {
+			q.listJobsTimeout = timeout
+		}
+	}
+}
+
+func New(db QueryDB, maxQueryItems int, decompressorFactory func() compress.Decompressor, opts ...Option) *QueryApi {
+	tables := repository.NewTables()
+	q := &QueryApi{
 		db:                  db,
 		maxQueryItems:       maxQueryItems,
 		decompressorFactory: decompressorFactory,
+		tables:              tables,
+		jobs:                repository.NewSqlGetJobsRepositoryWithTables(db, tables),
+		listJobsTimeout:     defaultListJobsTimeout,
 	}
+	for _, opt := range opts {
+		opt(q)
+	}
+	return q
 }
 
 func (q *QueryApi) GetJobDetails(ctx context.Context, req *api.JobDetailsRequest) (*api.JobDetailsResponse, error) {

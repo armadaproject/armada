@@ -36,7 +36,9 @@ import api.job.{
   JobStatusRequest,
   JobStatusResponse,
   JobStatusUsingExternalJobUriRequest,
-  JobsGrpc
+  JobsGrpc,
+  ListJobsRequest,
+  ListJobsResponse
 }
 import com.google.protobuf.empty.Empty
 import api.health.HealthCheckResponse
@@ -369,6 +371,12 @@ private class JobsMockServer(
       request: JobStatusUsingExternalJobUriRequest
   ): scala.concurrent.Future[JobStatusResponse] = {
     Future.successful(new JobStatusResponse)
+  }
+
+  def listJobs(
+      request: ListJobsRequest
+  ): scala.concurrent.Future[ListJobsResponse] = {
+    Future.successful(new ListJobsResponse)
   }
 }
 
