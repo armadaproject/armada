@@ -127,13 +127,13 @@ A short job can finish before Armada reports it as running, so `running` may not
 
 ### What else the Python client does
 
-| Method                                                | What it does                                                                                                               |
-| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `submit_jobs`, `create_job_request_item`              | Submit jobs                                                                                                                |
-| `get_job_events_stream`                               | Stream a job set's events                                                                                                  |
-| `get_job_status`, `get_job_details`, `get_job_errors` | Look up jobs' current state, details or errors                                                                             |
-| `cancel_jobs`, `cancel_jobset`                        | Cancel jobs or a whole job set                                                                                             |
-| `create_queue`, `get_queue`, `update_queue`           | Manage queues. See the read-modify-write example in Managing queues. {/* See [Managing queues](/docs/managing-queues). */} |
+| Method                                                | What it does                                                                                                                                       |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `submit_jobs`, `create_job_request_item`              | Submit jobs                                                                                                                                        |
+| `get_job_events_stream`                               | Stream a job set's events                                                                                                                          |
+| `get_job_status`, `get_job_details`, `get_job_errors` | Look up jobs' current state, details or errors                                                                                                     |
+| `cancel_jobs`, `cancel_jobset`                        | Cancel jobs or a whole job set                                                                                                                     |
+| `create_queue`, `get_queue`, `update_queue`           | Manage queues. See the read-modify-write example in [Managing queues](/docs/managing-queues#a-queue-with-narrower-permissions-or-resource-limits). |
 
 The full reference is in the [Python client's documentation](https://github.com/armadaproject/armada/tree/master/client/python).
 
