@@ -235,16 +235,19 @@ func (a *JobAggregate) addBatch(jobs []*Job) {
 		if run == nil {
 			continue
 		}
-		if running == nil {
-			running = make(map[runningAggregateKey]*aggregateBucketBuilder)
+		// A job stopping for preemption releases its resources, but stays in runningJobsByNode.
+		if !job.StoppingForPreemption() {
+			if running == nil {
+				running = make(map[runningAggregateKey]*aggregateBucketBuilder)
+			}
+			key := runningAggregateKey{
+				pool:          run.Pool(),
+				executor:      run.Executor(),
+				queue:         job.Queue(),
+				priorityClass: job.PriorityClassName(),
+			}
+			addRunningBucket(running, key, job.AllResourceRequirements())
 		}
-		key := runningAggregateKey{
-			pool:          run.Pool(),
-			executor:      run.Executor(),
-			queue:         job.Queue(),
-			priorityClass: job.PriorityClassName(),
-		}
-		addRunningBucket(running, key, job.AllResourceRequirements())
 		if runningByNode == nil {
 			runningByNode = make(map[string][]*Job)
 		}
@@ -425,16 +428,18 @@ func (a *JobAggregate) removeBatch(jobs []*Job) {
 		if run == nil {
 			continue
 		}
-		if running == nil {
-			running = make(map[runningAggregateKey]*aggregateBucketBuilder)
+		if !job.StoppingForPreemption() {
+			if running == nil {
+				running = make(map[runningAggregateKey]*aggregateBucketBuilder)
+			}
+			key := runningAggregateKey{
+				pool:          run.Pool(),
+				executor:      run.Executor(),
+				queue:         job.Queue(),
+				priorityClass: job.PriorityClassName(),
+			}
+			addRunningBucket(running, key, job.AllResourceRequirements())
 		}
-		key := runningAggregateKey{
-			pool:          run.Pool(),
-			executor:      run.Executor(),
-			queue:         job.Queue(),
-			priorityClass: job.PriorityClassName(),
-		}
-		addRunningBucket(running, key, job.AllResourceRequirements())
 		if runningByNode == nil {
 			runningByNode = make(map[string][]string)
 		}
@@ -681,27 +686,29 @@ func (a *JobAggregate) removeQueued(job *Job) {
 }
 
 func (a *JobAggregate) addLeased(job *Job, run *JobRun) {
-	req := job.AllResourceRequirements()
-	queue := job.Queue()
-	pc := job.PriorityClassName()
-	pool := run.Pool()
-	executor := run.Executor()
+	if !job.StoppingForPreemption() {
+		req := job.AllResourceRequirements()
+		queue := job.Queue()
+		pc := job.PriorityClassName()
+		pool := run.Pool()
+		executor := run.Executor()
 
-	poolMap, _ := a.allocatedByExecutor.Get(pool)
-	if poolMap == nil {
-		poolMap = immutable.NewMap[string, *immutable.Map[string, *immutable.Map[string, *aggregateBucket]]](nil)
+		poolMap, _ := a.allocatedByExecutor.Get(pool)
+		if poolMap == nil {
+			poolMap = immutable.NewMap[string, *immutable.Map[string, *immutable.Map[string, *aggregateBucket]]](nil)
+		}
+		executorMap, _ := poolMap.Get(executor)
+		if executorMap == nil {
+			executorMap = immutable.NewMap[string, *immutable.Map[string, *aggregateBucket]](nil)
+		}
+		queueMap, _ := executorMap.Get(queue)
+		if queueMap == nil {
+			queueMap = immutable.NewMap[string, *aggregateBucket](nil)
+		}
+		current, _ := queueMap.Get(pc)
+		executorMap = executorMap.Set(queue, queueMap.Set(pc, current.add(req)))
+		a.allocatedByExecutor = a.allocatedByExecutor.Set(pool, poolMap.Set(executor, executorMap))
 	}
-	executorMap, _ := poolMap.Get(executor)
-	if executorMap == nil {
-		executorMap = immutable.NewMap[string, *immutable.Map[string, *aggregateBucket]](nil)
-	}
-	queueMap, _ := executorMap.Get(queue)
-	if queueMap == nil {
-		queueMap = immutable.NewMap[string, *aggregateBucket](nil)
-	}
-	current, _ := queueMap.Get(pc)
-	executorMap = executorMap.Set(queue, queueMap.Set(pc, current.add(req)))
-	a.allocatedByExecutor = a.allocatedByExecutor.Set(pool, poolMap.Set(executor, executorMap))
 	a.addRunningJobToNode(run.NodeId(), job)
 }
 
@@ -740,13 +747,15 @@ func (a *JobAggregate) removeRunningJobFromNode(nodeId string, jobId string) {
 }
 
 func (a *JobAggregate) removeLeased(job *Job, run *JobRun) {
+	a.removeRunningJobFromNode(run.NodeId(), job.Id())
+	if job.StoppingForPreemption() {
+		return
+	}
 	req := job.AllResourceRequirements()
 	queue := job.Queue()
 	pc := job.PriorityClassName()
 	pool := run.Pool()
 	executor := run.Executor()
-
-	a.removeRunningJobFromNode(run.NodeId(), job.Id())
 
 	poolMap, ok := a.allocatedByExecutor.Get(pool)
 	if !ok || poolMap == nil {
