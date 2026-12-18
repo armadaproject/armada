@@ -167,7 +167,7 @@ func (s *Server) CancelJobs(grpcCtx context.Context, req *api.JobCancelRequest) 
 	jobIds = slices.Unique(jobIds)
 
 	if len(jobIds) == 0 {
-		log.Warnf("CancelJobs called for queue=%s and jobset=%s but with empty job id. Redirecting to CancelJobSet()", req.Queue, req.JobSetId)
+		log.Warnf("CancelJobs called for queue=%q and jobset=%q but with empty job id. Redirecting to CancelJobSet()", req.Queue, req.JobSetId)
 		_, err := s.CancelJobSet(ctx, &api.JobSetCancelRequest{
 			Queue:    req.Queue,
 			JobSetId: req.JobSetId,
