@@ -1997,6 +1997,7 @@ func TestCalculateJobSchedulingInfo_JobsInStopping(t *testing.T) {
 			assert.Equal(t, tc.expectedCpuCount, demand.Value())
 			assert.Equal(t, []*jobdb.Job{job}, info.jobsByExecutorId["executor"])
 			assert.Equal(t, []*jobdb.Job{job}, info.jobsByPool[pool])
+			assert.Equal(t, []*jobdb.Job{job}, info.jobsByNodeId["node"])
 		})
 	}
 }
@@ -2088,5 +2089,7 @@ func TestCalculateJobSchedulingInfo_UsesAggregateForRunningDemand(t *testing.T) 
 	require.ElementsMatch(t, []*jobdb.Job{leased}, info.jobsByPool[pool])
 	require.ElementsMatch(t, []*jobdb.Job{leased}, info.jobsByExecutorId["executor-1"])
 	require.Empty(t, info.jobsByExecutorId["executor-2"])
+	require.ElementsMatch(t, []*jobdb.Job{leased}, info.jobsByNodeId["node-1"])
+	require.Empty(t, info.jobsByNodeId["node-2"])
 	require.True(t, info.inUsePriorityClasses[pc])
 }

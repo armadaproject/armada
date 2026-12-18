@@ -612,6 +612,7 @@ func getQueuedJobs(txn *jobdb.Txn, pools []string) []*jobdb.Job {
 type jobSchedulingInfo struct {
 	jobsByExecutorId                     map[string][]*jobdb.Job
 	jobsByPool                           map[string][]*jobdb.Job
+	jobsByNodeId                         map[string][]*jobdb.Job
 	allocatedByQueueAndPriorityClass     map[string]map[string]internaltypes.ResourceList
 	awayAllocatedByQueueAndPriorityClass map[string]map[string]internaltypes.ResourceList
 	shortJobPenaltyByQueue               map[string]internaltypes.ResourceList
@@ -705,6 +706,7 @@ func (l *FairSchedulingAlgo) newCalculateJobSchedulingInfo(
 		info.awayAllocatedByQueueAndPriorityClass = aggregateRunningInfo.AwayAllocatedByQueueAndPriorityClass
 		info.jobsByPool = aggregateRunningInfo.JobsByPool
 		info.jobsByExecutorId = aggregateRunningInfo.JobsByExecutorId
+		info.jobsByNodeId = aggregateRunningInfo.JobsByNodeId
 		for pc := range aggregateRunningInfo.InUsePriorityClasses {
 			info.inUsePriorityClasses[pc] = true
 		}
@@ -718,6 +720,7 @@ func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Conte
 ) (*jobSchedulingInfo, error) {
 	jobsByExecutorId := make(map[string][]*jobdb.Job, len(activeExecutorsSet))
 	jobsByPool := make(map[string][]*jobdb.Job, len(l.schedulingConfig.Pools))
+	jobsByNodeId := make(map[string][]*jobdb.Job)
 	queuedDemandByQueueAndPriorityClass := make(map[string]map[string]internaltypes.ResourceList, len(queues))
 	runningDemandByQueueAndPriorityClass := make(map[string]map[string]internaltypes.ResourceList, len(queues))
 	allocatedByQueueAndPriorityClass := make(map[string]map[string]internaltypes.ResourceList, len(queues))
@@ -788,6 +791,7 @@ func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Conte
 
 		pool := job.LatestRun().Pool()
 		jobsByPool[pool] = append(jobsByPool[pool], job)
+		jobsByNodeId[nodeId] = append(jobsByNodeId[nodeId], job)
 
 		matches := false
 		for _, pool := range pools {
@@ -825,6 +829,7 @@ func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Conte
 	return &jobSchedulingInfo{
 		jobsByExecutorId:                     jobsByExecutorId,
 		jobsByPool:                           jobsByPool,
+		jobsByNodeId:                         jobsByNodeId,
 		allocatedByQueueAndPriorityClass:     allocatedByQueueAndPriorityClass,
 		awayAllocatedByQueueAndPriorityClass: awayAllocatedByQueueAndPriorityClass,
 		shortJobPenaltyByQueue:               shortJobPenaltyByQueue,
