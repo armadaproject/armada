@@ -19,6 +19,7 @@ import (
 
 	"github.com/armadaproject/armada/pkg/client"
 	"github.com/armadaproject/armada/pkg/client/executor"
+	"github.com/armadaproject/armada/pkg/client/job"
 	"github.com/armadaproject/armada/pkg/client/node"
 	"github.com/armadaproject/armada/pkg/client/queue"
 	"github.com/armadaproject/armada/pkg/client/retrypolicy"
@@ -47,6 +48,14 @@ type Params struct {
 	RetryPolicyAPI *RetryPolicyAPI
 	ExecutorAPI    *ExecutorAPI
 	NodeAPI        *NodeAPI
+	JobAPI         *JobAPI
+}
+
+// JobAPI holds the functions that read jobs, which call the Jobs API of the Armada server, and are replaceable for
+// testing, like those of the other APIs.
+type JobAPI struct {
+	Get  job.GetAPI
+	List job.ListAPI
 }
 
 // QueueAPI struct holds pointers to functions that are called by armadactl.
@@ -96,6 +105,7 @@ func New() *App {
 			RetryPolicyAPI: &RetryPolicyAPI{},
 			ExecutorAPI:    &ExecutorAPI{},
 			NodeAPI:        &NodeAPI{},
+			JobAPI:         &JobAPI{},
 		},
 		Out:    os.Stdout,
 		Random: rand.Reader,
