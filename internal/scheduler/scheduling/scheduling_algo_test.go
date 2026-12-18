@@ -181,6 +181,53 @@ func TestSchedule_QueuedJobWithOnlyQueuedPriorityClassSchedules(t *testing.T) {
 	require.Len(t, ScheduledJobsFromSchedulerResult(schedulerResult), 1)
 }
 
+func TestSchedule_RunningAggregatePopulatesNodeDb(t *testing.T) {
+	ctx := armadacontext.Background()
+	ctrl := gomock.NewController(t)
+
+	executor := makeTestExecutor("executor1", testfixtures.TestPool)
+	node := executor.Nodes[0]
+	priorityClass := testfixtures.PriorityClass2NonPreemptible
+
+	runningJob := testfixtures.Test32Cpu256GiJob(testfixtures.TestQueue, priorityClass).
+		WithQueued(false).
+		WithPools([]string{testfixtures.TestPool}).
+		WithNewRun(executor.Id, node.Id, node.Name, testfixtures.TestPool, 2)
+	executor.Nodes[0].StateByJobRunId[runningJob.LatestRun().Id()] = schedulerobjects.JobRunState_RUNNING
+	queuedJob := testfixtures.Test1Cpu4GiJob(testfixtures.TestQueue, priorityClass).
+		WithQueued(true).
+		WithPools([]string{testfixtures.TestPool})
+
+	mockExecutorRepo := schedulermocks.NewMockExecutorRepository(ctrl)
+	mockExecutorRepo.EXPECT().GetExecutors(ctx).Return([]*schedulerobjects.Executor{executor}, nil).AnyTimes()
+	mockExecutorRepo.EXPECT().GetExecutorSettings(ctx).Return([]*schedulerobjects.ExecutorSettings{}, nil).AnyTimes()
+	mockQueueCache := schedulermocks.NewMockQueueCache(ctrl)
+	mockQueueCache.EXPECT().GetAll(ctx).Return([]*api.Queue{testfixtures.MakeTestQueue()}, nil).AnyTimes()
+
+	schedulingConfig := testfixtures.TestSchedulingConfig()
+	schedulingConfig.ExperimentalAggregateDemand.Use = true
+	schedulingConfig.ExperimentalRunningAggregate.Use = true
+	sch, err := NewFairSchedulingAlgo(
+		schedulingConfig,
+		0,
+		mockExecutorRepo,
+		mockQueueCache,
+		reports.NewSchedulingContextRepository(),
+		testfixtures.TestResourceListFactory,
+		testfixtures.TestEmptyFloatingResources,
+		priorityoverride.NewNoOpProvider(),
+		nil,
+		&testRunReconciler{},
+	)
+	require.NoError(t, err)
+	sch.clock = clock.NewFakeClock(testfixtures.BaseTime)
+
+	txn := testfixtures.NewJobDbWithJobs([]*jobdb.Job{runningJob, queuedJob}).WriteTxn()
+	result, err := sch.Schedule(ctx, txn)
+	require.NoError(t, err)
+	require.Empty(t, ScheduledJobsFromSchedulerResult(result))
+}
+
 func TestSchedule_PoolFailureIsolation(t *testing.T) {
 	type poolSchedulingInfo struct {
 		name                            string
