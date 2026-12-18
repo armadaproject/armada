@@ -1663,7 +1663,7 @@ func (s *Scheduler) submitCheck(ctx *armadacontext.Context, txn *jobdb.Txn) ([]*
 	// Leave incomplete gangs unvalidated and without eligible pools until all
 	// members can be checked together. Invalid submissions are rejected below.
 	ready := jobsToCheck
-	blockedGangJobsById := make(map[string]*invalidGangJobDetails, len(blockedGangJobs))
+	blockedGangJobsById := make(map[string]*gangJobValidationDetails, len(blockedGangJobs))
 	if len(blockedGangJobs) > 0 {
 		for _, details := range blockedGangJobs {
 			blockedGangJobsById[details.jobId] = details

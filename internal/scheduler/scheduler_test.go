@@ -2646,13 +2646,13 @@ type testGangValidator struct {
 	validateSuccess bool
 }
 
-func (t *testGangValidator) Validate(txn *jobdb.Txn, jobs []*jobdb.Job) ([]*invalidGangJobDetails, error) {
+func (t *testGangValidator) Validate(txn *jobdb.Txn, jobs []*jobdb.Job) ([]*gangJobValidationDetails, error) {
 	if t.validateSuccess {
 		return nil, nil
 	}
-	result := make([]*invalidGangJobDetails, 0, len(jobs))
+	result := make([]*gangJobValidationDetails, 0, len(jobs))
 	for _, job := range jobs {
-		result = append(result, &invalidGangJobDetails{jobId: job.Id(), reason: "invalid"})
+		result = append(result, &gangJobValidationDetails{jobId: job.Id(), reason: "invalid"})
 	}
 	return result, nil
 }
