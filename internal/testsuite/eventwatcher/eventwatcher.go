@@ -233,14 +233,14 @@ func isTerminalEvent(msg *api.EventMessage) bool {
 		return true
 	case *api.EventMessage_Cancelled:
 		return true
+	case *api.EventMessage_Preempted:
+		return true
 	}
 
 	return false
 }
 
 // ErrorOnNoActiveJobs returns an error if there are no active jobs.
-// Note: Preempted jobs also receive a subsequent Failed event; only that
-// Failed event counts as the job exiting, so we don't race AssertEvents.
 func ErrorOnNoActiveJobs(parent context.Context, C chan *api.EventMessage, jobIds map[string]bool) error {
 	numActive := 0
 	numRemaining := len(jobIds)
@@ -265,16 +265,22 @@ loop:
 				}
 				numActive--
 			case *api.EventMessage_Preempted:
-				// The job-level JobFailedEvent (from JobErrors/JobRunPreemptedError) always
-				// follows JobPreemptedEvent. Don't count as exited yet.
+				if _, ok := exitedByJobId[e.Preempted.JobId]; ok {
+					fmt.Fprintf(os.Stderr, "warn: duplicate preempted event for job %s\n", e.Preempted.JobId)
+					continue loop
+				}
+				exitedByJobId[e.Preempted.JobId] = true
+				if _, ok := jobIds[e.Preempted.JobId]; ok {
+					numRemaining--
+				}
+				numActive--
 			case *api.EventMessage_Failed:
 				// Retryable failures are intermediate. Skip them so the
 				// watcher stays alive past the retry boundary.
 				if e.Failed.GetRetryable() {
 					continue loop
 				}
-				// Failed may come after Preempted for preempted jobs.
-				// Only count as exited once.
+				// A JobFailedEvent can follow the JobPreemptedEvent. Count the job once.
 				if _, ok := exitedByJobId[e.Failed.JobId]; !ok {
 					exitedByJobId[e.Failed.JobId] = true
 					if _, ok := jobIds[e.Failed.JobId]; ok {

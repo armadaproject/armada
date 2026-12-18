@@ -23,6 +23,7 @@ import (
 	"github.com/armadaproject/armada/internal/common/constants"
 	"github.com/armadaproject/armada/internal/common/database/lookout"
 	protoutil "github.com/armadaproject/armada/internal/common/proto"
+	"github.com/armadaproject/armada/internal/server/event/sequence"
 	"github.com/armadaproject/armada/internal/server/permissions"
 	armadaqueue "github.com/armadaproject/armada/internal/server/queue"
 	"github.com/armadaproject/armada/pkg/api"
@@ -309,6 +310,96 @@ func reportPulsarEvent(ctx *armadacontext.Context, es *armadaevents.EventSequenc
 	return errors.Join(err, client.Close())
 }
 
+func TestEventServer_GetJobSetEvents_StopsAtTheEndOfTheStreamWithoutAWatch(t *testing.T) {
+	message := func(id string) *api.EventStreamMessage {
+		return &api.EventStreamMessage{Id: id, Message: &api.EventMessage{}}
+	}
+	tests := map[string]struct {
+		lastId        string
+		reads         []scriptedRead
+		expectedSent  []string
+		expectedReads int
+	}{
+		"a stream whose last event the conversion drops stops after the read that reaches it": {
+			lastId:        "100:0:1:1",
+			reads:         []scriptedRead{{messages: []*api.EventStreamMessage{message("100:0:0:0")}, cursor: "100:0:1:1"}},
+			expectedSent:  []string{"100:0:0:0"},
+			expectedReads: 1,
+		},
+		"an event written after the start is not sent": {
+			lastId:        "100:0:1:1",
+			reads:         []scriptedRead{{messages: []*api.EventStreamMessage{message("100:0:0:0"), message("200:0:0:1")}, cursor: "200:0:0:1"}},
+			expectedSent:  []string{"100:0:0:0"},
+			expectedReads: 1,
+		},
+		"a stream reads again until it reaches the end": {
+			lastId: "200:0:0:1",
+			reads: []scriptedRead{
+				{messages: []*api.EventStreamMessage{message("100:0:0:1")}, cursor: "100:0:0:1"},
+				{messages: []*api.EventStreamMessage{message("200:0:0:1")}, cursor: "200:0:0:1"},
+			},
+			expectedSent:  []string{"100:0:0:1", "200:0:0:1"},
+			expectedReads: 2,
+		},
+		"a stream without events sends nothing": {
+			lastId:        "0",
+			reads:         []scriptedRead{{}},
+			expectedSent:  []string{},
+			expectedReads: 1,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			repository := &scriptedEventRepository{lastId: tc.lastId, reads: tc.reads}
+			stream := &eventStreamMock{}
+
+			err := (&EventServer{}).serveEventsFromRepository(&api.JobSetRequest{Id: "job-set", Queue: "queue"}, repository, stream)
+
+			require.NoError(t, err)
+			sent := []string{}
+			for _, msg := range stream.sendMessages {
+				sent = append(sent, msg.Id)
+			}
+			assert.Equal(t, tc.expectedSent, sent)
+			assert.Equal(t, tc.expectedReads, repository.readCount)
+		})
+	}
+}
+
+// scriptedRead is one answer of scriptedEventRepository.ReadEvents.
+type scriptedRead struct {
+	messages []*api.EventStreamMessage
+	cursor   string
+}
+
+// scriptedEventRepository gives the scripted reads in order, and then reads without events.
+type scriptedEventRepository struct {
+	lastId    string
+	reads     []scriptedRead
+	readCount int
+}
+
+func (r *scriptedEventRepository) CheckStreamExists(_ *armadacontext.Context, _ string, _ string) (bool, error) {
+	return true, nil
+}
+
+func (r *scriptedEventRepository) ReadEvents(_ *armadacontext.Context, _, _ string, _ string, _ int64, _ time.Duration) ([]*api.EventStreamMessage, *sequence.ExternalSeqNo, error) {
+	r.readCount++
+	if r.readCount > len(r.reads) {
+		return nil, nil, nil
+	}
+	read := r.reads[r.readCount-1]
+	if read.cursor == "" {
+		return read.messages, nil, nil
+	}
+	cursor, err := sequence.Parse(read.cursor)
+	return read.messages, cursor, err
+}
+
+func (r *scriptedEventRepository) GetLastMessageId(_ *armadacontext.Context, _, _ string) (string, error) {
+	return r.lastId, nil
+}
+
 func withEventServer(ctx *armadacontext.Context, t *testing.T, action func(s *EventServer)) {
 	t.Helper()
 	err := lookout.WithUnpartitionedLookoutDb(func(db *pgxpool.Pool) error {
@@ -319,7 +410,7 @@ func withEventServer(ctx *armadacontext.Context, t *testing.T, action func(s *Ev
 		}
 		defer func() { assert.NoError(t, client.FlushDB(ctx).Err()) }()
 
-		eventRepo := NewEventRepository(client)
+		eventRepo := NewEventRepository(client, false)
 		queueRepo := armadaqueue.NewPostgresQueueRepository(db)
 		server := NewEventServer(&FakeActionAuthorizer{}, eventRepo, queueRepo)
 
