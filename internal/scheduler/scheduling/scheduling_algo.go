@@ -70,11 +70,11 @@ type FairSchedulingAlgo struct {
 	floatingResourceTypes *floatingresources.FloatingResourceTypes
 	shortJobPenalty       *ShortJobPenalty
 	tracer                trace.Tracer
-	// Whether to compare the aggregate demand against the scan.
+	// Whether to compare the queued aggregate against the scan.
 	// The scan remains authoritative; the aggregate is only read for monitoring.
-	compareAggregateDemand bool
+	compareQueuedAggregateDemand bool
 	// Whether queued demand is sourced from the aggregate.
-	useAggregateDemand bool
+	useQueuedAggregateDemand bool
 }
 
 // FairSchedulingAlgoOption configures a scheduling algorithm at construction.
@@ -125,8 +125,8 @@ func NewFairSchedulingAlgo(
 		shortJobPenalty:              shortJobPenalty,
 		stateValidator:               stateValidator,
 		tracer:                       otel.Tracer("armada.scheduler.fair_scheduling_algo"),
-		compareAggregateDemand:       config.ExperimentalAggregateDemand.Compare,
-		useAggregateDemand:           config.ExperimentalAggregateDemand.Use,
+		compareQueuedAggregateDemand: config.ExperimentalAggregateDemand.Compare,
+		useQueuedAggregateDemand:     config.ExperimentalAggregateDemand.Use,
 	}
 	for _, option := range options {
 		option(algo)
@@ -479,9 +479,27 @@ func (l *FairSchedulingAlgo) newFairSchedulingAlgoContext(ctx *armadacontext.Con
 	activeExecutorsSet := armadamaps.FromSlice(executors,
 		func(ex *schedulerobjects.Executor) string { return ex.Id },
 		func(_ *schedulerobjects.Executor) bool { return true })
+
+	crossPoolNames := currentPool.GetCrossPoolSchedulingPools()
+	// Only needed for away allocation, which requires other pools to schedule onto this one.
+	var poolNodeIdsSet map[string]bool
+	if len(poolsSchedulingOntoCurrentPool) > 0 {
+		executorNodes := armadaslices.Flatten(armadaslices.Map(executors,
+			func(ex *schedulerobjects.Executor) []*schedulerobjects.Node {
+				return armadaslices.Filter(ex.GetNodes(), func(node *schedulerobjects.Node) bool { return node.Executor == ex.Id })
+			}))
+		poolExecutorNodes := armadaslices.Filter(executorNodes, func(node *schedulerobjects.Node) bool {
+			return node.GetPool() == currentPool.Name || slices.Contains(crossPoolNames, node.GetPool())
+		})
+		poolNodeIdsSet = armadamaps.FromSlice(poolExecutorNodes,
+			func(node *schedulerobjects.Node) string { return node.GetId() },
+			func(_ *schedulerobjects.Node) bool { return true })
+	}
+
 	jobSchedulingInfo, err := l.newCalculateJobSchedulingInfo(ctx,
 		txn,
 		activeExecutorsSet,
+		poolNodeIdsSet,
 		queueByName,
 		allJobs,
 		currentPool.Name,
@@ -536,7 +554,6 @@ func (l *FairSchedulingAlgo) newFairSchedulingAlgoContext(ctx *armadacontext.Con
 		}
 	}
 
-	crossPoolNames := currentPool.GetCrossPoolSchedulingPools()
 	poolNodes := armadaslices.Filter(nodes, func(node *internaltypes.Node) bool {
 		return node.GetPool() == currentPool.Name || slices.Contains(crossPoolNames, node.GetPool())
 	})
@@ -616,15 +633,15 @@ type jobSchedulingInfo struct {
 	runningDemandByQueueAndPriorityClass map[string]map[string]internaltypes.ResourceList
 }
 
-// computeAggregateDemand reports whether the aggregate demand must be computed,
-// i.e. it is either compared against the scan or used as the source.
-func (l *FairSchedulingAlgo) computeAggregateDemand() bool {
-	return l.compareAggregateDemand || l.useAggregateDemand
+// computeQueuedAggregateDemand reports whether the queued aggregate demand must
+// be computed, i.e. it is either compared against the scan or used as the source.
+func (l *FairSchedulingAlgo) computeQueuedAggregateDemand() bool {
+	return l.compareQueuedAggregateDemand || l.useQueuedAggregateDemand
 }
 
 // queuedScanRequired reports whether queued jobs must be fetched and scanned.
 func (l *FairSchedulingAlgo) queuedScanRequired() bool {
-	return !l.useAggregateDemand || l.compareAggregateDemand
+	return !l.useQueuedAggregateDemand || l.compareQueuedAggregateDemand
 }
 
 // newCalculateJobSchedulingInfo returns the per-round scheduling info.
@@ -632,6 +649,7 @@ func (l *FairSchedulingAlgo) newCalculateJobSchedulingInfo(
 	ctx *armadacontext.Context,
 	txn *jobdb.Txn,
 	activeExecutorsSet map[string]bool,
+	poolNodeIdsSet map[string]bool,
 	queues map[string]*api.Queue,
 	jobs []*jobdb.Job,
 	currentPool string,
@@ -643,21 +661,21 @@ func (l *FairSchedulingAlgo) newCalculateJobSchedulingInfo(
 
 	// One lookup shared by Use and Compare.
 	var aggregateDemand map[string]map[string]internaltypes.ResourceList
-	if l.computeAggregateDemand() {
+	if l.computeQueuedAggregateDemand() {
 		lookupStart := time.Now()
 		aggregateDemand = queuedDemandFromAggregate(txn, queues, currentPool)
 		observeJobAggregateLookupDuration(currentPool, time.Since(lookupStart).Seconds())
 	}
 
-	info, err := l.calculateJobSchedulingInfo(ctx, activeExecutorsSet, queues, jobs, currentPool, awayAllocationPools, allPools, shortJobPenalty)
+	info, err := l.calculateJobSchedulingInfo(ctx, activeExecutorsSet, poolNodeIdsSet, queues, jobs, currentPool, awayAllocationPools, allPools, shortJobPenalty)
 	if err != nil {
 		return nil, err
 	}
-	if l.compareAggregateDemand {
+	if l.compareQueuedAggregateDemand {
 		observeJobAggregateSchedulingInfoDuration(currentPool, time.Since(start).Seconds())
 		l.compareScannedWithAggregate(ctx, aggregateDemand, currentPool, info.queuedDemandByQueueAndPriorityClass)
 	}
-	if l.useAggregateDemand {
+	if l.useQueuedAggregateDemand {
 		// Queued demand and its in-use priority classes come from the aggregate.
 		info.queuedDemandByQueueAndPriorityClass = aggregateDemand
 		for _, byPriorityClass := range aggregateDemand {
@@ -669,7 +687,7 @@ func (l *FairSchedulingAlgo) newCalculateJobSchedulingInfo(
 	return info, nil
 }
 
-func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Context, activeExecutorsSet map[string]bool,
+func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Context, activeExecutorsSet map[string]bool, poolNodeIdsSet map[string]bool,
 	queues map[string]*api.Queue, jobs []*jobdb.Job, currentPool string, awayAllocationPools []string, allPools []string,
 	shortJobPenalty *ShortJobPenaltySnapshot,
 ) (*jobSchedulingInfo, error) {
@@ -765,7 +783,7 @@ func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Conte
 					allocatedByQueueAndPriorityClass[queue.Name] = allocation
 				}
 				allocation[job.PriorityClassName()] = allocation[job.PriorityClassName()].Add(job.AllResourceRequirements())
-			} else if awayAllocationPoolsSet[pool] {
+			} else if awayAllocationPoolsSet[pool] && poolNodeIdsSet[nodeId] {
 				awayAllocation := awayAllocatedByQueueAndPriorityClass[queue.Name]
 				if awayAllocation == nil {
 					awayAllocation = make(map[string]internaltypes.ResourceList, len(l.schedulingConfig.PriorityClasses))
