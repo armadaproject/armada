@@ -735,6 +735,39 @@ func TestJobAggregate_CalculateSchedulingInfo(t *testing.T) {
 	assert.ElementsMatch(t, []*Job{away}, info.JobsByExecutorId["executor-2"])
 	assert.ElementsMatch(t, []*Job{inactive}, info.JobsByExecutorId["executor-3"])
 	assert.NotContains(t, info.JobsByExecutorId["executor-4"], unknown)
+	assert.ElementsMatch(t, []*Job{home}, info.JobsByNodeId["node-1"])
+	assert.ElementsMatch(t, []*Job{away}, info.JobsByNodeId["node-2"])
+	assert.ElementsMatch(t, []*Job{inactive}, info.JobsByNodeId["node-3"])
+	assert.NotContains(t, info.JobsByNodeId, "node-4")
+}
+
+func TestJobAggregate_RunningJobsByNodeTransitions(t *testing.T) {
+	jobDb := NewTestJobDb()
+
+	job := newAggregateTestJob(t, jobDb, "job", "queue-1", false, []string{"pool-1"}, 1).
+		WithNewRun("executor-1", "node-1", "node-1", "pool-1", 0)
+	txn := jobDb.WriteTxn()
+	require.NoError(t, txn.Upsert([]*Job{job}))
+	txn.Commit()
+
+	info := runningInfo(jobDb.ReadTxn(), "pool-1", "queue-1")
+	assert.ElementsMatch(t, []*Job{job}, info.JobsByNodeId["node-1"])
+
+	// Moving the run moves the job to the new node.
+	moved := job.WithNewRun("executor-1", "node-2", "node-2", "pool-1", 0)
+	txn = jobDb.WriteTxn()
+	require.NoError(t, txn.Upsert([]*Job{moved}))
+	txn.Commit()
+	info = runningInfo(jobDb.ReadTxn(), "pool-1", "queue-1")
+	assert.NotContains(t, info.JobsByNodeId, "node-1")
+	assert.ElementsMatch(t, []*Job{moved}, info.JobsByNodeId["node-2"])
+
+	// Deleting the job removes the node entry.
+	txn = jobDb.WriteTxn()
+	require.NoError(t, txn.BatchDelete([]string{job.Id()}))
+	txn.Commit()
+	info = runningInfo(jobDb.ReadTxn(), "pool-1", "queue-1")
+	assert.Empty(t, info.JobsByNodeId)
 }
 
 type aggregateTestKey struct {

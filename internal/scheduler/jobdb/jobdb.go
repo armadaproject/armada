@@ -604,6 +604,7 @@ func (txn *Txn) Upsert(jobs []*Job) error {
 	// First, delete any jobs to be upserted from the sets of queued and unvalidated jobs
 	// We will replace these jobs later if they are still queued
 	if hasJobs {
+		existingJobs := make([]*Job, 0, len(jobs))
 		for _, job := range jobs {
 			existingJob, ok := txn.jobsById.Get(job.id)
 			if ok {
@@ -634,10 +635,11 @@ func (txn *Txn) Upsert(jobs []*Job) error {
 					txn.unvalidatedJobs = &newUnvalidatedJobs
 				}
 
-				if txn.aggregate.enabled() {
-					txn.aggregate.remove(existingJob)
-				}
+				existingJobs = append(existingJobs, existingJob)
 			}
+		}
+		if txn.aggregate.enabled() {
+			txn.aggregate.removeAll(existingJobs)
 		}
 	}
 
@@ -983,8 +985,17 @@ func (txn *Txn) GetQueueDemand(pool string, queue string) map[string]internaltyp
 	return txn.aggregate.getQueueDemand(pool, queue)
 }
 
+// GetPoolDemand returns queued demand for the given pool by queue, then
+// priority class, derived from the aggregate in one pass.
+func (txn *Txn) GetPoolDemand(pool string) map[string]map[string]internaltypes.ResourceList {
+	if !txn.aggregate.queuedEnabled {
+		return map[string]map[string]internaltypes.ResourceList{}
+	}
+	return txn.aggregate.getPoolDemand(pool)
+}
+
 // CalculateSchedulingInfo derives running scheduling information from the
-// running aggregate and the leased jobs.
+// running aggregate.
 func (txn *Txn) CalculateSchedulingInfo(
 	activeExecutorsSet map[string]bool,
 	currentPool string,
@@ -995,6 +1006,7 @@ func (txn *Txn) CalculateSchedulingInfo(
 	info := &SchedulingInfo{
 		JobsByExecutorId:                     map[string][]*Job{},
 		JobsByPool:                           map[string][]*Job{},
+		JobsByNodeId:                         map[string][]*Job{},
 		DemandByQueueAndPriorityClass:        map[string]map[string]internaltypes.ResourceList{},
 		AllocatedByQueueAndPriorityClass:     map[string]map[string]internaltypes.ResourceList{},
 		AwayAllocatedByQueueAndPriorityClass: map[string]map[string]internaltypes.ResourceList{},
@@ -1005,61 +1017,44 @@ func (txn *Txn) CalculateSchedulingInfo(
 	}
 
 	allPoolsSet := util.StringListToSet(allPools)
-	awayPoolsSet := util.StringListToSet(awayAllocationPools)
 
-	if txn.leasedJobs != nil {
-		for _, job := range txn.leasedJobs.Items() {
-			run := job.LatestRun()
-			if run == nil || (knownQueues != nil && !knownQueues[job.Queue()]) {
+	if txn.aggregate.runningJobsByNode != nil {
+		nodeIt := txn.aggregate.runningJobsByNode.Iterator()
+		for !nodeIt.Done() {
+			nodeId, nodeJobs, _ := nodeIt.Next()
+			if nodeJobs == nil {
 				continue
 			}
-			pool := run.Pool()
-			info.JobsByPool[pool] = append(info.JobsByPool[pool], job)
-			if allPoolsSet[pool] {
-				executor := run.Executor()
-				info.JobsByExecutorId[executor] = append(info.JobsByExecutorId[executor], job)
+			jobIt := nodeJobs.Iterator()
+			for !jobIt.Done() {
+				_, job, _ := jobIt.Next()
+				run := job.LatestRun()
+				if run == nil || (knownQueues != nil && !knownQueues[job.Queue()]) {
+					continue
+				}
+				info.InUsePriorityClasses[job.PriorityClassName()] = true
+				info.JobsByNodeId[nodeId] = append(info.JobsByNodeId[nodeId], job)
+				pool := run.Pool()
+				info.JobsByPool[pool] = append(info.JobsByPool[pool], job)
+				if allPoolsSet[pool] {
+					executor := run.Executor()
+					info.JobsByExecutorId[executor] = append(info.JobsByExecutorId[executor], job)
+				}
 			}
 		}
 	}
 
-	poolIt := txn.aggregate.allocatedByExecutor.Iterator()
-	for !poolIt.Done() {
-		pool, executorMap, _ := poolIt.Next()
-		if executorMap == nil {
+	// Only the current pool and pools scheduling onto it contribute demand or
+	// allocation; query them directly instead of iterating every pool.
+	if executorMap, ok := txn.aggregate.allocatedByExecutor.Get(currentPool); ok && executorMap != nil {
+		addPoolResources(info, executorMap, activeExecutorsSet, knownQueues, true, false)
+	}
+	for _, awayPool := range awayAllocationPools {
+		if awayPool == currentPool {
 			continue
 		}
-		homePool := pool == currentPool
-		awayPool := awayPoolsSet[pool]
-		executorIt := executorMap.Iterator()
-		for !executorIt.Done() {
-			executor, queueMap, _ := executorIt.Next()
-			if queueMap == nil {
-				continue
-			}
-			active := activeExecutorsSet[executor]
-			queueIt := queueMap.Iterator()
-			for !queueIt.Done() {
-				queue, pcMap, _ := queueIt.Next()
-				if pcMap == nil || (knownQueues != nil && !knownQueues[queue]) {
-					continue
-				}
-				pcIt := pcMap.Iterator()
-				for !pcIt.Done() {
-					pc, bucket, _ := pcIt.Next()
-					rl := bucket.resources
-					info.InUsePriorityClasses[pc] = true
-					if homePool {
-						addResource(info.DemandByQueueAndPriorityClass, queue, pc, rl)
-					}
-					if active {
-						if homePool {
-							addResource(info.AllocatedByQueueAndPriorityClass, queue, pc, rl)
-						} else if awayPool {
-							addResource(info.AwayAllocatedByQueueAndPriorityClass, queue, pc, rl)
-						}
-					}
-				}
-			}
+		if executorMap, ok := txn.aggregate.allocatedByExecutor.Get(awayPool); ok && executorMap != nil {
+			addPoolResources(info, executorMap, activeExecutorsSet, knownQueues, false, true)
 		}
 	}
 
@@ -1097,8 +1092,15 @@ func (txn *Txn) BatchDelete(jobIds []string) error {
 	if err := txn.checkWritableTransaction(); err != nil {
 		return err
 	}
+	deletedJobs := make([]*Job, 0, len(jobIds))
 	for _, id := range jobIds {
-		txn.delete(id)
+		if job, present := txn.jobsById.Get(id); present {
+			deletedJobs = append(deletedJobs, job)
+			txn.delete(id)
+		}
+	}
+	if txn.aggregate.enabled() {
+		txn.aggregate.removeAll(deletedJobs)
 	}
 	return nil
 }
@@ -1108,9 +1110,6 @@ func (txn *Txn) BatchDelete(jobIds []string) error {
 func (txn *Txn) delete(jobId string) {
 	job, present := txn.jobsById.Get(jobId)
 	if present {
-		if txn.aggregate.enabled() {
-			txn.aggregate.remove(job)
-		}
 		txn.jobsById = txn.jobsById.Delete(jobId)
 		for _, run := range job.runsById {
 			txn.jobsByRunId = txn.jobsByRunId.Delete(run.id)
