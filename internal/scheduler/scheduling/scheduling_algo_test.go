@@ -1803,7 +1803,7 @@ func TestCalculateJobSchedulingInfo_MismatchUsesScanAndRecords(t *testing.T) {
 	beforeMismatches := testutil.ToFloat64(jobAggregateMismatches.WithLabelValues(pool))
 
 	info, err := algo.newCalculateJobSchedulingInfo(
-		ctx, txn, map[string]bool{}, queues,
+		ctx, txn, map[string]bool{}, nil, queues,
 		[]*jobdb.Job{queued, phantom}, pool, nil, []string{pool}, nil,
 	)
 	require.NoError(t, err)
@@ -1830,7 +1830,7 @@ func TestCalculateJobSchedulingInfo_AggregateDemandDisabledPublishesNothing(t *t
 
 	before := testutil.ToFloat64(jobAggregateComparisons.WithLabelValues(pool))
 	_, err := algo.newCalculateJobSchedulingInfo(
-		ctx, txn, map[string]bool{}, queues,
+		ctx, txn, map[string]bool{}, nil, queues,
 		[]*jobdb.Job{queued, phantom}, pool, nil, []string{pool}, nil,
 	)
 	require.NoError(t, err)
@@ -1855,7 +1855,7 @@ func TestCalculateJobSchedulingInfo_AggregateDemandAgreementPublishesComparisonO
 	beforeMismatches := testutil.ToFloat64(jobAggregateMismatches.WithLabelValues(pool))
 
 	info, err := algo.newCalculateJobSchedulingInfo(
-		ctx, txn, map[string]bool{}, queues,
+		ctx, txn, map[string]bool{}, nil, queues,
 		[]*jobdb.Job{queued}, pool, nil, []string{pool}, nil,
 	)
 	require.NoError(t, err)
@@ -1885,7 +1885,7 @@ func TestCalculateJobSchedulingInfo_UsesAggregateForQueuedDemand(t *testing.T) {
 	algo := &FairSchedulingAlgo{useQueuedAggregateDemand: true}
 
 	info, err := algo.newCalculateJobSchedulingInfo(
-		ctx, txn, map[string]bool{"executor-1": true}, queues,
+		ctx, txn, map[string]bool{"executor-1": true}, nil, queues,
 		[]*jobdb.Job{unscanned, leased}, pool, nil, []string{pool}, nil,
 	)
 	require.NoError(t, err)
@@ -1921,7 +1921,7 @@ func TestCalculateJobSchedulingInfo_JobsInStopping(t *testing.T) {
 			}
 
 			info, err := (&FairSchedulingAlgo{}).calculateJobSchedulingInfo(
-				armadacontext.Background(), map[string]bool{"executor": true}, map[string]*api.Queue{"q1": {Name: "q1"}},
+				armadacontext.Background(), map[string]bool{"executor": true}, nil, map[string]*api.Queue{"q1": {Name: "q1"}},
 				[]*jobdb.Job{job}, pool, nil, []string{pool}, nil,
 			)
 			require.NoError(t, err)
@@ -1933,6 +1933,29 @@ func TestCalculateJobSchedulingInfo_JobsInStopping(t *testing.T) {
 			assert.Equal(t, []*jobdb.Job{job}, info.jobsByPool[pool])
 		})
 	}
+}
+
+func TestCalculateJobSchedulingInfo_AwayAllocationOnlyCountsJobsOnCurrentPoolNodes(t *testing.T) {
+	const (
+		homePool = "home"
+		awayPool = "away"
+	)
+	onCurrentPoolNode := testfixtures.Test1Cpu4GiJob("q1", testfixtures.PriorityClass0).
+		WithQueued(false).WithPools([]string{awayPool}).WithNewRun("executor", "home-node", "home-node", awayPool, 0)
+	onAwayPoolNode := testfixtures.Test1Cpu4GiJob("q1", testfixtures.PriorityClass0).
+		WithQueued(false).WithPools([]string{awayPool}).WithNewRun("executor", "away-node", "away-node", awayPool, 0)
+
+	info, err := (&FairSchedulingAlgo{}).calculateJobSchedulingInfo(
+		armadacontext.Background(), map[string]bool{"executor": true}, map[string]bool{"home-node": true},
+		map[string]*api.Queue{"q1": {Name: "q1"}},
+		[]*jobdb.Job{onCurrentPoolNode, onAwayPoolNode}, homePool, []string{awayPool}, []string{homePool, awayPool}, nil,
+	)
+	require.NoError(t, err)
+
+	awayAllocated := info.awayAllocatedByQueueAndPriorityClass["q1"][testfixtures.PriorityClass0].GetByNameZeroIfMissing("cpu")
+	assert.Equal(t, int64(1), awayAllocated.Value())
+	assert.Empty(t, info.allocatedByQueueAndPriorityClass)
+	assert.ElementsMatch(t, []*jobdb.Job{onCurrentPoolNode, onAwayPoolNode}, info.jobsByPool[awayPool])
 }
 
 func TestReconcilePoolJobs_SkipsGangMembersInStopping(t *testing.T) {

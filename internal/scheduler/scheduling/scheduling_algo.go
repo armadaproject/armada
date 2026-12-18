@@ -485,9 +485,21 @@ func (l *FairSchedulingAlgo) newFairSchedulingAlgoContext(
 	allJobs = append(allJobs, leasedJobs...)
 	allJobs = append(allJobs, queuedJobs...)
 
+	// Only needed for away allocation, which requires other pools to schedule onto this one.
+	var poolNodeIdsSet map[string]bool
+	if len(poolsSchedulingOntoCurrentPool) > 0 {
+		poolNodeIdsSet = map[string]bool{}
+		for _, nodePool := range currentPool.GetNodePools() {
+			for _, nodeId := range executorState.GetNodeIdsForPool(nodePool) {
+				poolNodeIdsSet[nodeId] = true
+			}
+		}
+	}
+
 	jobSchedulingInfo, err := l.newCalculateJobSchedulingInfo(ctx,
 		txn,
 		executorState.ExecutorIds(),
+		poolNodeIdsSet,
 		queueByName,
 		allJobs,
 		currentPool.Name,
@@ -623,6 +635,7 @@ func (l *FairSchedulingAlgo) newCalculateJobSchedulingInfo(
 	ctx *armadacontext.Context,
 	txn *jobdb.Txn,
 	activeExecutorsSet map[string]bool,
+	poolNodeIdsSet map[string]bool,
 	queues map[string]*api.Queue,
 	jobs []*jobdb.Job,
 	currentPool string,
@@ -640,7 +653,7 @@ func (l *FairSchedulingAlgo) newCalculateJobSchedulingInfo(
 		observeJobAggregateLookupDuration(currentPool, time.Since(lookupStart).Seconds())
 	}
 
-	info, err := l.calculateJobSchedulingInfo(ctx, activeExecutorsSet, queues, jobs, currentPool, awayAllocationPools, allPools, shortJobPenalty)
+	info, err := l.calculateJobSchedulingInfo(ctx, activeExecutorsSet, poolNodeIdsSet, queues, jobs, currentPool, awayAllocationPools, allPools, shortJobPenalty)
 	if err != nil {
 		return nil, err
 	}
@@ -660,7 +673,7 @@ func (l *FairSchedulingAlgo) newCalculateJobSchedulingInfo(
 	return info, nil
 }
 
-func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Context, activeExecutorsSet map[string]bool,
+func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Context, activeExecutorsSet map[string]bool, poolNodeIdsSet map[string]bool,
 	queues map[string]*api.Queue, jobs []*jobdb.Job, currentPool string, awayAllocationPools []string, allPools []string,
 	shortJobPenalty *ShortJobPenaltySnapshot,
 ) (*jobSchedulingInfo, error) {
@@ -755,7 +768,7 @@ func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Conte
 					allocatedByQueueAndPriorityClass[queue.Name] = allocation
 				}
 				allocation[job.PriorityClassName()] = allocation[job.PriorityClassName()].Add(job.AllResourceRequirements())
-			} else if awayAllocationPoolsSet[pool] {
+			} else if awayAllocationPoolsSet[pool] && poolNodeIdsSet[nodeId] {
 				awayAllocation := awayAllocatedByQueueAndPriorityClass[queue.Name]
 				if awayAllocation == nil {
 					awayAllocation = make(map[string]internaltypes.ResourceList, len(l.schedulingConfig.PriorityClasses))

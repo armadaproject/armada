@@ -90,6 +90,17 @@ func (s *ExecutorState) GetHealthyNodesForPool(pool string, nodeFactory *interna
 	return result
 }
 
+// GetNodeIdsForPool returns the ids of the nodes in pool, including those of unhealthy executors.
+func (s *ExecutorState) GetNodeIdsForPool(pool string) []string {
+	var result []string
+	for _, executor := range s.executors {
+		for _, node := range executor.nodesByPool[pool] {
+			result = append(result, node.GetId())
+		}
+	}
+	return result
+}
+
 // LogHealth logs why each unhealthy executor is not scheduled onto, and a summary.
 func (s *ExecutorState) LogHealth(ctx *armadacontext.Context) {
 	healthy := 0
