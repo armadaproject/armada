@@ -9,7 +9,7 @@ import (
 	"github.com/armadaproject/armada/internal/scheduler/jobdb"
 )
 
-type invalidGangJobDetails struct {
+type gangJobValidationDetails struct {
 	jobId               string
 	reason              string
 	awaitingGangMembers bool
@@ -25,7 +25,7 @@ func gangKeyForJob(job *jobdb.Job) gangKey {
 }
 
 type SubmitGangValidator interface {
-	Validate(txn *jobdb.Txn, jobs []*jobdb.Job) ([]*invalidGangJobDetails, error)
+	Validate(txn *jobdb.Txn, jobs []*jobdb.Job) ([]*gangJobValidationDetails, error)
 }
 
 type GangValidator struct{}
@@ -34,8 +34,8 @@ func NewGangValidator() *GangValidator {
 	return &GangValidator{}
 }
 
-func (g *GangValidator) Validate(txn *jobdb.Txn, jobs []*jobdb.Job) ([]*invalidGangJobDetails, error) {
-	var result []*invalidGangJobDetails
+func (g *GangValidator) Validate(txn *jobdb.Txn, jobs []*jobdb.Job) ([]*gangJobValidationDetails, error) {
+	var result []*gangJobValidationDetails
 
 	for key, gangJobs := range armadaslices.GroupByFunc(jobs, gangKeyForJob) {
 		if key.gangId == "" {
@@ -49,7 +49,7 @@ func (g *GangValidator) Validate(txn *jobdb.Txn, jobs []*jobdb.Job) ([]*invalidG
 
 		if awaitingGangMembers || reason != "" {
 			for _, gangJob := range gangJobs {
-				result = append(result, &invalidGangJobDetails{
+				result = append(result, &gangJobValidationDetails{
 					jobId:               gangJob.Id(),
 					reason:              reason,
 					awaitingGangMembers: awaitingGangMembers,
