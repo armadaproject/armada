@@ -2,8 +2,10 @@ package scheduler
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	testclock "k8s.io/utils/clock/testing"
 
 	armadaslices "github.com/armadaproject/armada/internal/common/slices"
 	"github.com/armadaproject/armada/internal/scheduler/jobdb"
@@ -107,7 +109,7 @@ func TestGangValidator_Validate(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			gangValidator := NewGangValidator()
+			gangValidator := NewGangValidator(0, testclock.NewFakeClock(time.Time{}))
 
 			jobDb := testfixtures.NewJobDb(testfixtures.TestResourceListFactory)
 			txn := jobDb.WriteTxn()
@@ -141,7 +143,7 @@ func TestGangValidator_Validate(t *testing.T) {
 }
 
 func TestGangValidator_Validate_ErrorsOnJobsMissingFromTxn(t *testing.T) {
-	gangValidator := NewGangValidator()
+	gangValidator := NewGangValidator(0, testclock.NewFakeClock(time.Time{}))
 	jobsToValidate := createNQueuedGangJob(2, "id-1", 2)
 
 	jobDb := testfixtures.NewJobDb(testfixtures.TestResourceListFactory)
