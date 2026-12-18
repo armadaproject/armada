@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
+
+	"k8s.io/utils/clock"
 
 	armadaslices "github.com/armadaproject/armada/internal/common/slices"
 	"github.com/armadaproject/armada/internal/scheduler/jobdb"
@@ -28,10 +31,16 @@ type SubmitGangValidator interface {
 	Validate(txn *jobdb.Txn, jobs []*jobdb.Job) ([]*gangJobValidationDetails, error)
 }
 
-type GangValidator struct{}
+type GangValidator struct {
+	incompleteGangTimeout time.Duration
+	clock                 clock.PassiveClock
+}
 
-func NewGangValidator() *GangValidator {
-	return &GangValidator{}
+func NewGangValidator(incompleteGangTimeout time.Duration, clk clock.PassiveClock) *GangValidator {
+	return &GangValidator{
+		incompleteGangTimeout: incompleteGangTimeout,
+		clock:                 clk,
+	}
 }
 
 func (g *GangValidator) Validate(txn *jobdb.Txn, jobs []*jobdb.Job) ([]*gangJobValidationDetails, error) {

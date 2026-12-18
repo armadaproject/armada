@@ -2509,10 +2509,11 @@ func TestScheduler_TestSyncState(t *testing.T) {
 }
 
 func TestSubmitCheck_InvalidGangResource(t *testing.T) {
+	testClock := clock.NewFakeClock(time.Now())
 	s := &Scheduler{
-		queueCache: &testQueueCache{}, gangValidator: NewGangValidator(),
+		queueCache: &testQueueCache{}, gangValidator: NewGangValidator(0, testClock),
 		submitChecker: &testSubmitChecker{checkSuccess: true, pools: []string{"pool"}},
-		metrics:       schedulerMetrics, clock: clock.NewFakeClock(time.Now()),
+		metrics:       schedulerMetrics, clock: testClock,
 		shortJobPenalty: scheduling.NewShortJobPenalty(nil),
 	}
 	gang := createNQueuedGangJob(2, "gang", 2)
@@ -2563,9 +2564,10 @@ func TestSubmitCheck_GangValidation(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			checker := &testSubmitChecker{checkSuccess: true, pools: []string{"pool"}}
+			testClock := clock.NewFakeClock(time.Now())
 			s := &Scheduler{
-				queueCache: &testQueueCache{}, submitChecker: checker, gangValidator: NewGangValidator(),
-				metrics: schedulerMetrics, clock: clock.NewFakeClock(time.Now()),
+				queueCache: &testQueueCache{}, submitChecker: checker, gangValidator: NewGangValidator(0, testClock),
+				metrics: schedulerMetrics, clock: testClock,
 			}
 			txn := testfixtures.NewJobDbWithJobs(tc.jobs).WriteTxn()
 			defer txn.Abort()
@@ -2589,9 +2591,10 @@ func TestSubmitCheck_GangValidation(t *testing.T) {
 func TestSubmitCheck_IncompleteGangBecomesComplete(t *testing.T) {
 	ctx := armadacontext.Background()
 	checker := &testSubmitChecker{checkSuccess: true, pools: []string{"pool"}}
+	testClock := clock.NewFakeClock(time.Now())
 	s := &Scheduler{
-		queueCache: &testQueueCache{}, submitChecker: checker, gangValidator: NewGangValidator(),
-		metrics: schedulerMetrics, clock: clock.NewFakeClock(time.Now()),
+		queueCache: &testQueueCache{}, submitChecker: checker, gangValidator: NewGangValidator(0, testClock),
+		metrics: schedulerMetrics, clock: testClock,
 		jobDb: testfixtures.NewJobDb(testfixtures.TestResourceListFactory),
 	}
 
