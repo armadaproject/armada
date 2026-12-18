@@ -144,21 +144,87 @@ func TestGangValidator_Validate(t *testing.T) {
 }
 
 func TestGangValidator_IncompleteGangTimeout(t *testing.T) {
-	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
-	validator := NewGangValidator(10*time.Minute, testclock.NewFakeClock(now))
-	jobs := createNQueuedGangJob(3, "example-gang", 4)
-	jobs[0] = jobs[0].WithSubmittedTime(now.Add(-time.Minute).UnixNano())
-	jobs[1] = jobs[1].WithSubmittedTime(now.Add(-10 * time.Minute).UnixNano())
-	jobs[2] = jobs[2].WithSubmittedTime(now.Add(-5 * time.Minute).UnixNano())
-	txn := testfixtures.NewJobDbWithJobs(jobs).ReadTxn()
+	const timeout = 10 * time.Minute
+	const expired = "gang example-gang is incomplete after 10m0s: received 3 of 4 members"
+	start := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	jobs := createNQueuedGangJob(4, "example-gang", 4)
+	first := jobs[0].WithSubmittedTime(start.UnixNano())
+	second := jobs[1].WithSubmittedTime(start.Add(5 * time.Minute).UnixNano())
+	third := jobs[2].WithSubmittedTime(start.Add(9 * time.Minute).UnixNano())
+	last := jobs[3].WithSubmittedTime(start.Add(11 * time.Minute).UnixNano())
+	partial := []*jobdb.Job{first, second, third}
 
-	// The earliest member reaching the deadline expires all three together.
-	result, err := validator.Validate(txn, jobs)
-	require.NoError(t, err)
-	require.Len(t, result, 3)
-	for _, details := range result {
-		require.False(t, details.awaitingGangMembers)
-		require.Equal(t, "gang example-gang is incomplete after 10m0s: received 3 of 4 members", details.reason)
+	tests := map[string]struct {
+		timeout        time.Duration
+		elapsed        time.Duration
+		existingJobs   []*jobdb.Job
+		jobsToValidate []*jobdb.Job
+		wantWaiting    bool
+		wantReason     string
+	}{
+		"zero timeout disables expiration": {
+			timeout: 0, elapsed: 24 * time.Hour,
+			jobsToValidate: partial, wantWaiting: true,
+		},
+		"one nanosecond before deadline": {
+			timeout: timeout, elapsed: timeout - time.Nanosecond,
+			jobsToValidate: partial, wantWaiting: true,
+		},
+		"all members expire at the earliest submission's deadline": {
+			timeout: timeout, elapsed: timeout,
+			jobsToValidate: partial, wantReason: expired,
+		},
+		"reversed submission order does not change the deadline": {
+			timeout: timeout, elapsed: timeout,
+			jobsToValidate: []*jobdb.Job{third, second, first}, wantReason: expired,
+		},
+		"one nanosecond after deadline": {
+			timeout: timeout, elapsed: timeout + time.Nanosecond,
+			jobsToValidate: partial, wantReason: expired,
+		},
+		"gang completed after deadline but before evaluation": {
+			timeout: timeout, elapsed: 12 * time.Minute,
+			jobsToValidate: []*jobdb.Job{first, second, third, last},
+		},
+		"cancelled oldest member no longer determines the deadline": {
+			timeout: timeout, elapsed: 12 * time.Minute,
+			existingJobs:   []*jobdb.Job{first.WithCancelled(true).WithQueued(false)},
+			jobsToValidate: []*jobdb.Job{second, third, last}, wantWaiting: true,
+		},
+		"remaining members expire at the second member's deadline": {
+			timeout: timeout, elapsed: 15 * time.Minute,
+			existingJobs:   []*jobdb.Job{first.WithCancelled(true).WithQueued(false)},
+			jobsToValidate: []*jobdb.Job{second, third, last}, wantReason: expired,
+		},
+		"inconsistent metadata takes precedence over expiration": {
+			timeout: timeout, elapsed: 12 * time.Minute,
+			jobsToValidate: []*jobdb.Job{first, second.WithGangInfo(jobdb.CreateGangInfo("example-gang", 5, "node-uniformity"))},
+			wantReason:     "cannot submit jobs with different gang info",
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			validator := NewGangValidator(tc.timeout, testclock.NewFakeClock(start.Add(tc.elapsed)))
+			txn := testfixtures.NewJobDbWithJobs(append(tc.existingJobs, tc.jobsToValidate...)).ReadTxn()
+			result, err := validator.Validate(txn, tc.jobsToValidate)
+			require.NoError(t, err)
+			if !tc.wantWaiting && tc.wantReason == "" {
+				require.Empty(t, result)
+				return
+			}
+			var ids []string
+			for _, details := range result {
+				ids = append(ids, details.jobId)
+				require.Equal(t, tc.wantWaiting, details.awaitingGangMembers)
+				if tc.wantReason == "" || tc.wantReason == expired {
+					require.Equal(t, tc.wantReason, details.reason)
+				} else {
+					// Structural errors include dynamically generated job IDs.
+					require.Contains(t, details.reason, tc.wantReason)
+				}
+			}
+			require.ElementsMatch(t, armadaslices.Map(tc.jobsToValidate, (*jobdb.Job).Id), ids)
+		})
 	}
 }
 
