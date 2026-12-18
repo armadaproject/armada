@@ -459,6 +459,37 @@
         }
       }
     },
+    "/v1/jobs/{jobId}": {
+      "get": {
+        "tags": [
+          "Jobs"
+        ],
+        "summary": "Gets one job, with what ListJobs lists of it and what GetJobDetails gives of it, read together. It fails with\nNOT_FOUND if the server does not know the job, as GetQueue does for a queue.",
+        "operationId": "GetJob",
+        "parameters": [
+          {
+            "type": "string",
+            "name": "jobId",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/apiGetJobResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/runtimeError"
+            }
+          }
+        }
+      }
+    },
     "/v1/jobset/cancel": {
       "post": {
         "tags": [
@@ -1077,6 +1108,20 @@
           "additionalProperties": {
             "$ref": "#/definitions/apiActiveQueues"
           }
+        }
+      }
+    },
+    "apiGetJobResponse": {
+      "description": "One job with everything that is known of it.",
+      "type": "object",
+      "properties": {
+        "details": {
+          "description": "The job as GetJobDetails gives it, with its job spec, why its runs did not succeed, and why it was rejected if it\nwas. It is of the same moment as job: the two are read together.",
+          "$ref": "#/definitions/apiJobDetails"
+        },
+        "job": {
+          "description": "The job as ListJobs lists it, with what it requests, who owns it and its runs.",
+          "$ref": "#/definitions/apiJobSummary"
         }
       }
     },
