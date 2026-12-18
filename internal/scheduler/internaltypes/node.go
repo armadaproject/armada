@@ -7,6 +7,7 @@ import (
 	"golang.org/x/exp/maps"
 	"golang.org/x/exp/slices"
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
 
 	"github.com/armadaproject/armada/internal/common/util"
 	"github.com/armadaproject/armada/internal/scheduler/configuration"
@@ -373,7 +374,7 @@ func (node *Node) FindMatchingUntoleratedTaint(tolerations ...[]v1.Toleration) (
 	return koTaint.FindMatchingUntoleratedTaint(node.taints, tolerations...)
 }
 
-func (node *Node) MatchNodeSelectorTerms(nodeSelector *v1.NodeSelector) (bool, error) {
+func (node *Node) MatchNodeSelectorTerms(nodeSelector *nodeaffinity.LazyErrorNodeSelector) (bool, error) {
 	return label.MatchNodeSelectorTerms(node.labels, nodeSelector)
 }
 

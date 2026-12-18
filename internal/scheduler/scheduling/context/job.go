@@ -8,6 +8,7 @@ import (
 
 	"golang.org/x/exp/maps"
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
 
 	"github.com/armadaproject/armada/internal/common/armadacontext"
 	armadamaps "github.com/armadaproject/armada/internal/common/maps"
@@ -67,6 +68,35 @@ type JobSchedulingContext struct {
 	GangNodeUniformityLabelName string
 	// Gang node uniformity label value (e.g., "rack-1") - the actual value selected during scheduling
 	GangNodeUniformityLabelValue string
+	// requiredNodeAffinity is the required node affinity of PodRequirements as
+	// last parsed by RequiredNodeAffinity, or nil if it has not been parsed. It
+	// is a single pointer so that jobs without node affinity pay 8 bytes for it.
+	requiredNodeAffinity *parsedNodeSelector
+}
+
+// parsedNodeSelector is a node selector and its parsed form.
+type parsedNodeSelector struct {
+	source *v1.NodeSelector
+	parsed *nodeaffinity.LazyErrorNodeSelector
+}
+
+// RequiredNodeAffinity returns the required node affinity of PodRequirements
+// and its parsed form, or nil and nil if the job has none. The parsed form is
+// kept on jctx and reused until PodRequirements holds a different
+// *v1.NodeSelector, so a selector must not be changed in place once its job is
+// being scheduled. It is not safe for concurrent use.
+func (jctx *JobSchedulingContext) RequiredNodeAffinity() (*v1.NodeSelector, *nodeaffinity.LazyErrorNodeSelector) {
+	nodeSelector := jctx.PodRequirements.GetAffinityNodeSelector()
+	if nodeSelector == nil {
+		return nil, nil
+	}
+	if jctx.requiredNodeAffinity == nil || jctx.requiredNodeAffinity.source != nodeSelector {
+		jctx.requiredNodeAffinity = &parsedNodeSelector{
+			source: nodeSelector,
+			parsed: nodeaffinity.NewLazyErrorNodeSelector(nodeSelector),
+		}
+	}
+	return nodeSelector, jctx.requiredNodeAffinity.parsed
 }
 
 func (jctx *JobSchedulingContext) IsHomeJob(currentPool string) bool {
