@@ -604,7 +604,11 @@ func (txn *Txn) Upsert(jobs []*Job) error {
 	// First, delete any jobs to be upserted from the sets of queued and unvalidated jobs
 	// We will replace these jobs later if they are still queued
 	if hasJobs {
-		existingJobs := make([]*Job, 0, len(jobs))
+		aggregateEnabled := txn.aggregate.enabled()
+		var existingJobs []*Job
+		if aggregateEnabled {
+			existingJobs = make([]*Job, 0, len(jobs))
+		}
 		for _, job := range jobs {
 			existingJob, ok := txn.jobsById.Get(job.id)
 			if ok {
@@ -635,10 +639,12 @@ func (txn *Txn) Upsert(jobs []*Job) error {
 					txn.unvalidatedJobs = &newUnvalidatedJobs
 				}
 
-				existingJobs = append(existingJobs, existingJob)
+				if aggregateEnabled {
+					existingJobs = append(existingJobs, existingJob)
+				}
 			}
 		}
-		if txn.aggregate.enabled() {
+		if len(existingJobs) > 0 {
 			txn.aggregate.removeAll(existingJobs)
 		}
 	}
@@ -1092,14 +1098,19 @@ func (txn *Txn) BatchDelete(jobIds []string) error {
 	if err := txn.checkWritableTransaction(); err != nil {
 		return err
 	}
-	deletedJobs := make([]*Job, 0, len(jobIds))
+	var deletedJobs []*Job
+	if txn.aggregate.enabled() {
+		deletedJobs = make([]*Job, 0, len(jobIds))
+	}
 	for _, id := range jobIds {
 		if job, present := txn.jobsById.Get(id); present {
-			deletedJobs = append(deletedJobs, job)
+			if deletedJobs != nil {
+				deletedJobs = append(deletedJobs, job)
+			}
 			txn.delete(id)
 		}
 	}
-	if txn.aggregate.enabled() {
+	if len(deletedJobs) > 0 {
 		txn.aggregate.removeAll(deletedJobs)
 	}
 	return nil

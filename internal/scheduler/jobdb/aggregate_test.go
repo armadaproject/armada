@@ -828,6 +828,107 @@ func TestJobAggregate_ChurnMatchesReference(t *testing.T) {
 	}
 }
 
+func TestJobAggregate_RunningChurnMatchesReference(t *testing.T) {
+	jobDb := NewTestJobDb()
+	rng := rand.New(rand.NewSource(84))
+	pools := []string{"pool-1", "pool-2", "pool-3"}
+	queues := []string{"q1", "q2"}
+	priorityClasses := []string{"foo", "bar"}
+	ids := []string{"a", "b", "c", "d", "e", "f"}
+
+	for i := 0; i < 300; i++ {
+		if rng.Intn(6) == 0 {
+			id := ids[rng.Intn(len(ids))]
+			txn := jobDb.WriteTxn()
+			require.NoError(t, txn.BatchDelete([]string{id}))
+			txn.Commit()
+		} else {
+			id := ids[rng.Intn(len(ids))]
+			queued := rng.Intn(3) == 0
+			selectedPools := randomPoolSubset(rng, pools)
+			job := newAggregateTestJobWithPC(
+				t, jobDb, id, queues[rng.Intn(len(queues))], priorityClasses[rng.Intn(len(priorityClasses))],
+				queued, selectedPools,
+				cpuAndMemory(int64(rng.Intn(5)), int64(rng.Intn(8))),
+			)
+			if !queued && rng.Intn(4) != 0 {
+				executor := fmt.Sprintf("executor-%d", rng.Intn(3))
+				node := fmt.Sprintf("node-%d", rng.Intn(4))
+				job = job.WithNewRun(executor, node, node, selectedPools[0], 0)
+			}
+			if rng.Intn(7) == 0 {
+				job = job.WithFailed(true)
+			}
+			txn := jobDb.WriteTxn()
+			require.NoError(t, txn.Upsert([]*Job{job}))
+			txn.Commit()
+		}
+
+		allJobs := jobDb.ReadTxn().GetAll()
+		reference := referenceRunningAggregate(allJobs)
+		requireRunningAggregatesEqual(t, reference, observedRunningAggregate(jobDb.aggregate), fmt.Sprintf("op %d raw", i))
+
+		if i%20 == 0 {
+			info := runningInfo(jobDb.ReadTxn(), "pool-1", queues...)
+			requireRunningJobsByNodeEqual(t, referenceRunningJobsByNode(allJobs), info.JobsByNodeId, fmt.Sprintf("op %d jobs by node", i))
+		}
+	}
+}
+
+func referenceRunningAggregate(jobs []*Job) map[aggregateRunningTestKey]internaltypes.ResourceList {
+	result := map[aggregateRunningTestKey]internaltypes.ResourceList{}
+	for _, job := range jobs {
+		if job.InTerminalState() || job.Queued() {
+			continue
+		}
+		run := job.LatestRun()
+		if run == nil {
+			continue
+		}
+		key := aggregateRunningTestKey{
+			pool:     run.Pool(),
+			executor: run.Executor(),
+			queue:    job.Queue(),
+			pc:       job.PriorityClassName(),
+		}
+		result[key] = result[key].Add(job.AllResourceRequirements())
+	}
+	return result
+}
+
+func requireRunningAggregatesEqual(t *testing.T, want, got map[aggregateRunningTestKey]internaltypes.ResourceList, context string) {
+	t.Helper()
+	for key, wantRL := range want {
+		gotRL, ok := got[key]
+		require.Truef(t, ok, "%s: missing key %v", context, key)
+		require.Truef(t, wantRL.Equal(gotRL), "%s: key %v want %s got %s", context, key, wantRL, gotRL)
+	}
+	require.Equalf(t, len(want), len(got), "%s: key count", context)
+}
+
+func referenceRunningJobsByNode(jobs []*Job) map[string][]*Job {
+	result := map[string][]*Job{}
+	for _, job := range jobs {
+		if job.InTerminalState() || job.Queued() {
+			continue
+		}
+		run := job.LatestRun()
+		if run == nil {
+			continue
+		}
+		result[run.NodeId()] = append(result[run.NodeId()], job)
+	}
+	return result
+}
+
+func requireRunningJobsByNodeEqual(t *testing.T, want, got map[string][]*Job, context string) {
+	t.Helper()
+	for nodeId, wantJobs := range want {
+		require.ElementsMatchf(t, wantJobs, got[nodeId], "%s: node %s", context, nodeId)
+	}
+	require.Equalf(t, len(want), len(got), "%s: node count", context)
+}
+
 func randomPoolSubset(rng *rand.Rand, pools []string) []string {
 	n := 1 + rng.Intn(len(pools))
 	perm := rng.Perm(len(pools))[:n]
