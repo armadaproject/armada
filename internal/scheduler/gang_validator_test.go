@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	testclock "k8s.io/utils/clock/testing"
 
 	armadaslices "github.com/armadaproject/armada/internal/common/slices"
@@ -139,6 +140,25 @@ func TestGangValidator_Validate(t *testing.T) {
 				assert.Contains(t, waitingIDs, tc.jobsToValidate[index].Id())
 			}
 		})
+	}
+}
+
+func TestGangValidator_IncompleteGangTimeout(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	validator := NewGangValidator(10*time.Minute, testclock.NewFakeClock(now))
+	jobs := createNQueuedGangJob(3, "example-gang", 4)
+	jobs[0] = jobs[0].WithSubmittedTime(now.Add(-time.Minute).UnixNano())
+	jobs[1] = jobs[1].WithSubmittedTime(now.Add(-10 * time.Minute).UnixNano())
+	jobs[2] = jobs[2].WithSubmittedTime(now.Add(-5 * time.Minute).UnixNano())
+	txn := testfixtures.NewJobDbWithJobs(jobs).ReadTxn()
+
+	// The earliest member reaching the deadline expires all three together.
+	result, err := validator.Validate(txn, jobs)
+	require.NoError(t, err)
+	require.Len(t, result, 3)
+	for _, details := range result {
+		require.False(t, details.awaitingGangMembers)
+		require.Equal(t, "gang example-gang is incomplete after 10m0s: received 3 of 4 members", details.reason)
 	}
 }
 
