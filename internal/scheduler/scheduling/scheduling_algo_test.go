@@ -181,6 +181,149 @@ func TestSchedule_QueuedJobWithOnlyQueuedPriorityClassSchedules(t *testing.T) {
 	require.Len(t, ScheduledJobsFromSchedulerResult(schedulerResult), 1)
 }
 
+func TestSchedule_RunningAggregatePopulatesNodeDb(t *testing.T) {
+	ctx := armadacontext.Background()
+	ctrl := gomock.NewController(t)
+
+	executor := makeTestExecutor("executor1", testfixtures.TestPool)
+	node := executor.Nodes[0]
+	priorityClass := testfixtures.PriorityClass2NonPreemptible
+
+	runningJob := testfixtures.Test32Cpu256GiJob(testfixtures.TestQueue, priorityClass).
+		WithQueued(false).
+		WithPools([]string{testfixtures.TestPool}).
+		WithNewRun(executor.Id, node.Id, node.Name, testfixtures.TestPool, 2)
+	executor.Nodes[0].StateByJobRunId[runningJob.LatestRun().Id()] = schedulerobjects.JobRunState_RUNNING
+	queuedJob := testfixtures.Test1Cpu4GiJob(testfixtures.TestQueue, priorityClass).
+		WithQueued(true).
+		WithPools([]string{testfixtures.TestPool})
+
+	mockExecutorRepo := schedulermocks.NewMockExecutorRepository(ctrl)
+	mockExecutorRepo.EXPECT().GetExecutors(ctx).Return([]*schedulerobjects.Executor{executor}, nil).AnyTimes()
+	mockExecutorRepo.EXPECT().GetExecutorSettings(ctx).Return([]*schedulerobjects.ExecutorSettings{}, nil).AnyTimes()
+	mockQueueCache := schedulermocks.NewMockQueueCache(ctrl)
+	mockQueueCache.EXPECT().GetAll(ctx).Return([]*api.Queue{testfixtures.MakeTestQueue()}, nil).AnyTimes()
+
+	schedulingConfig := testfixtures.TestSchedulingConfig()
+	schedulingConfig.ExperimentalAggregateDemand.Use = true
+	schedulingConfig.ExperimentalRunningAggregate.Use = true
+	sch, err := NewFairSchedulingAlgo(
+		schedulingConfig,
+		0,
+		mockExecutorRepo,
+		mockQueueCache,
+		reports.NewSchedulingContextRepository(),
+		testfixtures.TestResourceListFactory,
+		testfixtures.TestEmptyFloatingResources,
+		priorityoverride.NewNoOpProvider(),
+		nil,
+		&testRunReconciler{},
+	)
+	require.NoError(t, err)
+	sch.clock = clock.NewFakeClock(testfixtures.BaseTime)
+
+	txn := testfixtures.NewJobDbWithJobs([]*jobdb.Job{runningJob, queuedJob}).WriteTxn()
+	result, err := sch.Schedule(ctx, txn)
+	require.NoError(t, err)
+	require.Empty(t, ScheduledJobsFromSchedulerResult(result))
+}
+
+func TestSchedule_AggregateFlagsMatchScan(t *testing.T) {
+	ctx := armadacontext.Background()
+	priorityClass := testfixtures.PriorityClass2NonPreemptible
+	runningJob := testfixtures.Test16Cpu128GiJob(testfixtures.TestQueue, priorityClass).
+		WithQueued(false).
+		WithPools([]string{testfixtures.TestPool}).
+		WithNewRun("executor-1", "node-1", "node-1", testfixtures.TestPool, 2)
+	queuedJobs := []*jobdb.Job{
+		testfixtures.Test1Cpu4GiJob(testfixtures.TestQueue, priorityClass).WithQueued(true).WithPools([]string{testfixtures.TestPool}),
+		testfixtures.Test16Cpu128GiJob(testfixtures.TestQueue, priorityClass).WithQueued(true).WithPools([]string{testfixtures.TestPool}),
+		testfixtures.Test32Cpu256GiJob(testfixtures.TestQueue, priorityClass).WithQueued(true).WithPools([]string{testfixtures.TestPool}),
+	}
+	allJobs := append([]*jobdb.Job{runningJob}, queuedJobs...)
+
+	modes := []struct {
+		name      string
+		configure func(*configuration.SchedulingConfig)
+	}{
+		{name: "baseline", configure: func(*configuration.SchedulingConfig) {}},
+		{name: "queued-use", configure: func(c *configuration.SchedulingConfig) { c.ExperimentalAggregateDemand.Use = true }},
+		{name: "running-use", configure: func(c *configuration.SchedulingConfig) { c.ExperimentalRunningAggregate.Use = true }},
+		{name: "both-use", configure: func(c *configuration.SchedulingConfig) {
+			c.ExperimentalAggregateDemand.Use = true
+			c.ExperimentalRunningAggregate.Use = true
+		}},
+		{name: "both-compare", configure: func(c *configuration.SchedulingConfig) {
+			c.ExperimentalAggregateDemand.Compare = true
+			c.ExperimentalRunningAggregate.Compare = true
+		}},
+		{name: "both-use-and-compare", configure: func(c *configuration.SchedulingConfig) {
+			c.ExperimentalAggregateDemand.Use = true
+			c.ExperimentalAggregateDemand.Compare = true
+			c.ExperimentalRunningAggregate.Use = true
+			c.ExperimentalRunningAggregate.Compare = true
+		}},
+	}
+
+	type outcome struct {
+		scheduled []string
+		preempted []string
+	}
+	run := func(t *testing.T, configure func(*configuration.SchedulingConfig)) outcome {
+		t.Helper()
+		ctrl := gomock.NewController(t)
+		executor := makeTestExecutor("executor-1", testfixtures.TestPool)
+		node := executor.Nodes[0]
+		node.Id = "node-1"
+		node.Name = "node-1"
+		node.Executor = "executor-1"
+		node.Labels[configuration.NodeIdLabel] = "node-1"
+		node.Labels[testfixtures.TestHostnameLabel] = "node-1"
+		node.StateByJobRunId[runningJob.LatestRun().Id()] = schedulerobjects.JobRunState_RUNNING
+
+		mockExecutorRepo := schedulermocks.NewMockExecutorRepository(ctrl)
+		mockExecutorRepo.EXPECT().GetExecutors(ctx).Return([]*schedulerobjects.Executor{executor}, nil).AnyTimes()
+		mockExecutorRepo.EXPECT().GetExecutorSettings(ctx).Return([]*schedulerobjects.ExecutorSettings{}, nil).AnyTimes()
+		mockQueueCache := schedulermocks.NewMockQueueCache(ctrl)
+		mockQueueCache.EXPECT().GetAll(ctx).Return([]*api.Queue{testfixtures.MakeTestQueue()}, nil).AnyTimes()
+
+		schedulingConfig := testfixtures.TestSchedulingConfig()
+		configure(&schedulingConfig)
+		sch, err := NewFairSchedulingAlgo(
+			schedulingConfig,
+			0,
+			mockExecutorRepo,
+			mockQueueCache,
+			reports.NewSchedulingContextRepository(),
+			testfixtures.TestResourceListFactory,
+			testfixtures.TestEmptyFloatingResources,
+			priorityoverride.NewNoOpProvider(),
+			nil,
+			&testRunReconciler{},
+		)
+		require.NoError(t, err)
+		sch.clock = clock.NewFakeClock(testfixtures.BaseTime)
+
+		txn := testfixtures.NewJobDbWithJobs(allJobs).WriteTxn()
+		result, err := sch.Schedule(ctx, txn)
+		require.NoError(t, err)
+		return outcome{
+			scheduled: armadaslices.Map(ScheduledJobsFromSchedulerResult(result), func(job *jobdb.Job) string { return job.Id() }),
+			preempted: armadaslices.Map(PreemptedJobsFromSchedulerResult(result), func(job *jobdb.Job) string { return job.Id() }),
+		}
+	}
+
+	baseline := run(t, modes[0].configure)
+	require.NotEmpty(t, baseline.scheduled)
+	for _, mode := range modes[1:] {
+		t.Run(mode.name, func(t *testing.T) {
+			got := run(t, mode.configure)
+			assert.ElementsMatch(t, baseline.scheduled, got.scheduled)
+			assert.ElementsMatch(t, baseline.preempted, got.preempted)
+		})
+	}
+}
+
 func TestSchedule_PoolFailureIsolation(t *testing.T) {
 	type poolSchedulingInfo struct {
 		name                            string
@@ -1997,6 +2140,7 @@ func TestCalculateJobSchedulingInfo_JobsInStopping(t *testing.T) {
 			assert.Equal(t, tc.expectedCpuCount, demand.Value())
 			assert.Equal(t, []*jobdb.Job{job}, info.jobsByExecutorId["executor"])
 			assert.Equal(t, []*jobdb.Job{job}, info.jobsByPool[pool])
+			assert.Equal(t, []*jobdb.Job{job}, info.jobsByNodeId["node"])
 		})
 	}
 }
@@ -2058,4 +2202,37 @@ func TestMarkAsFailedReconciliation(t *testing.T) {
 			assert.Equal(t, tc.expectedPreemptedTime, job.LatestRun().PreemptedTime())
 		})
 	}
+}
+
+// TestCalculateJobSchedulingInfo_UsesAggregateForRunningDemand checks running
+// info comes from the aggregate and scanned jobs are ignored.
+func TestCalculateJobSchedulingInfo_UsesAggregateForRunningDemand(t *testing.T) {
+	ctx := armadacontext.Background()
+	pool := "aggregate-running-use-pool"
+	pc := testfixtures.PriorityClass0
+	queues := map[string]*api.Queue{"q1": {Name: "q1"}}
+
+	leased := testfixtures.Test1Cpu4GiJob("q1", pc).
+		WithNewRun("executor-1", "node-1", "node-1", pool, 0)
+	phantom := testfixtures.Test1Cpu4GiJob("q1", testfixtures.PriorityClass1).
+		WithNewRun("executor-2", "node-2", "node-2", pool, 0)
+	txn := testfixtures.NewJobDbWithJobs([]*jobdb.Job{leased}).ReadTxn()
+	info, err := (&FairSchedulingAlgo{useRunningAggregateDemand: true}).newCalculateJobSchedulingInfo(
+		ctx, txn, map[string]bool{"executor-1": true, "executor-2": true}, queues,
+		[]*jobdb.Job{phantom}, pool, nil, []string{pool}, nil,
+	)
+	require.NoError(t, err)
+
+	demand := info.demandByQueueAndPriorityClass()["q1"]
+	cpu := demand[pc].GetByNameZeroIfMissing("cpu")
+	require.Equal(t, int64(1), cpu.Value())
+	require.NotContains(t, demand, testfixtures.PriorityClass1)
+	allocatedCpu := info.allocatedByQueueAndPriorityClass["q1"][pc].GetByNameZeroIfMissing("cpu")
+	require.Equal(t, int64(1), allocatedCpu.Value())
+	require.ElementsMatch(t, []*jobdb.Job{leased}, info.jobsByPool[pool])
+	require.ElementsMatch(t, []*jobdb.Job{leased}, info.jobsByExecutorId["executor-1"])
+	require.Empty(t, info.jobsByExecutorId["executor-2"])
+	require.ElementsMatch(t, []*jobdb.Job{leased}, info.jobsByNodeId["node-1"])
+	require.Empty(t, info.jobsByNodeId["node-2"])
+	require.True(t, info.inUsePriorityClasses[pc])
 }
