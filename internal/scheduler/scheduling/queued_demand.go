@@ -32,12 +32,13 @@ func queuedDemandFromAggregate(
 	queues map[string]*api.Queue,
 	currentPool string,
 ) map[string]map[string]internaltypes.ResourceList {
+	poolDemand := txn.GetPoolDemand(currentPool)
 	demand := make(map[string]map[string]internaltypes.ResourceList, len(queues))
 	for name, queue := range queues {
 		if queue.Cordoned {
 			continue
 		}
-		byPriorityClass := txn.GetQueueDemand(currentPool, name)
+		byPriorityClass := poolDemand[name]
 		if len(byPriorityClass) == 0 {
 			continue
 		}
