@@ -138,3 +138,4 @@ scheduling:
 submitCheck:
   maxDuration: 5s
   maxDurationPerQueue: 1s
+  incompleteGangTimeout: 0s
