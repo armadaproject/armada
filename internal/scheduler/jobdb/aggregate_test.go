@@ -12,6 +12,7 @@ import (
 	k8sResource "k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/armadaproject/armada/internal/scheduler/internaltypes"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
 const aggregateTestPriorityClass = "foo"
@@ -741,6 +742,106 @@ func TestJobAggregate_CalculateSchedulingInfo(t *testing.T) {
 	assert.NotContains(t, info.JobsByNodeId, "node-4")
 }
 
+func TestJobAggregate_StoppingForPreemptionReleasesResources(t *testing.T) {
+	jobDb := NewTestJobDb()
+
+	normal := newAggregateTestJob(t, jobDb, "normal", "queue-1", false, []string{"pool-1"}, 2).
+		WithNewRun("executor-1", "node-1", "node-1", "pool-1", 0)
+	sharedStopping := newAggregateTestJob(t, jobDb, "shared-stopping", "queue-1", false, []string{"pool-1"}, 1).
+		WithNewRun("executor-1", "node-1", "node-1", "pool-1", 0)
+	sharedStopping = sharedStopping.WithUpdatedRun(sharedStopping.LatestRun().WithStopRequest(&StopRequest{
+		Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+	}))
+	soloStopping := newAggregateTestJobWithPC(t, jobDb, "solo-stopping", "queue-2", "bar", false, []string{"pool-2"}, cpuAndMemory(5, 1)).
+		WithNewRun("executor-2", "node-2", "node-2", "pool-2", 0)
+	soloStopping = soloStopping.WithUpdatedRun(soloStopping.LatestRun().WithStopRequest(&StopRequest{
+		Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+	}))
+	cancelling := newAggregateTestJobWithPC(t, jobDb, "cancelling", "queue-3", "bar", false, []string{"pool-1"}, cpuAndMemory(3, 1)).
+		WithNewRun("executor-3", "node-3", "node-3", "pool-1", 0)
+	cancelling = cancelling.WithUpdatedRun(cancelling.LatestRun().WithStopRequest(&StopRequest{
+		Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION,
+	}))
+
+	txn := jobDb.WriteTxn()
+	require.NoError(t, txn.Upsert([]*Job{normal, sharedStopping, soloStopping, cancelling}))
+	txn.Commit()
+
+	assert.Equal(t, map[aggregateRunningTestKey]internaltypes.ResourceList{
+		{pool: "pool-1", executor: "executor-1", queue: "queue-1", pc: aggregateTestPriorityClass}: normal.AllResourceRequirements(),
+		{pool: "pool-1", executor: "executor-3", queue: "queue-3", pc: "bar"}:                      cancelling.AllResourceRequirements(),
+	}, observedRunningAggregate(jobDb.aggregate))
+
+	info := jobDb.ReadTxn().CalculateSchedulingInfo(
+		map[string]bool{"executor-1": true, "executor-2": true, "executor-3": true},
+		"pool-1",
+		nil,
+		[]string{"pool-1", "pool-2"},
+		map[string]bool{"queue-1": true, "queue-2": true, "queue-3": true},
+	)
+	assert.Equal(t, int64(2), cpuOf(info.DemandByQueueAndPriorityClass["queue-1"][aggregateTestPriorityClass]))
+	assert.NotContains(t, info.DemandByQueueAndPriorityClass, "queue-2")
+	assert.Equal(t, int64(3), cpuOf(info.DemandByQueueAndPriorityClass["queue-3"]["bar"]))
+	assert.Equal(t, int64(2), cpuOf(info.AllocatedByQueueAndPriorityClass["queue-1"][aggregateTestPriorityClass]))
+	assert.NotContains(t, info.AllocatedByQueueAndPriorityClass, "queue-2")
+	assert.Equal(t, int64(3), cpuOf(info.AllocatedByQueueAndPriorityClass["queue-3"]["bar"]))
+	assert.True(t, info.InUsePriorityClasses[aggregateTestPriorityClass])
+	assert.True(t, info.InUsePriorityClasses["bar"])
+	assert.ElementsMatch(t, []*Job{normal, sharedStopping}, info.JobsByNodeId["node-1"])
+	assert.ElementsMatch(t, []*Job{soloStopping}, info.JobsByNodeId["node-2"])
+	assert.ElementsMatch(t, []*Job{cancelling}, info.JobsByNodeId["node-3"])
+	assert.ElementsMatch(t, []*Job{normal, sharedStopping}, info.JobsByExecutorId["executor-1"])
+	assert.ElementsMatch(t, []*Job{soloStopping}, info.JobsByExecutorId["executor-2"])
+	assert.ElementsMatch(t, []*Job{cancelling}, info.JobsByExecutorId["executor-3"])
+	assert.ElementsMatch(t, []*Job{normal, sharedStopping, cancelling}, info.JobsByPool["pool-1"])
+	assert.ElementsMatch(t, []*Job{soloStopping}, info.JobsByPool["pool-2"])
+
+	// Removing a stopping-for-preemption job must not subtract from the bucket it shares with a normal job.
+	txn = jobDb.WriteTxn()
+	require.NoError(t, txn.BatchDelete([]string{sharedStopping.Id()}))
+	txn.Commit()
+	assert.Equal(t, map[aggregateRunningTestKey]internaltypes.ResourceList{
+		{pool: "pool-1", executor: "executor-1", queue: "queue-1", pc: aggregateTestPriorityClass}: normal.AllResourceRequirements(),
+		{pool: "pool-1", executor: "executor-3", queue: "queue-3", pc: "bar"}:                      cancelling.AllResourceRequirements(),
+	}, observedRunningAggregate(jobDb.aggregate))
+
+	// Transitioning a running job to stopping for preemption removes its resources but keeps the job by node.
+	normalStopping := normal.WithUpdatedRun(normal.LatestRun().WithStopRequest(&StopRequest{
+		Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+	}))
+	txn = jobDb.WriteTxn()
+	require.NoError(t, txn.Upsert([]*Job{normalStopping}))
+	txn.Commit()
+	assert.Equal(t, map[aggregateRunningTestKey]internaltypes.ResourceList{
+		{pool: "pool-1", executor: "executor-3", queue: "queue-3", pc: "bar"}: cancelling.AllResourceRequirements(),
+	}, observedRunningAggregate(jobDb.aggregate))
+	info = runningInfo(jobDb.ReadTxn(), "pool-1", "queue-1", "queue-2", "queue-3")
+	assert.NotContains(t, info.DemandByQueueAndPriorityClass, "queue-1")
+	assert.ElementsMatch(t, []*Job{normalStopping}, info.JobsByNodeId["node-1"])
+
+	// Removing a standalone stopping-for-preemption job must not record an invariant violation.
+	beforeMissingPool := testutil.ToFloat64(jobAggregateInvariantViolations.WithLabelValues("remove_missing_pool"))
+	txn = jobDb.WriteTxn()
+	require.NoError(t, txn.BatchDelete([]string{soloStopping.Id()}))
+	txn.Commit()
+	assert.Equal(t, beforeMissingPool, testutil.ToFloat64(jobAggregateInvariantViolations.WithLabelValues("remove_missing_pool")))
+	info = runningInfo(jobDb.ReadTxn(), "pool-1", "queue-1", "queue-2", "queue-3")
+	assert.NotContains(t, info.JobsByNodeId, "node-2")
+
+	// A new run without a preemption stop request contributes resources again.
+	normalResumed := normalStopping.WithNewRun("executor-1", "node-4", "node-4", "pool-1", 0)
+	txn = jobDb.WriteTxn()
+	require.NoError(t, txn.Upsert([]*Job{normalResumed}))
+	txn.Commit()
+	assert.Equal(t, map[aggregateRunningTestKey]internaltypes.ResourceList{
+		{pool: "pool-1", executor: "executor-1", queue: "queue-1", pc: aggregateTestPriorityClass}: normalResumed.AllResourceRequirements(),
+		{pool: "pool-1", executor: "executor-3", queue: "queue-3", pc: "bar"}:                      cancelling.AllResourceRequirements(),
+	}, observedRunningAggregate(jobDb.aggregate))
+	info = runningInfo(jobDb.ReadTxn(), "pool-1", "queue-1", "queue-2", "queue-3")
+	assert.Equal(t, int64(2), cpuOf(info.DemandByQueueAndPriorityClass["queue-1"][aggregateTestPriorityClass]))
+	assert.ElementsMatch(t, []*Job{normalResumed}, info.JobsByNodeId["node-4"])
+}
+
 func TestJobAggregate_RunningJobsByNodeTransitions(t *testing.T) {
 	jobDb := NewTestJobDb()
 
@@ -856,6 +957,18 @@ func TestJobAggregate_RunningChurnMatchesReference(t *testing.T) {
 				node := fmt.Sprintf("node-%d", rng.Intn(4))
 				job = job.WithNewRun(executor, node, node, selectedPools[0], 0)
 			}
+			if job.LatestRun() != nil {
+				switch rng.Intn(8) {
+				case 0:
+					job = job.WithUpdatedRun(job.LatestRun().WithStopRequest(&StopRequest{
+						Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+					}))
+				case 1:
+					job = job.WithUpdatedRun(job.LatestRun().WithStopRequest(&StopRequest{
+						Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION,
+					}))
+				}
+			}
 			if rng.Intn(7) == 0 {
 				job = job.WithFailed(true)
 			}
@@ -871,6 +984,7 @@ func TestJobAggregate_RunningChurnMatchesReference(t *testing.T) {
 		if i%20 == 0 {
 			info := runningInfo(jobDb.ReadTxn(), "pool-1", queues...)
 			requireRunningJobsByNodeEqual(t, referenceRunningJobsByNode(allJobs), info.JobsByNodeId, fmt.Sprintf("op %d jobs by node", i))
+			requireDemandEqual(t, referenceRunningDemandForPool(reference, "pool-1", queues), info.DemandByQueueAndPriorityClass, fmt.Sprintf("op %d demand", i))
 		}
 	}
 }
@@ -878,7 +992,7 @@ func TestJobAggregate_RunningChurnMatchesReference(t *testing.T) {
 func referenceRunningAggregate(jobs []*Job) map[aggregateRunningTestKey]internaltypes.ResourceList {
 	result := map[aggregateRunningTestKey]internaltypes.ResourceList{}
 	for _, job := range jobs {
-		if job.InTerminalState() || job.Queued() {
+		if job.InTerminalState() || job.Queued() || job.StoppingForPreemption() {
 			continue
 		}
 		run := job.LatestRun()
@@ -904,6 +1018,26 @@ func requireRunningAggregatesEqual(t *testing.T, want, got map[aggregateRunningT
 		require.Truef(t, wantRL.Equal(gotRL), "%s: key %v want %s got %s", context, key, wantRL, gotRL)
 	}
 	require.Equalf(t, len(want), len(got), "%s: key count", context)
+}
+
+func referenceRunningDemandForPool(ref map[aggregateRunningTestKey]internaltypes.ResourceList, pool string, queues []string) map[string]map[string]internaltypes.ResourceList {
+	known := make(map[string]bool, len(queues))
+	for _, queue := range queues {
+		known[queue] = true
+	}
+	demand := map[string]map[string]internaltypes.ResourceList{}
+	for key, rl := range ref {
+		if key.pool != pool || !known[key.queue] {
+			continue
+		}
+		byPriorityClass, ok := demand[key.queue]
+		if !ok {
+			byPriorityClass = map[string]internaltypes.ResourceList{}
+			demand[key.queue] = byPriorityClass
+		}
+		byPriorityClass[key.pc] = byPriorityClass[key.pc].Add(rl)
+	}
+	return demand
 }
 
 func referenceRunningJobsByNode(jobs []*Job) map[string][]*Job {
@@ -1158,6 +1292,16 @@ func batchEquivalenceJobs(t testing.TB, jobDb *JobDb) []*Job {
 			executor := fmt.Sprintf("executor-%d", i%3)
 			runPool := pools[i%len(pools)]
 			job = job.WithNewRun(executor, fmt.Sprintf("node-%d", i), fmt.Sprintf("node-%d", i), runPool, 0)
+			switch (i / 3) % 3 {
+			case 0:
+				job = job.WithUpdatedRun(job.LatestRun().WithStopRequest(&StopRequest{
+					Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+				}))
+			case 1:
+				job = job.WithUpdatedRun(job.LatestRun().WithStopRequest(&StopRequest{
+					Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION,
+				}))
+			}
 		}
 		switch i % 7 {
 		case 0:
@@ -1210,6 +1354,41 @@ func TestJobAggregate_AddAllMatchesAdd(t *testing.T) {
 			batched := NewJobAggregate()
 			batched.SetEnabled(gates.queued, gates.running)
 			batched.addAll(jobs)
+
+			assert.Equal(t, aggregateSnapshot(sequential), aggregateSnapshot(batched))
+		})
+	}
+}
+
+// TestJobAggregate_RemoveAllMatchesRemove checks batched removals match per-job removals.
+func TestJobAggregate_RemoveAllMatchesRemove(t *testing.T) {
+	jobDb := NewTestJobDb()
+	jobs := batchEquivalenceJobs(t, jobDb)
+	toRemove := jobs[:len(jobs)/2]
+
+	for _, gates := range []struct {
+		name    string
+		queued  bool
+		running bool
+	}{
+		{"both", true, true},
+		{"queuedOnly", true, false},
+		{"runningOnly", false, true},
+		{"none", false, false},
+	} {
+		t.Run(gates.name, func(t *testing.T) {
+			sequential := NewJobAggregate()
+			sequential.SetEnabled(gates.queued, gates.running)
+			batched := NewJobAggregate()
+			batched.SetEnabled(gates.queued, gates.running)
+			for _, job := range jobs {
+				sequential.add(job)
+				batched.add(job)
+			}
+			for _, job := range toRemove {
+				sequential.remove(job)
+			}
+			batched.removeAll(toRemove)
 
 			assert.Equal(t, aggregateSnapshot(sequential), aggregateSnapshot(batched))
 		})
