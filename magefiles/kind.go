@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,13 +14,14 @@ import (
 	semver "github.com/Masterminds/semver/v3"
 	"github.com/magefile/mage/sh"
 	"github.com/pkg/errors"
+	"sigs.k8s.io/yaml"
 )
 
 const (
 	KIND_VERSION_CONSTRAINT = ">= 0.21.0"
 	KIND_CONFIG_INTERNAL    = ".kube/internal/config"
 	KIND_CONFIG_EXTERNAL    = ".kube/external/config"
-	KIND_NAME               = "armada-test"
+	KIND_CONFIG_DIR         = "_local/kind/cluster"
 )
 
 func getImagesUsedInTestsOrControllers() []string {
@@ -66,20 +68,131 @@ func kindCheck() error {
 	return constraintCheck(version, KIND_VERSION_CONSTRAINT, "kind")
 }
 
-func kindInitCluster() error {
+// kindInitCluster creates one kind cluster if missing, then always applies its
+// resources and writes its external kubeconfig
+func kindInitCluster(name, kindConfigPath, kubeconfigPath string) error {
 	out, err := kindOutput("get", "clusters")
 	if err != nil {
 		return err
 	}
-	if strings.Contains(out, KIND_NAME) {
-		return nil
+	if !slices.Contains(strings.Fields(out), name) {
+		if err := kindRun("create", "cluster", "--name", name, "--config", kindConfigPath); err != nil {
+			return err
+		}
 	}
-	err = kindRun("create", "cluster", "--config", "_local/kind/cluster.yaml")
+	// Export the cluster's own kubeconfig first and pass it explicitly below: the caller's KUBECONFIG
+	// (e.g. the single-cluster file) may not have this cluster's kind-<name> context.
+	if err := kindWriteExternalKubeConfig(name, kubeconfigPath); err != nil {
+		return err
+	}
+	// The executor creates real pods with priorityClassName: armada-default/armada-preemptible
+	// even though nothing else runs on this cluster - the API server still validates that
+	// against real PriorityClass objects, so they must exist even on an otherwise-empty cluster.
+	if err := kubectlRun("apply", "-f", "_local/kind/priorityclasses.yaml", "--kubeconfig", kubeconfigPath); err != nil {
+		return err
+	}
+	// The anonymous-user namespace and its RBAC, needed when running without auth. Its
+	// ingress-nginx service account subject is harmless on clusters without ingress-nginx.
+	return kubectlRun("apply", "-f", "_local/kind/namespace.yaml", "--kubeconfig", kubeconfigPath)
+}
+
+// kindWriteExternalKubeConfig writes the named cluster's external kubeconfig to kubeconfigPath.
+func kindWriteExternalKubeConfig(name, kubeconfigPath string) error {
+	out, err := kindOutput("get", "kubeconfig", "--name", name)
 	if err != nil {
 		return err
 	}
-	if err := kindWriteKubeConfig(); err != nil {
+	if err := os.MkdirAll(filepath.Dir(kubeconfigPath), os.ModeDir|0o755); err != nil {
 		return err
+	}
+	f, err := os.Create(kubeconfigPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.WriteString(out)
+	return err
+}
+
+// KIND_MULTI_CLUSTER_KUBECONFIG_DIR is where kindClustersFromDir writes each cluster's external
+// kubeconfig, one file per config-file basename, unless overridden by a fixed kubeconfigPath.
+// Consumers (e.g. a multi-cluster test scenario) must reference
+// kubeconfigs at KIND_MULTI_CLUSTER_KUBECONFIG_DIR/<basename> to match.
+const KIND_MULTI_CLUSTER_KUBECONFIG_DIR = ".kube/external/multicluster"
+
+// kindConfigClusterName reads the top-level "name:" field out of a kind-cluster config YAML
+// file.
+func kindConfigClusterName(path string) (string, error) {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	var doc struct {
+		Name string `json:"name"`
+	}
+	if err := yaml.Unmarshal(content, &doc); err != nil {
+		return "", fmt.Errorf("parsing %s: %w", path, err)
+	}
+	if doc.Name == "" {
+		return "", fmt.Errorf("%s: missing top-level \"name\" field", path)
+	}
+	return doc.Name, nil
+}
+
+// kindClustersFromDir provisions one kind cluster per *.yaml file in configDir, returning the
+// created cluster names in the same order as the globbed config files. Each cluster's external
+// kubeconfig goes to kubeconfigDir/<config-file-basename>, unless kubeconfigPath is set, in which
+// case (only valid for a single-file configDir) that exact path is used instead - the default
+// dev/CI cluster needs this, since other tooling (the executor's .run configs,
+// _local/compose/full.yaml) depends on its kubeconfig living at one fixed path.
+func kindClustersFromDir(configDir, kubeconfigDir, kubeconfigPath string) ([]string, error) {
+	entries, err := filepath.Glob(filepath.Join(configDir, "*.yaml"))
+	if err != nil {
+		return nil, err
+	}
+	if len(entries) == 0 {
+		return nil, errors.Errorf("no *.yaml kind-cluster configs found in %s", configDir)
+	}
+	if kubeconfigPath != "" && len(entries) != 1 {
+		return nil, errors.Errorf("expected exactly one *.yaml kind-cluster config in %s, found %d", configDir, len(entries))
+	}
+	names := make([]string, 0, len(entries))
+	for _, configPath := range entries {
+		clusterName, err := kindConfigClusterName(configPath)
+		if err != nil {
+			return nil, err
+		}
+		targetKubeconfigPath := kubeconfigPath
+		if targetKubeconfigPath == "" {
+			targetName := strings.TrimSuffix(filepath.Base(configPath), ".yaml")
+			targetKubeconfigPath = filepath.Join(kubeconfigDir, targetName)
+		}
+		if err := kindInitCluster(clusterName, configPath, targetKubeconfigPath); err != nil {
+			return nil, err
+		}
+		names = append(names, clusterName)
+	}
+	return names, nil
+}
+
+// kindTeardownClustersFromDir deletes one kind cluster per *.yaml file in configDir, parallel to
+// kindClustersFromDir.
+func kindTeardownClustersFromDir(configDir string) error {
+	entries, err := filepath.Glob(filepath.Join(configDir, "*.yaml"))
+	if err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		return errors.Errorf("no *.yaml kind-cluster configs found in %s", configDir)
+	}
+	for _, configPath := range entries {
+		clusterName, err := kindConfigClusterName(configPath)
+		if err != nil {
+			return err
+		}
+		if err := kindRun("delete", "cluster", "--name", clusterName); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -163,27 +276,39 @@ func pullKindImages(images []string) error {
 	return nil
 }
 
-func kindSetup() error {
-	buildConfig, err := getBuildConfig()
-	if err != nil {
-		return err
+// kindSetup provisions every cluster in configDir. Only when isDefault also writes the internal
+// kubeconfig and applies the extra dev/CI resources (ingress-nginx, preloaded images)
+// - a multi-cluster config dir gets just the cluster + priorityclasses + namespace.
+// It returns the name of the (first) cluster.
+func kindSetup(configDir string, isDefault bool) (string, error) {
+	if !isDefault {
+		names, err := kindClustersFromDir(configDir, KIND_MULTI_CLUSTER_KUBECONFIG_DIR, "")
+		if err != nil {
+			return "", err
+		}
+		return names[0], nil
 	}
 
+	buildConfig, err := getBuildConfig()
+	if err != nil {
+		return "", err
+	}
+
+	// priorityclasses.yaml and namespace.yaml are applied by kindInitCluster for every cluster.
 	resources := []string{
 		"_local/kind/ingress-nginx.yaml",
 		"_local/kind/priorityclasses.yaml",
-		"_local/kind/namespace.yaml",
 	}
 	manifestPaths := make([]string, 0, len(resources))
 	images := getImagesUsedInTestsOrControllers()
 	for _, resource := range resources {
 		manifestImages, err := imagesFromFile(resource)
 		if err != nil {
-			return err
+			return "", err
 		}
 		path, err := remapDockerImagesInKubernetesManifest(resource, manifestImages, buildConfig)
 		if err != nil {
-			return err
+			return "", err
 		}
 		manifestPaths = append(manifestPaths, path)
 		images = append(images, manifestImages...)
@@ -199,73 +324,72 @@ func kindSetup() error {
 		}
 	}
 
-	mg.Deps(kindInitCluster, func() error {
-		return pullKindImages(uniqueImages)
-	})
+	// Create the cluster and pull the images concurrently.
+	var names []string
+	mg.Deps(
+		func() error {
+			var err error
+			names, err = kindClustersFromDir(configDir, KIND_MULTI_CLUSTER_KUBECONFIG_DIR, KIND_CONFIG_EXTERNAL)
+			return err
+		},
+		func() error {
+			return pullKindImages(uniqueImages)
+		},
+	)
+	name := names[0]
+
+	if err := kindWriteInternalKubeConfig(name); err != nil {
+		return "", err
+	}
 
 	started := time.Now()
-	imageLoadArgs := append([]string{"load", "docker-image", "--name", KIND_NAME}, uniqueImages...)
+	imageLoadArgs := append([]string{"load", "docker-image", "--name", name}, uniqueImages...)
 	if err := kindRun(imageLoadArgs...); err != nil {
-		return fmt.Errorf("load images %v into Kind: %w", uniqueImages, err)
+		return "", fmt.Errorf("load images %v into Kind: %w", uniqueImages, err)
 	}
 	fmt.Println("Time to load Kind images:", time.Since(started))
 
 	for _, path := range manifestPaths {
-		if err := kubectlRun("apply", "-f", path, "--context", "kind-armada-test"); err != nil {
-			return err
+		if err := kubectlRun("apply", "-f", path, "--context", "kind-"+name); err != nil {
+			return "", err
 		}
 	}
-	return nil
+	return name, nil
 }
 
-// Write kubeconfig to disk.
-// Needed by the executor to interact with the cluster.
-func kindWriteKubeConfig() error {
-	out, err := kindOutput("get", "kubeconfig", "--name", KIND_NAME)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(KIND_CONFIG_EXTERNAL), os.ModeDir|0o755); err != nil {
-		return err
-	}
-	if f, err := os.Create(KIND_CONFIG_EXTERNAL); err != nil {
-		return err
-	} else {
-		defer f.Close()
-		if _, err := f.WriteString(out); err != nil {
-			return err
-		}
-	}
+// kindSingleCluster adapts Kind.SingleCluster for use with mg.Deps.
+func kindSingleCluster() error {
+	return Kind{}.SingleCluster()
+}
 
-	out, err = kindOutput("get", "kubeconfig", "--internal", "--name", KIND_NAME)
+// kindWriteInternalKubeConfig writes the named cluster's internal kubeconfig to
+// KIND_CONFIG_INTERNAL. Needed by the executor to interact with the cluster from inside the
+// compose network.
+func kindWriteInternalKubeConfig(name string) error {
+	out, err := kindOutput("get", "kubeconfig", "--internal", "--name", name)
 	if err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(KIND_CONFIG_INTERNAL), os.ModeDir|0o755); err != nil {
 		return err
 	}
-	if f, err := os.Create(KIND_CONFIG_INTERNAL); err != nil {
+	f, err := os.Create(KIND_CONFIG_INTERNAL)
+	if err != nil {
 		return err
-	} else {
-		defer f.Close()
-		if _, err := f.WriteString(out); err != nil {
-			return err
-		}
 	}
-	return nil
+	defer f.Close()
+	_, err = f.WriteString(out)
+	return err
 }
 
-func kindWaitUntilReady() error {
+// kindWaitUntilReady waits for the named cluster's ingress-nginx controller to be ready.
+func kindWaitUntilReady(name string) error {
 	return kubectlRun(
 		"wait",
 		"--namespace", "ingress-nginx",
 		"--for=condition=ready", "pod",
 		"--selector=app.kubernetes.io/component=controller",
 		"--timeout=2m",
-		"--context", "kind-armada-test",
+		"--context", "kind-"+name,
 	)
-}
-
-func kindTeardown() error {
-	return kindRun("delete", "cluster", "--name", KIND_NAME)
 }

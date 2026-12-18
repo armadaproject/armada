@@ -167,7 +167,7 @@ func (Dev) Full() error {
 
 func prepareFullStack() {
 	// Compose uses the bundle images directly and doesn't need the snapshot archive.
-	mg.Deps(mg.F(goreleaserMinimalRelease, true, "bundle", "lookout-bundle"), Kind)
+	mg.Deps(mg.F(goreleaserMinimalRelease, true, "bundle", "lookout-bundle"), kindSingleCluster)
 }
 
 func startFullStack() error {
@@ -204,7 +204,7 @@ func (Dev) FullDown() error {
 	if err := sh.RunV("docker", "compose", "-f", fullComposeFile, "down", "-v"); err != nil {
 		return err
 	}
-	return kindTeardown()
+	return KindTeardown{}.SingleCluster()
 }
 
 // devDepsUp brings the dependency stack up and waits for healthchecks. redis/postgres/pulsar
