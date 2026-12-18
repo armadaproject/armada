@@ -58,6 +58,6 @@ func (a *App) emitDocument(kind client.ResourceKind, body any) error {
 	if err := json.Indent(&out, j, "", "  "); err != nil {
 		return errors.Errorf("error formatting json output: %s", err)
 	}
-	fmt.Fprintf(a.Out, "%s\n", out.Bytes())
+	fmt.Fprintf(a.Out, "%s\n", escapeJSONControlChars(out.Bytes()))
 	return nil
 }
