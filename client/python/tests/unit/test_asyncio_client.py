@@ -6,7 +6,13 @@ import pytest_asyncio
 
 from armada_client.typings import JobState
 from armada_client.armada.job_pb2 import JobRunState
-from server_mock import EventService, SubmitService, QueueService, QueryAPIService
+from server_mock import (
+    ARMADA_TEST_PORT,
+    EventService,
+    SubmitService,
+    QueueService,
+    QueryAPIService,
+)
 
 from armada_client.armada import (
     event_pb2_grpc,
@@ -31,7 +37,7 @@ def server_mock():
     submit_pb2_grpc.add_QueueServiceServicer_to_server(QueueService(), server)
     event_pb2_grpc.add_EventServicer_to_server(EventService(), server)
     job_pb2_grpc.add_JobsServicer_to_server(QueryAPIService(), server)
-    server.add_insecure_port("[::]:50051")
+    server.add_insecure_port(f"[::]:{ARMADA_TEST_PORT}")
     server.start()
     yield
     server.stop(False)
@@ -40,7 +46,7 @@ def server_mock():
 @pytest_asyncio.fixture(scope="function")
 async def aio_client(server_mock):
     channel = grpc.aio.insecure_channel(
-        target="127.0.0.1:50051",
+        target=f"127.0.0.1:{ARMADA_TEST_PORT}",
         options={
             "grpc.keepalive_time_ms": 30000,
         }.items(),

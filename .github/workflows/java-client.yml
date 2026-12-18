@@ -10,10 +10,12 @@ on:
       - 'client/java/**'
       - 'build/java-client/**'
       - 'pkg/api/*.proto'
+      - 'pkg/api/binoculars/*.proto'
       - '.github/workflows/java-client.yml'
       - 'scripts/build-java-client.sh'
       - 'makefile'
       - './magefiles/java.go'
+      - 'magefiles/proto.go'
 
   pull_request:
     branches-ignore:
@@ -22,10 +24,12 @@ on:
       - 'client/java/**'
       - 'build/java-client/**'
       - 'pkg/api/*.proto'
+      - 'pkg/api/binoculars/*.proto'
       - '.github/workflows/java-client.yml'
       - 'scripts/build-java-client.sh'
       - 'makefile'
       - './magefiles/java.go'
+      - 'magefiles/proto.go'
 
 jobs:
   java-client-test:
@@ -41,6 +45,22 @@ jobs:
 
       - name: Install Maven
         run: sudo apt-get update && sudo apt-get install -y maven
+
+      - name: Setup Go
+        uses: ./.github/actions/setup-go-cache
+        with:
+          cache-prefix: java-client
+
+      - name: Install Protoc
+        uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3.0.0
+        with:
+          version: '23.3'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # The client is built from the protos of this checkout. The Armada ones are in pkg/api, and the k8s.io and google
+      # ones that they import are downloaded into ./proto by this target.
+      - name: Bootstrap proto dependencies
+        run: go run github.com/magefile/mage@v1.17.2 -v BootstrapProto
 
       - name: Restore Maven packages cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
