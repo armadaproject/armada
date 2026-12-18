@@ -11,6 +11,7 @@ import (
 	"github.com/apache/pulsar-client-go/pulsar"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"k8s.io/utils/pointer"
 
 	"github.com/armadaproject/armada/internal/common/armadacontext"
@@ -1080,6 +1081,59 @@ func TestStoreEventsForAlreadyTerminalJobs(t *testing.T) {
 		return nil
 	})
 	assert.NoError(t, err)
+}
+
+func TestPreemptUserIsScopedToQueueAndJobSet(t *testing.T) {
+	scopes := map[string]*model.JobScope{
+		"different queue":   {Queue: "other-queue", JobSet: jobSetName},
+		"different job set": {Queue: queue, JobSet: "other-job-set"},
+	}
+	updaters := map[string]func(*LookoutDb, []*model.UpdateJobInstruction) error{
+		"batch": func(ldb *LookoutDb, i []*model.UpdateJobInstruction) error {
+			return ldb.UpdateJobsBatch(armadacontext.Background(), i)
+		},
+		"scalar": func(ldb *LookoutDb, i []*model.UpdateJobInstruction) error {
+			return ldb.UpdateJobsScalar(armadacontext.Background(), i)
+		},
+	}
+	for updaterName, update := range updaters {
+		for scopeName, scope := range scopes {
+			t.Run(updaterName+"/"+scopeName, func(t *testing.T) {
+				err := lookout.WithLookoutDb(func(db *pgxpool.Pool) error {
+					ldb := NewLookoutDb(db, fatalErrors, m, 10, 10)
+					create := &model.InstructionSet{
+						JobsToCreate: []*model.CreateJobInstruction{makeCreateJobInstruction(JobId)},
+						MessageIds:   []pulsar.MessageID{pulsarutils.NewMessageId(1)},
+					}
+					assert.NoError(t, ldb.Store(armadacontext.Background(), create))
+
+					// A request that names another queue or job set must not set preempt_user
+					assert.NoError(t, update(ldb, []*model.UpdateJobInstruction{
+						{JobId: JobId, PreemptUser: pointer.String("wrong-" + userId), PreemptScope: scope},
+					}))
+					job := getJob(t, db, JobId)
+					assert.Nil(t, job.PreemptUser)
+
+					// The same request for the job's own queue and job set does
+					assert.NoError(t, update(ldb, []*model.UpdateJobInstruction{
+						{JobId: JobId, PreemptUser: pointer.String(userId), PreemptScope: &model.JobScope{Queue: queue, JobSet: jobSetName}},
+					}))
+					job = getJob(t, db, JobId)
+					require.NotNil(t, job.PreemptUser)
+					assert.Equal(t, userId, *job.PreemptUser)
+
+					// An update without a scope is not restricted (e.g. a preempted event)
+					assert.NoError(t, update(ldb, []*model.UpdateJobInstruction{
+						{JobId: JobId, Priority: pointer.Int64(updatePriority)},
+					}))
+					job = getJob(t, db, JobId)
+					assert.Equal(t, userId, *job.PreemptUser)
+					return nil
+				})
+				assert.NoError(t, err)
+			})
+		}
+	}
 }
 
 func TestStorePreemptUserForAlreadyPreemptedJob(t *testing.T) {
