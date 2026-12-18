@@ -1880,9 +1880,14 @@ func TestCalculateJobSchedulingInfo_InitialGangDemand(t *testing.T) {
 	checkDemand := func(expected int64) {
 		t.Helper()
 		for _, useAggregate := range []bool{false, true} {
-			algo := &FairSchedulingAlgo{compareAggregateDemand: true, useAggregateDemand: useAggregate}
-			info, err := algo.newCalculateJobSchedulingInfo(armadacontext.Background(), txn, map[string]bool{}, queues,
-				txn.GetAll(), pool, nil, []string{pool}, nil)
+			algo := &FairSchedulingAlgo{
+				compareQueuedAggregateDemand: true,
+				useQueuedAggregateDemand:     useAggregate,
+			}
+			info, err := algo.newCalculateJobSchedulingInfo(
+				armadacontext.Background(), txn, map[string]bool{}, nil, queues,
+				txn.GetAll(), pool, nil, []string{pool}, nil,
+			)
 			require.NoError(t, err)
 			gpu := info.queuedDemandByQueueAndPriorityClass["q"][pc].GetByNameZeroIfMissing("nvidia.com/gpu")
 			require.Equal(t, expected, gpu.Value(), "useAggregate=%t", useAggregate)
