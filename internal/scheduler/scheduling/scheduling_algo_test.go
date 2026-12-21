@@ -1885,7 +1885,7 @@ func TestCalculateJobSchedulingInfo_InitialGangDemand(t *testing.T) {
 				useQueuedAggregateDemand:     useAggregate,
 			}
 			info, err := algo.newCalculateJobSchedulingInfo(
-				armadacontext.Background(), txn, map[string]bool{}, nil, queues,
+				armadacontext.Background(), txn, map[string]bool{}, queues,
 				txn.GetAll(), pool, nil, []string{pool}, nil,
 			)
 			require.NoError(t, err)
