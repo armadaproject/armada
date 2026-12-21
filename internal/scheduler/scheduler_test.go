@@ -2645,6 +2645,224 @@ func TestSubmitCheck_IncompleteGangBecomesComplete(t *testing.T) {
 	}
 }
 
+func newGangTimeoutScheduler(timeout time.Duration, testClock *clock.FakeClock, checker *testSubmitChecker) *Scheduler {
+	return &Scheduler{
+		jobDb:           testfixtures.NewJobDb(testfixtures.TestResourceListFactory),
+		queueCache:      &testQueueCache{},
+		submitChecker:   checker,
+		gangValidator:   NewGangValidator(timeout, testClock),
+		clock:           testClock,
+		metrics:         schedulerMetrics,
+		shortJobPenalty: scheduling.NewShortJobPenalty(nil),
+	}
+}
+
+func TestSubmitCheck_IncompleteGangExpires(t *testing.T) {
+	const timeout = 10 * time.Minute
+	start := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	ctx := armadacontext.Background()
+	gangInfo := proto.Clone(preemptibleGangSchedulingInfo).(*schedulerobjects.JobSchedulingInfo)
+	gangInfo.ObjectRequirements[0].GetPodRequirements().ResourceRequirements = &v1.ResourceRequirements{
+		Requests: v1.ResourceList{"nvidia.com/gpu": resource.MustParse("8")},
+	}
+	info := protoutil.MustMarshall(gangInfo)
+	newMember := func(submitted time.Time) database.Job {
+		return database.Job{
+			JobID: util.NewULID(), Queue: "queue", Queued: true,
+			Submitted: submitted.UnixNano(), SchedulingInfo: info,
+		}
+	}
+
+	tests := map[string]struct {
+		recoverAfterDeadline  bool
+		cordon                bool
+		completeWhileCordoned bool
+	}{
+		// All three members wait until the oldest reaches the timeout, then expire together.
+		"expires at the deadline": {},
+		// Loading jobs at startup must not reset the timeout measured from submission.
+		"restart preserves the original deadline": {recoverAfterDeadline: true},
+		// Cordoning delays rejection without pausing the clock.
+		"expires on the first check after uncordoning": {cordon: true},
+		// If the fourth member arrives before uncordoning, validate the complete gang despite its age.
+		"completed while cordoned after the deadline": {cordon: true, completeWhileCordoned: true},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			now := start.Add(timeout - time.Nanosecond)
+			if tc.recoverAfterDeadline {
+				now = start.Add(timeout + time.Minute)
+			}
+			testClock := clock.NewFakeClock(now)
+			queue := &api.Queue{Name: "queue"}
+			checker := &testSubmitChecker{checkSuccess: true, pools: []string{"pool"}}
+			repo := &testJobRepository{initialJobs: []database.Job{
+				newMember(start), newMember(start.Add(time.Minute)), newMember(start.Add(2 * time.Minute)),
+			}}
+			ids := []string{repo.initialJobs[0].JobID, repo.initialJobs[1].JobID, repo.initialJobs[2].JobID}
+			s := newGangTimeoutScheduler(timeout, testClock, checker)
+			s.jobRepository = repo
+			s.queueCache = &testQueueCache{queues: []*api.Queue{queue}}
+			_, _, _, _, err := s.syncState(ctx, true)
+			require.NoError(t, err)
+
+			// Commit each check so the next cycle sees the previous job transitions.
+			check := func() []*armadaevents.EventSequence {
+				t.Helper()
+				txn := s.jobDb.WriteTxn()
+				defer txn.Abort()
+				events, err := s.submitCheck(ctx, txn)
+				require.NoError(t, err)
+				txn.Commit()
+				return events
+			}
+			if !tc.recoverAfterDeadline {
+				require.Empty(t, check())
+				require.Empty(t, checker.checkedIDs)
+				txn := s.jobDb.ReadTxn()
+				for _, id := range ids {
+					job := txn.GetById(id)
+					require.True(t, job.Queued())
+					require.False(t, job.Validated())
+					require.Empty(t, job.Pools())
+				}
+				require.Empty(t, txn.GetQueueDemand("pool", "queue"))
+				queue.Cordoned = tc.cordon
+				testClock.Step(time.Nanosecond)
+			}
+			if tc.cordon {
+				testClock.Step(time.Minute)
+				require.Empty(t, check())
+				require.Empty(t, checker.checkedIDs)
+				if tc.completeWhileCordoned {
+					last := newMember(testClock.Now())
+					repo.updatedJobs = []database.Job{last}
+					_, _, _, _, err := s.syncState(ctx, false)
+					require.NoError(t, err)
+					ids = append(ids, last.JobID)
+
+					// Completing the gang must not bypass queue cordoning.
+					require.Empty(t, check())
+					require.Empty(t, checker.checkedIDs)
+				}
+				queue.Cordoned = false
+			}
+
+			events := check()
+			if tc.completeWhileCordoned {
+				require.ElementsMatch(t, ids, checker.checkedIDs)
+				require.Len(t, events, 4)
+				var validatedIDs []string
+				for _, es := range events {
+					require.Len(t, es.Events, 1)
+					validated := es.Events[0].GetJobValidated()
+					require.NotNil(t, validated)
+					validatedIDs = append(validatedIDs, validated.JobId)
+				}
+				require.ElementsMatch(t, ids, validatedIDs)
+
+				txn := s.jobDb.ReadTxn()
+				for _, id := range ids {
+					require.True(t, txn.GetById(id).Validated())
+					require.Equal(t, checker.pools, txn.GetById(id).Pools())
+				}
+				gpu := txn.GetQueueDemand("pool", "queue")[testfixtures.PriorityClass1].GetByNameZeroIfMissing("nvidia.com/gpu")
+				require.Equal(t, int64(32), gpu.Value())
+				return
+			}
+
+			requireGangTimeoutRejections(t, events, ids, "gang id is incomplete after 10m0s: received 3 of 4 members")
+			txn := s.jobDb.ReadTxn()
+			for _, id := range ids {
+				job := txn.GetById(id)
+				require.True(t, job.Failed())
+				require.False(t, job.Queued())
+				require.False(t, job.Validated())
+				require.Empty(t, job.Pools())
+			}
+			require.Empty(t, txn.GetQueueDemand("pool", "queue"))
+			require.Empty(t, check(), "terminal jobs must not be rejected again")
+			require.Empty(t, checker.checkedIDs)
+		})
+	}
+}
+
+func TestSubmitCheck_IncompleteGangTimeoutMembership(t *testing.T) {
+	const timeout = 10 * time.Minute
+	start := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	ctx := armadacontext.Background()
+	newMember := func(submitted time.Time) *jobdb.Job {
+		return createNQueuedGangJob(1, "example-gang", 3)[0].WithSubmittedTime(submitted.UnixNano()).WithValidated(false).WithPools(nil)
+	}
+
+	t.Run("validated sibling counts towards the deadline but is not rejected", func(t *testing.T) {
+		testClock := clock.NewFakeClock(start.Add(timeout))
+		checker := &testSubmitChecker{checkSuccess: true}
+		s := newGangTimeoutScheduler(timeout, testClock, checker)
+		sibling := newMember(start).WithValidated(true).WithPools([]string{"pool"})
+		replacement := newMember(testClock.Now())
+		txn := s.jobDb.WriteTxn()
+		defer txn.Abort()
+		require.NoError(t, txn.Upsert([]*jobdb.Job{sibling, replacement}))
+
+		events, err := s.submitCheck(ctx, txn)
+		require.NoError(t, err)
+		requireGangTimeoutRejections(t, events, []string{replacement.Id()}, "gang example-gang is incomplete after 10m0s: received 2 of 3 members")
+		require.Empty(t, checker.checkedIDs)
+		require.True(t, txn.GetById(replacement.Id()).Failed())
+		remaining := txn.GetById(sibling.Id())
+		require.True(t, remaining.Queued())
+		require.True(t, remaining.Validated())
+		require.False(t, remaining.InTerminalState())
+		require.Equal(t, sibling.Pools(), remaining.Pools())
+	})
+
+	t.Run("late arrival gets a fresh deadline after all members expire", func(t *testing.T) {
+		testClock := clock.NewFakeClock(start.Add(timeout))
+		checker := &testSubmitChecker{checkSuccess: true}
+		s := newGangTimeoutScheduler(timeout, testClock, checker)
+		first := newMember(start)
+		txn := s.jobDb.WriteTxn()
+		defer txn.Abort()
+		require.NoError(t, txn.Upsert([]*jobdb.Job{first}))
+		const reason = "gang example-gang is incomplete after 10m0s: received 1 of 3 members"
+		events, err := s.submitCheck(ctx, txn)
+		require.NoError(t, err)
+		requireGangTimeoutRejections(t, events, []string{first.Id()}, reason)
+
+		late := newMember(testClock.Now())
+		require.NoError(t, txn.Upsert([]*jobdb.Job{late}))
+		events, err = s.submitCheck(ctx, txn)
+		require.NoError(t, err)
+		require.Empty(t, events)
+		require.True(t, txn.GetById(late.Id()).Queued())
+		require.False(t, txn.GetById(late.Id()).Validated())
+
+		testClock.Step(timeout)
+		events, err = s.submitCheck(ctx, txn)
+		require.NoError(t, err)
+		requireGangTimeoutRejections(t, events, []string{late.Id()}, reason)
+		require.Empty(t, checker.checkedIDs)
+	})
+}
+
+func requireGangTimeoutRejections(t *testing.T, events []*armadaevents.EventSequence, ids []string, reason string) {
+	t.Helper()
+	var rejectedIDs []string
+	for _, seq := range events {
+		require.Len(t, seq.Events, 1)
+		jobErrors := seq.Events[0].GetJobErrors()
+		require.NotNil(t, jobErrors)
+		require.Len(t, jobErrors.Errors, 1)
+		jobErr := jobErrors.Errors[0]
+		require.True(t, jobErr.Terminal)
+		require.NotNil(t, jobErr.GetJobRejected())
+		require.Equal(t, reason, jobErr.GetJobRejected().Message)
+		rejectedIDs = append(rejectedIDs, jobErrors.JobId)
+	}
+	require.ElementsMatch(t, ids, rejectedIDs)
+}
+
 type testGangValidator struct {
 	validateSuccess bool
 }
