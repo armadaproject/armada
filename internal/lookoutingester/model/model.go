@@ -28,15 +28,24 @@ type CreateJobInstruction struct {
 	ExternalJobUri            string
 }
 
+// JobScope identifies the queue and job set a job must belong to.
+type JobScope struct {
+	Queue  string
+	JobSet string
+}
+
 // UpdateJobInstruction is an instruction to update an existing row in the jobs table
 type UpdateJobInstruction struct {
-	JobId                     string
-	Priority                  *int64
-	State                     *int32
-	Cancelled                 *time.Time
-	CancelReason              *string
-	CancelUser                *string
-	PreemptUser               *string
+	JobId        string
+	Priority     *int64
+	State        *int32
+	Cancelled    *time.Time
+	CancelReason *string
+	CancelUser   *string
+	PreemptUser  *string
+	// PreemptScope, when set, restricts PreemptUser to a job that is in this queue and job set.
+	// A preempt request names a queue and job set, and only jobs in them are preempted.
+	PreemptScope              *JobScope
 	ReprioritizeUser          *string
 	LastTransitionTime        *time.Time
 	LastTransitionTimeSeconds *int64

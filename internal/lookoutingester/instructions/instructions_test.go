@@ -550,8 +550,9 @@ func TestConvert(t *testing.T) {
 			},
 			expected: &model.InstructionSet{
 				JobsToUpdate: []*model.UpdateJobInstruction{{
-					JobId:       testfixtures.JobId,
-					PreemptUser: pointer.String(testfixtures.UserId),
+					JobId:        testfixtures.JobId,
+					PreemptUser:  pointer.String(testfixtures.UserId),
+					PreemptScope: &model.JobScope{Queue: testfixtures.Queue, JobSet: testfixtures.JobsetName},
 				}},
 				MessageIds: []pulsar.MessageID{pulsarutils.NewMessageId(1)},
 			},
