@@ -24,7 +24,7 @@ func (a *App) Watch(queue string, jobSetId string, raw bool, exitOnInactive bool
 				if err != nil {
 					fmt.Fprintf(a.Out, "error parsing event %s: %s\n", event, err)
 				} else {
-					fmt.Fprintf(a.Out, "%s %s\n", reflect.TypeOf(event), string(data))
+					fmt.Fprintf(a.Out, "%s %s\n", reflect.TypeOf(event), escapeJSONControlChars(data))
 				}
 			} else {
 				switch event2 := event.(type) {

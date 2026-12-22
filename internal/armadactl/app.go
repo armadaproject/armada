@@ -97,7 +97,7 @@ func New() *App {
 			ExecutorAPI:    &ExecutorAPI{},
 			NodeAPI:        &NodeAPI{},
 		},
-		Out:    os.Stdout,
+		Out:    NewEscapingWriter(os.Stdout),
 		Random: rand.Reader,
 	}
 }
