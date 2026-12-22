@@ -702,6 +702,8 @@ The scheduler generates its events again in two cases:
 
 Before the executor deletes a pod, it adds the `deletion_requested` annotation (`domain.MarkedForDeletion`) to the pod. The state reporter does not report phase changes of a pod with this annotation. This stops a second terminal event for a pod that the executor deletes. Only the informer update path checks the annotation. The reconciliation pass does not check it.
 
+When the executor deletes a pod only if it still matches a condition, such as a pod stuck in Pending, it reads the live pod and checks the condition before it adds the annotation. It adds the annotation only to the version of the pod that it checked. If the pod has changed, for example because it started running, the executor does not add the annotation and does not delete the pod. A pod with the annotation that the executor does not delete has its phase changes suppressed. The reconciliation pass can still report its current phase, but not the phase changes it missed.
+
 The executor emits one `JobRunTerminatedDebugInfo` event in two cases:
 
 - The executor cancels a run, and the main container of the pod never started. The cancel list includes preempted runs, so this case covers preemption too.
