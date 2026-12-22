@@ -157,11 +157,8 @@ type KubernetesConfiguration struct {
 	// TrackedNodeLabels is a list of node labels that the executor should index and track.
 	// As nodes can have many labels, taking all of them into consideration can be slow down scheduling.
 	// Only node labels defined in this list can be referenced in Armada job nodeSelector field.
-	TrackedNodeLabels      []string
-	AvoidNodeLabelsOnRetry []string
-	// ToleratedTaints specifies taints which are tolerated by the executor.
-	// If a node has a taint that is not in this list, the executor will consider it for scheduling Armada jobs.
-	ToleratedTaints           []string
+	TrackedNodeLabels         []string
+	AvoidNodeLabelsOnRetry    []string
 	TaintCategorisation       TaintCategorisationConfiguration
 	MinimumPodAge             time.Duration
 	StuckTerminatingPodExpiry time.Duration
@@ -186,15 +183,17 @@ type KubernetesConfiguration struct {
 
 type TaintCategorisationConfiguration struct {
 	// CategoriseUnknownTaints controls whether unknown node taints receive the "unknown" category.
+	// When enabled, submission checks may accept jobs that only match nodes with unknown taints,
+	// allowing them to remain queued until a suitable node becomes schedulable. The executor still
+	// reports nodes with unrecognized NoSchedule taints as unschedulable.
 	CategoriseUnknownTaints bool
 	WellKnownTaints         WellKnownTaintsConfiguration
 }
 
 type WellKnownTaintsConfiguration struct {
-	// Taint keys used by end users that the executor recognizes. Supports regex and will eventually replace ToleratedTaints.
+	// Taint keys used by end users that the executor recognizes. Supports regex.
 	// Keys match literally unless they contain regex syntax other than dots
 	// (*+?[](){}|^$ or backslash). Regex patterns must match the entire taint key.
-	// Nodes with unrecognized NoSchedule taints are not considered available for scheduling.
 	// Matching taints are reported to the scheduler as user-facing metadata.
 	Keys  []string
 	Admin []WellKnownTaintAdminConfiguration
@@ -205,7 +204,6 @@ type WellKnownTaintAdminConfiguration struct {
 	Category string
 	// Taint keys used by admins and operators that the executor recognizes. Supports regex.
 	// Literal and regex matching follow the same rules as WellKnownTaintsConfiguration.Keys.
-	// Nodes with unrecognized NoSchedule taints are not considered available for scheduling.
 	// Matching taints are reported to the scheduler with the configured admin category.
 	Keys []string
 }
@@ -222,7 +220,7 @@ type WellKnownTaints struct {
 }
 
 func (c KubernetesConfiguration) NewWellKnownTaints() (*WellKnownTaints, error) {
-	taints := make([]WellKnownTaint, 0, len(c.TaintCategorisation.WellKnownTaints.Keys)+len(c.ToleratedTaints)+1)
+	taints := make([]WellKnownTaint, 0, len(c.TaintCategorisation.WellKnownTaints.Keys)+1)
 	appendTaint := func(pattern, category string, userFacing bool) error {
 		expression := pattern
 		if !strings.ContainsAny(expression, `*+?[](){}|^$\`) {
@@ -235,11 +233,9 @@ func (c KubernetesConfiguration) NewWellKnownTaints() (*WellKnownTaints, error) 
 		taints = append(taints, WellKnownTaint{Pattern: pattern, Category: category, UserFacing: userFacing, regexp: re})
 		return nil
 	}
-	// Convert legacy tolerated taints and the reservation taint key to user-facing well-known taints.
-	for _, taintKey := range append(append([]string{}, c.ToleratedTaints...), constants.ReservationTaintKey) {
-		if err := appendTaint("^"+regexp.QuoteMeta(taintKey)+"$", "", true); err != nil {
-			return nil, err
-		}
+	// The reservation taint is implicitly recognized as user-facing.
+	if err := appendTaint("^"+regexp.QuoteMeta(constants.ReservationTaintKey)+"$", "", true); err != nil {
+		return nil, err
 	}
 	// Convert kubernetes.taintCategorisation.wellKnownTaints.keys to user-facing well-known taints.
 	for _, pattern := range c.TaintCategorisation.WellKnownTaints.Keys {

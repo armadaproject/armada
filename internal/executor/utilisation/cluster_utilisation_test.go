@@ -24,7 +24,6 @@ const nodeIdLabel = "node-id"
 
 func TestGetAvailableClusterCapacity_ReportsAllNodeTaints(t *testing.T) {
 	kubernetesConfig := configuration.KubernetesConfiguration{
-		ToleratedTaints: []string{"legacy"},
 		TaintCategorisation: configuration.TaintCategorisationConfiguration{
 			WellKnownTaints: configuration.WellKnownTaintsConfiguration{
 				Keys: []string{"user"},
@@ -36,7 +35,6 @@ func TestGetAvailableClusterCapacity_ReportsAllNodeTaints(t *testing.T) {
 	}
 	wellKnownTaints, err := kubernetesConfig.NewWellKnownTaints()
 	require.NoError(t, err)
-	legacy := &v1.Taint{Key: "legacy", Value: "true", Effect: v1.TaintEffectNoSchedule}
 	user := &v1.Taint{Key: "user", Value: "gpu", Effect: v1.TaintEffectNoSchedule}
 	admin := &v1.Taint{Key: "admin", Value: "maintenance", Effect: v1.TaintEffectNoSchedule}
 	reservation := &v1.Taint{Key: constants.ReservationTaintKey, Value: "reserved", Effect: v1.TaintEffectNoSchedule}
@@ -46,11 +44,10 @@ func TestGetAvailableClusterCapacity_ReportsAllNodeTaints(t *testing.T) {
 		nodeIdLabel,
 		[]*fakeContext.NodeSpec{{
 			Name: "worker", Count: 1,
-			Taints:      []v1.Taint{*legacy, *user, *admin, *reservation, *other},
+			Taints:      []v1.Taint{*user, *admin, *reservation, *other},
 			Allocatable: v1.ResourceList{v1.ResourceCPU: resource.MustParse("1")},
 		}},
 	)
-	nodeInfoService := node.NewKubernetesNodeInfoService(clusterContext, "node-type", "node-pool", "", wellKnownTaints)
 	for name, tc := range map[string]struct {
 		categoriseUnknown bool
 		unknownCategory   string
@@ -59,14 +56,14 @@ func TestGetAvailableClusterCapacity_ReportsAllNodeTaints(t *testing.T) {
 		"unknown taints categorised":   {categoriseUnknown: true, unknownCategory: "unknown"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			nodeInfoService := node.NewKubernetesNodeInfoService(clusterContext, "node-type", "node-pool", "", wellKnownTaints)
 			// No pods are present, so this report does not need a pod utilisation service.
 			service := NewClusterUtilisationService(clusterContext, nil, nodeInfoService, wellKnownTaints, tc.categoriseUnknown, nil, nodeIdLabel, nil, 0)
 			report, err := service.GetAvailableClusterCapacity()
 			require.NoError(t, err)
 			require.Len(t, report.Nodes, 1)
-			assert.Equal(t, []*v1.Taint{legacy, user, admin, reservation, other}, report.Nodes[0].Taints)
+			assert.True(t, report.Nodes[0].Unschedulable)
 			assert.Equal(t, []*executorapi.NodeTaint{
-				{Taint: legacy, UserFacing: true},
 				{Taint: user, Category: configuration.UserWellKnownTaintCategory, UserFacing: true},
 				{Taint: admin, Category: "platform"},
 				{Taint: reservation, UserFacing: true},

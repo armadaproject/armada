@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -239,29 +240,19 @@ func TestCollect_StaleLabelsCleared(t *testing.T) {
 }
 
 func TestCollect_SkipIfBusy(t *testing.T) {
-	ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	withRedisClient(ctx, func(client redis.UniversalClient) {
-		seedGeneratedStreams(t, client, ctx, 40, "queue-busy")
-
-		config := testCollectorConfig(5)
-		config.ScanBatchSize = 5
-		config.PipelineBatchSize = 2
-		config.InterBatchDelay = 100 * time.Millisecond
-
-		collector := newRedisBackedCollector(client, config, leaderelection.NewStandaloneLeaderController())
-
-		firstErr := make(chan error, 1)
-		go func() {
-			firstErr <- collector.collectOnce(ctx)
-		}()
-
-		time.Sleep(20 * time.Millisecond)
-		err := collector.collectOnce(ctx)
-		require.Error(t, err)
-		require.ErrorContains(t, err, "previous collection still running, skipping")
-		require.NoError(t, <-firstErr)
+	scanner := newBlockingMockScanner([]repository.StreamInfo{
+		{Queue: "queue-busy", JobSetId: "jobset-1", Length: 1},
 	})
+	collector := NewCollector(scanner, testCollectorConfig(5), leaderelection.NewStandaloneLeaderController())
+
+	firstErr := make(chan error, 1)
+	go func() { firstErr <- collector.collectOnce(ctx) }()
+	waitForScanCall(t, scanner.startedCh, 1)
+	require.ErrorContains(t, collector.collectOnce(ctx), "previous collection still running, skipping")
+	scanner.unblockCh <- struct{}{}
+	require.NoError(t, <-firstErr)
 }
 
 func TestCollect_MetricDescriptions(t *testing.T) {
@@ -654,16 +645,6 @@ func waitForScanCall(t *testing.T, startedCh <-chan int, expectedCall int) {
 	}
 }
 
-func assertNoScanCall(t *testing.T, startedCh <-chan int, wait time.Duration) {
-	t.Helper()
-
-	select {
-	case got := <-startedCh:
-		t.Fatalf("unexpected scan call %d", got)
-	case <-time.After(wait):
-	}
-}
-
 func histogramSampleCount(t *testing.T, h prometheus.Histogram) uint64 {
 	t.Helper()
 
@@ -723,123 +704,104 @@ func TestCollector_ResetMetricsForNewCycle_ResetsGaugesButNotCounters(t *testing
 }
 
 func TestCollector_Run_ContinuousLeadership_ResetsHistogramsBeforeEachCollect(t *testing.T) {
-	streams := []repository.StreamInfo{{Queue: "q1", JobSetId: "js1", MemoryBytes: 1024, Length: 10, AgeSeconds: 60}}
-	scanner := newBlockingMockScanner(streams)
+	synctest.Test(t, func(t *testing.T) {
+		leader := &synchronizedTestLeader{}
+		leader.SetToken(leaderelection.NewLeaderToken())
+		collector, scanner := startCollectorWithBlockingScanner(t, leader)
 
-	config := testCollectorConfig(5)
-	config.CollectionInterval = 200 * time.Millisecond
-
-	leaderController := leaderelection.NewStandaloneLeaderController()
-	leaderController.SetToken(leaderelection.NewLeaderToken())
-
-	collector := NewCollector(scanner, config, leaderController)
-
-	runCtx, cancel := armadacontext.WithCancel(armadacontext.Background())
-	defer cancel()
-
-	runErr := make(chan error, 1)
-	go func() {
-		runErr <- collector.Run(runCtx)
-	}()
-
-	waitForScanCall(t, scanner.startedCh, 1)
-	scanner.unblockCh <- struct{}{}
-	require.Eventually(t, func() bool {
-		return histogramSampleCount(t, collector.bytesHistogram) == 1
-	}, 2*time.Second, 10*time.Millisecond)
-
-	waitForScanCall(t, scanner.startedCh, 2)
-	scanner.unblockCh <- struct{}{}
-
-	require.Eventually(t, func() bool {
-		return histogramSampleCount(t, collector.bytesHistogram) == 1
-	}, 2*time.Second, 10*time.Millisecond)
-
-	cancel()
-	require.NoError(t, <-runErr)
+		finishScan(t, collector, scanner, 1)
+		firstHistogram := collector.bytesHistogram
+		finishScan(t, collector, scanner, 2)
+		require.NotSame(t, firstHistogram, collector.bytesHistogram)
+	})
 }
 
 func TestCollector_Run_MultipleLeadershipFlaps_ReallocatesOnEachReacquisition(t *testing.T) {
-	streams := []repository.StreamInfo{{Queue: "q1", JobSetId: "js1", MemoryBytes: 1024, Length: 10, AgeSeconds: 60}}
-	scanner := newBlockingMockScanner(streams)
+	synctest.Test(t, func(t *testing.T) {
+		leader := &synchronizedTestLeader{}
+		leader.SetToken(leaderelection.NewLeaderToken())
+		collector, scanner := startCollectorWithBlockingScanner(t, leader)
 
-	config := testCollectorConfig(5)
-	config.CollectionInterval = 200 * time.Millisecond
+		finishScan(t, collector, scanner, 1)
+		for call := 2; call <= 3; call++ {
+			previousHistogram := collector.bytesHistogram
+			leader.SetToken(leaderelection.InvalidLeaderToken())
+			time.Sleep(collector.config.CollectionInterval)
+			synctest.Wait()
+			require.Empty(t, scanner.startedCh)
 
-	leaderController := leaderelection.NewStandaloneLeaderController()
-	leaderController.SetToken(leaderelection.NewLeaderToken())
-
-	collector := NewCollector(scanner, config, leaderController)
-
-	runCtx, cancel := armadacontext.WithCancel(armadacontext.Background())
-	defer cancel()
-
-	runErr := make(chan error, 1)
-	go func() {
-		runErr <- collector.Run(runCtx)
-	}()
-
-	waitForScanCall(t, scanner.startedCh, 1)
-	scanner.unblockCh <- struct{}{}
-	require.Eventually(t, func() bool {
-		return histogramSampleCount(t, collector.bytesHistogram) == 1
-	}, 2*time.Second, 10*time.Millisecond)
-
-	leaderController.SetToken(leaderelection.InvalidLeaderToken())
-	time.Sleep(config.CollectionInterval + 50*time.Millisecond)
-	leaderController.SetToken(leaderelection.NewLeaderToken())
-
-	waitForScanCall(t, scanner.startedCh, 2)
-	scanner.unblockCh <- struct{}{}
-	require.Eventually(t, func() bool {
-		return histogramSampleCount(t, collector.bytesHistogram) == 1
-	}, 2*time.Second, 10*time.Millisecond)
-
-	leaderController.SetToken(leaderelection.InvalidLeaderToken())
-	time.Sleep(config.CollectionInterval + 50*time.Millisecond)
-	leaderController.SetToken(leaderelection.NewLeaderToken())
-
-	waitForScanCall(t, scanner.startedCh, 3)
-	scanner.unblockCh <- struct{}{}
-	require.Eventually(t, func() bool {
-		return histogramSampleCount(t, collector.bytesHistogram) == 1
-	}, 2*time.Second, 10*time.Millisecond)
-
-	cancel()
-	require.NoError(t, <-runErr)
+			leader.SetToken(leaderelection.NewLeaderToken())
+			require.Empty(t, collectMetrics(collector))
+			finishScan(t, collector, scanner, call)
+			require.NotSame(t, previousHistogram, collector.bytesHistogram)
+		}
+	})
 }
 
 func TestCollector_Run_StartsNonLeader_ThenBecomesLeader_ReallocatesBeforeFirstCollect(t *testing.T) {
-	streams := []repository.StreamInfo{{Queue: "q1", JobSetId: "js1", MemoryBytes: 1024, Length: 10, AgeSeconds: 60}}
-	scanner := newBlockingMockScanner(streams)
+	synctest.Test(t, func(t *testing.T) {
+		leader := &synchronizedTestLeader{}
+		leader.SetToken(leaderelection.InvalidLeaderToken())
+		collector, scanner := startCollectorWithBlockingScanner(t, leader)
 
-	config := testCollectorConfig(5)
-	config.CollectionInterval = 200 * time.Millisecond
+		time.Sleep(collector.config.InitialCollectionDelayMax + collector.config.CollectionInterval)
+		synctest.Wait()
+		require.Empty(t, scanner.startedCh)
 
-	leaderController := leaderelection.NewStandaloneLeaderController()
-	leaderController.SetToken(leaderelection.InvalidLeaderToken())
+		initialHistogram := collector.bytesHistogram
+		leader.SetToken(leaderelection.NewLeaderToken())
+		finishScan(t, collector, scanner, 1)
+		require.NotSame(t, initialHistogram, collector.bytesHistogram)
+	})
+}
 
-	collector := NewCollector(scanner, config, leaderController)
-
-	runCtx, cancel := armadacontext.WithCancel(armadacontext.Background())
-	defer cancel()
-
+func startCollectorWithBlockingScanner(t *testing.T, leader leaderelection.LeaderController) (*Collector, *blockingMockScanner) {
+	t.Helper()
+	scanner := newBlockingMockScanner([]repository.StreamInfo{
+		{Queue: "q1", JobSetId: "js1", MemoryBytes: 1024, Length: 10, AgeSeconds: 60},
+	})
+	collector := NewCollector(scanner, testCollectorConfig(5), leader)
+	ctx, cancel := armadacontext.WithCancel(armadacontext.Background())
 	runErr := make(chan error, 1)
 	go func() {
-		runErr <- collector.Run(runCtx)
+		runErr <- collector.Run(ctx)
 	}()
+	t.Cleanup(func() {
+		cancel()
+		require.NoError(t, <-runErr)
+	})
+	return collector, scanner
+}
 
-	assertNoScanCall(t, scanner.startedCh, config.CollectionInterval+50*time.Millisecond)
-
-	leaderController.SetToken(leaderelection.NewLeaderToken())
-	waitForScanCall(t, scanner.startedCh, 1)
+func finishScan(t *testing.T, collector *Collector, scanner *blockingMockScanner, call int) {
+	t.Helper()
+	waitForScanCall(t, scanner.startedCh, call)
 	scanner.unblockCh <- struct{}{}
-	require.Eventually(t, func() bool {
-		return histogramSampleCount(t, collector.bytesHistogram) == 1
-	}, 2*time.Second, 10*time.Millisecond)
+	synctest.Wait()
+	require.Equal(t, uint64(1), histogramSampleCount(t, collector.bytesHistogram))
+}
 
-	cancel()
-	require.NoError(t, <-runErr)
+type synchronizedTestLeader struct {
+	leaderelection.StandaloneLeaderController
+	mu sync.Mutex
+}
+
+func (l *synchronizedTestLeader) SetToken(token leaderelection.LeaderToken) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.StandaloneLeaderController.SetToken(token)
+}
+
+func (l *synchronizedTestLeader) GetToken() leaderelection.LeaderToken {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.StandaloneLeaderController.GetToken()
+}
+
+func (l *synchronizedTestLeader) ValidateToken(token leaderelection.LeaderToken) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.StandaloneLeaderController.ValidateToken(token)
 }
 
 func TestCollector_CollectOnce_ResetsHistogramsEveryCycle(t *testing.T) {
