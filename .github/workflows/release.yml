@@ -96,7 +96,10 @@ jobs:
           password: "${{ secrets.DOCKERHUB_PASS }}"
 
       - name: Set up Syft
-        run: curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sh -s -- -b /usr/local/bin
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh -o "$RUNNER_TEMP/syft-install.sh"
+          sh "$RUNNER_TEMP/syft-install.sh" -b /usr/local/bin
+          syft version
 
       - name: Set current and previous tag # Workaround, GoReleaser uses 'git-describe' to determine a previous tag.
         run: |

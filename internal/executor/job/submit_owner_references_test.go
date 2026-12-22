@@ -21,13 +21,14 @@ func TestSubmitJobs_DependentOwnerReferences(t *testing.T) {
 		assignedUID:            assignedUID,
 	}
 	job := &SubmitJob{
-		Meta:      SubmitJobMeta{RunMeta: &RunMeta{JobId: "job"}},
+		Meta:      SubmitJobMeta{RunMeta: &RunMeta{JobId: "job", RunId: "run"}},
 		Pod:       &v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podName}},
 		Services:  []*v1.Service{{}},
 		Ingresses: []*networking.Ingress{{}},
 	}
 
-	failures := NewSubmitter(cluster, nil, 1, nil).SubmitJobs([]*SubmitJob{job})
+	runStateStore := NewJobRunStateStoreWithInitialState([]*RunState{{Meta: job.Meta.RunMeta, Phase: Leased}})
+	failures := NewSubmitter(cluster, runStateStore, nil, 1, nil).SubmitJobs([]*SubmitJob{job})
 	require.Empty(t, failures)
 
 	checkOwner := func(t *testing.T, refs []metav1.OwnerReference) {

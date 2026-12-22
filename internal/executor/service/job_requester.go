@@ -85,7 +85,9 @@ func (r *JobRequester) createLeaseRequest() (*LeaseRequest, error) {
 		nodes = append(nodes, &capacityReport.Nodes[i])
 	}
 
-	leasedJobs := r.jobRunStateStore.GetAllWithFilter(func(state *job.RunState) bool { return state.Phase == job.Leased })
+	leasedJobs := r.jobRunStateStore.GetAllWithFilter(func(state *job.RunState) bool {
+		return state.Phase == job.Leased || state.Phase == job.Submitting
+	})
 	maxJobsToLease := r.maxLeasedJobs
 	if len(leasedJobs) > 0 {
 		maxJobsToLease = 0
