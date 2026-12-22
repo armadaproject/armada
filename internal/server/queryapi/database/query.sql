@@ -19,6 +19,11 @@ select j.job_id as job_id, coalesce(je.error, jr.error) as error from job j
 where j.job_id = ANY(sqlc.arg(job_ids)::text[])
 order by j.job_id desc;
 
+-- name: GetJobRejectionErrorsByJobIds :many
+-- The error that is recorded for a job itself, which is why it was rejected. Unlike GetJobErrorsByJobIds, it does not
+-- fall back to the error of the latest run.
+SELECT job_id, error FROM job_error WHERE job_id = ANY(sqlc.arg(job_ids)::text[]);
+
 -- name: GetJobStatesUsingExternalSystemUri :many
 SELECT job_id, state FROM job
 WHERE queue=sqlc.arg(queue)::text
