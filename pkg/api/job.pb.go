@@ -88,6 +88,87 @@ func (JobRunState) EnumDescriptor() ([]byte, []int) {
 	return fileDescriptor_e45f6b75bfad87a4, []int{0}
 }
 
+// How the value of a JobFilter is compared with the field of a job. Which matches a field supports is up to the
+// server, which says so when a filter is not valid.
+type JobMatch int32
+
+const (
+	JobMatch_JOB_MATCH_UNSPECIFIED JobMatch = 0
+	JobMatch_JOB_MATCH_EXACT       JobMatch = 1
+	// The field is any of the values of string_list_value.
+	JobMatch_JOB_MATCH_ANY_OF                   JobMatch = 2
+	JobMatch_JOB_MATCH_STARTS_WITH              JobMatch = 3
+	JobMatch_JOB_MATCH_CONTAINS                 JobMatch = 4
+	JobMatch_JOB_MATCH_GREATER_THAN             JobMatch = 5
+	JobMatch_JOB_MATCH_LESS_THAN                JobMatch = 6
+	JobMatch_JOB_MATCH_GREATER_THAN_OR_EQUAL_TO JobMatch = 7
+	JobMatch_JOB_MATCH_LESS_THAN_OR_EQUAL_TO    JobMatch = 8
+	// The annotation is set, whatever its value. No value is needed.
+	JobMatch_JOB_MATCH_EXISTS JobMatch = 9
+)
+
+var JobMatch_name = map[int32]string{
+	0: "JOB_MATCH_UNSPECIFIED",
+	1: "JOB_MATCH_EXACT",
+	2: "JOB_MATCH_ANY_OF",
+	3: "JOB_MATCH_STARTS_WITH",
+	4: "JOB_MATCH_CONTAINS",
+	5: "JOB_MATCH_GREATER_THAN",
+	6: "JOB_MATCH_LESS_THAN",
+	7: "JOB_MATCH_GREATER_THAN_OR_EQUAL_TO",
+	8: "JOB_MATCH_LESS_THAN_OR_EQUAL_TO",
+	9: "JOB_MATCH_EXISTS",
+}
+
+var JobMatch_value = map[string]int32{
+	"JOB_MATCH_UNSPECIFIED":              0,
+	"JOB_MATCH_EXACT":                    1,
+	"JOB_MATCH_ANY_OF":                   2,
+	"JOB_MATCH_STARTS_WITH":              3,
+	"JOB_MATCH_CONTAINS":                 4,
+	"JOB_MATCH_GREATER_THAN":             5,
+	"JOB_MATCH_LESS_THAN":                6,
+	"JOB_MATCH_GREATER_THAN_OR_EQUAL_TO": 7,
+	"JOB_MATCH_LESS_THAN_OR_EQUAL_TO":    8,
+	"JOB_MATCH_EXISTS":                   9,
+}
+
+func (x JobMatch) String() string {
+	return proto.EnumName(JobMatch_name, int32(x))
+}
+
+func (JobMatch) EnumDescriptor() ([]byte, []int) {
+	return fileDescriptor_e45f6b75bfad87a4, []int{1}
+}
+
+type JobOrderDirection int32
+
+const (
+	JobOrderDirection_JOB_ORDER_DIRECTION_UNSPECIFIED JobOrderDirection = 0
+	JobOrderDirection_JOB_ORDER_DIRECTION_ASC         JobOrderDirection = 1
+	JobOrderDirection_JOB_ORDER_DIRECTION_DESC        JobOrderDirection = 2
+)
+
+var JobOrderDirection_name = map[int32]string{
+	0: "JOB_ORDER_DIRECTION_UNSPECIFIED",
+	1: "JOB_ORDER_DIRECTION_ASC",
+	2: "JOB_ORDER_DIRECTION_DESC",
+}
+
+var JobOrderDirection_value = map[string]int32{
+	"JOB_ORDER_DIRECTION_UNSPECIFIED": 0,
+	"JOB_ORDER_DIRECTION_ASC":         1,
+	"JOB_ORDER_DIRECTION_DESC":        2,
+}
+
+func (x JobOrderDirection) String() string {
+	return proto.EnumName(JobOrderDirection_name, int32(x))
+}
+
+func (JobOrderDirection) EnumDescriptor() ([]byte, []int) {
+	return fileDescriptor_e45f6b75bfad87a4, []int{2}
+}
+
 type JobRunDetails struct {
 	RunId            string           `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"runId,omitempty"`
 	JobId            string           `protobuf:"bytes,2,opt,name=job_id,json=jobId,proto3" json:"jobId,omitempty"`
@@ -905,8 +986,780 @@ func (m *JobStatusResponse) GetJobStates() map[string]JobState {
 	return nil
 }
 
+type StringList struct {
+	Values []string `protobuf:"bytes,1,rep,name=values,proto3" json:"values,omitempty"`
+}
+
+func (m *StringList) Reset()         { *m = StringList{} }
+func (m *StringList) String() string { return proto.CompactTextString(m) }
+func (*StringList) ProtoMessage()    {}
+func (*StringList) Descriptor() ([]byte, []int) {
+	return fileDescriptor_e45f6b75bfad87a4, []int{14}
+}
+func (m *StringList) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *StringList) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_StringList.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *StringList) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_StringList.Merge(m, src)
+}
+func (m *StringList) XXX_Size() int {
+	return m.Size()
+}
+func (m *StringList) XXX_DiscardUnknown() {
+	xxx_messageInfo_StringList.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_StringList proto.InternalMessageInfo
+
+func (m *StringList) GetValues() []string {
+	if m != nil {
+		return m.Values
+	}
+	return nil
+}
+
+// A condition that the jobs of ListJobs must meet.
+type JobFilter struct {
+	// The field of the job to compare: one of jobId, runId, queue, jobSet, owner, namespace, state, cpu, memory,
+	// ephemeralStorage, gpu, priority, priorityClass, submitted, cluster, node and pool. Which matches a field supports is
+	// up to the server, which says so when a filter is not valid. For an annotation it is the name of the annotation, with
+	// is_annotation set.
+	Field string   `protobuf:"bytes,1,opt,name=field,proto3" json:"field,omitempty"`
+	Match JobMatch `protobuf:"varint,2,opt,name=match,proto3,enum=api.JobMatch" json:"match,omitempty"`
+	// The value to compare with, of the kind the field has. It may be left out for JOB_MATCH_EXISTS.
+	//
+	// Types that are valid to be assigned to Value:
+	//	*JobFilter_StringValue
+	//	*JobFilter_NumberValue
+	//	*JobFilter_StringListValue
+	Value        isJobFilter_Value `protobuf_oneof:"value"`
+	IsAnnotation bool              `protobuf:"varint,6,opt,name=is_annotation,json=isAnnotation,proto3" json:"isAnnotation,omitempty"`
+}
+
+func (m *JobFilter) Reset()         { *m = JobFilter{} }
+func (m *JobFilter) String() string { return proto.CompactTextString(m) }
+func (*JobFilter) ProtoMessage()    {}
+func (*JobFilter) Descriptor() ([]byte, []int) {
+	return fileDescriptor_e45f6b75bfad87a4, []int{15}
+}
+func (m *JobFilter) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *JobFilter) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_JobFilter.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *JobFilter) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_JobFilter.Merge(m, src)
+}
+func (m *JobFilter) XXX_Size() int {
+	return m.Size()
+}
+func (m *JobFilter) XXX_DiscardUnknown() {
+	xxx_messageInfo_JobFilter.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_JobFilter proto.InternalMessageInfo
+
+type isJobFilter_Value interface {
+	isJobFilter_Value()
+	MarshalTo([]byte) (int, error)
+	Size() int
+}
+
+type JobFilter_StringValue struct {
+	StringValue string `protobuf:"bytes,3,opt,name=string_value,json=stringValue,proto3,oneof" json:"stringValue,omitempty"`
+}
+type JobFilter_NumberValue struct {
+	NumberValue int64 `protobuf:"varint,4,opt,name=number_value,json=numberValue,proto3,oneof" json:"numberValue,omitempty"`
+}
+type JobFilter_StringListValue struct {
+	StringListValue *StringList `protobuf:"bytes,5,opt,name=string_list_value,json=stringListValue,proto3,oneof" json:"stringListValue,omitempty"`
+}
+
+func (*JobFilter_StringValue) isJobFilter_Value()     {}
+func (*JobFilter_NumberValue) isJobFilter_Value()     {}
+func (*JobFilter_StringListValue) isJobFilter_Value() {}
+
+func (m *JobFilter) GetValue() isJobFilter_Value {
+	if m != nil {
+		return m.Value
+	}
+	return nil
+}
+
+func (m *JobFilter) GetField() string {
+	if m != nil {
+		return m.Field
+	}
+	return ""
+}
+
+func (m *JobFilter) GetMatch() JobMatch {
+	if m != nil {
+		return m.Match
+	}
+	return JobMatch_JOB_MATCH_UNSPECIFIED
+}
+
+func (m *JobFilter) GetStringValue() string {
+	if x, ok := m.GetValue().(*JobFilter_StringValue); ok {
+		return x.StringValue
+	}
+	return ""
+}
+
+func (m *JobFilter) GetNumberValue() int64 {
+	if x, ok := m.GetValue().(*JobFilter_NumberValue); ok {
+		return x.NumberValue
+	}
+	return 0
+}
+
+func (m *JobFilter) GetStringListValue() *StringList {
+	if x, ok := m.GetValue().(*JobFilter_StringListValue); ok {
+		return x.StringListValue
+	}
+	return nil
+}
+
+func (m *JobFilter) GetIsAnnotation() bool {
+	if m != nil {
+		return m.IsAnnotation
+	}
+	return false
+}
+
+// XXX_OneofWrappers is for the internal use of the proto package.
+func (*JobFilter) XXX_OneofWrappers() []interface{} {
+	return []interface{}{
+		(*JobFilter_StringValue)(nil),
+		(*JobFilter_NumberValue)(nil),
+		(*JobFilter_StringListValue)(nil),
+	}
+}
+
+// What the jobs of ListJobs are ordered by. Jobs that have the same value of the field, such as the time they were
+// submitted, are in no fixed order, so the pages of such an order that are found with skip and take can repeat a job or
+// miss one. Order by jobId, which no two jobs share, to avoid that. A page is found with skip and take, which count the
+// jobs that meet the filters at the time of the request, so jobs that are added, removed or changed between requests can
+// still move jobs from one page to another, whatever the order is.
+type JobOrder struct {
+	// The field to order by: one of jobId, jobSet, queue, state, submitted and lastTransitionTime. Of these, only
+	// lastTransitionTime cannot also be filtered on.
+	Field     string            `protobuf:"bytes,1,opt,name=field,proto3" json:"field,omitempty"`
+	Direction JobOrderDirection `protobuf:"varint,2,opt,name=direction,proto3,enum=api.JobOrderDirection" json:"direction,omitempty"`
+}
+
+func (m *JobOrder) Reset()         { *m = JobOrder{} }
+func (m *JobOrder) String() string { return proto.CompactTextString(m) }
+func (*JobOrder) ProtoMessage()    {}
+func (*JobOrder) Descriptor() ([]byte, []int) {
+	return fileDescriptor_e45f6b75bfad87a4, []int{16}
+}
+func (m *JobOrder) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *JobOrder) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_JobOrder.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *JobOrder) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_JobOrder.Merge(m, src)
+}
+func (m *JobOrder) XXX_Size() int {
+	return m.Size()
+}
+func (m *JobOrder) XXX_DiscardUnknown() {
+	xxx_messageInfo_JobOrder.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_JobOrder proto.InternalMessageInfo
+
+func (m *JobOrder) GetField() string {
+	if m != nil {
+		return m.Field
+	}
+	return ""
+}
+
+func (m *JobOrder) GetDirection() JobOrderDirection {
+	if m != nil {
+		return m.Direction
+	}
+	return JobOrderDirection_JOB_ORDER_DIRECTION_UNSPECIFIED
+}
+
+type ListJobsRequest struct {
+	// A job must meet every filter. No filters means every job.
+	Filters []*JobFilter `protobuf:"bytes,1,rep,name=filters,proto3" json:"filters,omitempty"`
+	// If not set, the jobs are ordered by job id, newest first, as a job id starts with the time of its creation.
+	Order *JobOrder `protobuf:"bytes,2,opt,name=order,proto3" json:"order,omitempty"`
+	// How many jobs to skip, for paging.
+	Skip int32 `protobuf:"varint,3,opt,name=skip,proto3" json:"skip,omitempty"`
+	// The most jobs to return, from 1 to the limit of the server.
+	Take int32 `protobuf:"varint,4,opt,name=take,proto3" json:"take,omitempty"`
+	// Only the jobs of job sets that are still active.
+	ActiveJobSets bool `protobuf:"varint,5,opt,name=active_job_sets,json=activeJobSets,proto3" json:"activeJobSets,omitempty"`
+}
+
+func (m *ListJobsRequest) Reset()         { *m = ListJobsRequest{} }
+func (m *ListJobsRequest) String() string { return proto.CompactTextString(m) }
+func (*ListJobsRequest) ProtoMessage()    {}
+func (*ListJobsRequest) Descriptor() ([]byte, []int) {
+	return fileDescriptor_e45f6b75bfad87a4, []int{17}
+}
+func (m *ListJobsRequest) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *ListJobsRequest) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_ListJobsRequest.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *ListJobsRequest) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_ListJobsRequest.Merge(m, src)
+}
+func (m *ListJobsRequest) XXX_Size() int {
+	return m.Size()
+}
+func (m *ListJobsRequest) XXX_DiscardUnknown() {
+	xxx_messageInfo_ListJobsRequest.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_ListJobsRequest proto.InternalMessageInfo
+
+func (m *ListJobsRequest) GetFilters() []*JobFilter {
+	if m != nil {
+		return m.Filters
+	}
+	return nil
+}
+
+func (m *ListJobsRequest) GetOrder() *JobOrder {
+	if m != nil {
+		return m.Order
+	}
+	return nil
+}
+
+func (m *ListJobsRequest) GetSkip() int32 {
+	if m != nil {
+		return m.Skip
+	}
+	return 0
+}
+
+func (m *ListJobsRequest) GetTake() int32 {
+	if m != nil {
+		return m.Take
+	}
+	return 0
+}
+
+func (m *ListJobsRequest) GetActiveJobSets() bool {
+	if m != nil {
+		return m.ActiveJobSets
+	}
+	return false
+}
+
+// A job as it is listed: what is known of it without its job spec. See JobDetails for a job with its spec.
+type JobSummary struct {
+	JobId            string           `protobuf:"bytes,1,opt,name=job_id,json=jobId,proto3" json:"jobId,omitempty"`
+	Queue            string           `protobuf:"bytes,2,opt,name=queue,proto3" json:"queue,omitempty"`
+	Jobset           string           `protobuf:"bytes,3,opt,name=jobset,proto3" json:"jobset,omitempty"`
+	Namespace        string           `protobuf:"bytes,4,opt,name=namespace,proto3" json:"namespace,omitempty"`
+	Owner            string           `protobuf:"bytes,5,opt,name=owner,proto3" json:"owner,omitempty"`
+	State            JobState         `protobuf:"varint,6,opt,name=state,proto3,enum=api.JobState" json:"state,omitempty"`
+	SubmittedTs      *types.Timestamp `protobuf:"bytes,7,opt,name=submitted_ts,json=submittedTs,proto3" json:"submittedTs,omitempty"`
+	LastTransitionTs *types.Timestamp `protobuf:"bytes,8,opt,name=last_transition_ts,json=lastTransitionTs,proto3" json:"lastTransitionTs,omitempty"`
+	CancelTs         *types.Timestamp `protobuf:"bytes,9,opt,name=cancel_ts,json=cancelTs,proto3" json:"cancelTs,omitempty"`
+	CancelReason     string           `protobuf:"bytes,10,opt,name=cancel_reason,json=cancelReason,proto3" json:"cancelReason,omitempty"`
+	CancelUser       string           `protobuf:"bytes,11,opt,name=cancel_user,json=cancelUser,proto3" json:"cancelUser,omitempty"`
+	PreemptUser      string           `protobuf:"bytes,12,opt,name=preempt_user,json=preemptUser,proto3" json:"preemptUser,omitempty"`
+	ReprioritizeUser string           `protobuf:"bytes,13,opt,name=reprioritize_user,json=reprioritizeUser,proto3" json:"reprioritizeUser,omitempty"`
+	Priority         int64            `protobuf:"varint,14,opt,name=priority,proto3" json:"priority,omitempty"`
+	PriorityClass    string           `protobuf:"bytes,15,opt,name=priority_class,json=priorityClass,proto3" json:"priorityClass,omitempty"`
+	// What the job requests: cpu in millicores, and memory and ephemeral storage in bytes.
+	Cpu              int64             `protobuf:"varint,16,opt,name=cpu,proto3" json:"cpu,omitempty"`
+	Memory           int64             `protobuf:"varint,17,opt,name=memory,proto3" json:"memory,omitempty"`
+	EphemeralStorage int64             `protobuf:"varint,18,opt,name=ephemeral_storage,json=ephemeralStorage,proto3" json:"ephemeralStorage,omitempty"`
+	Gpu              int64             `protobuf:"varint,19,opt,name=gpu,proto3" json:"gpu,omitempty"`
+	Annotations      map[string]string `protobuf:"bytes,20,rep,name=annotations,proto3" json:"annotations,omitempty" protobuf_key:"bytes,1,opt,name=key,proto3" protobuf_val:"bytes,2,opt,name=value,proto3"`
+	LatestRunId      string            `protobuf:"bytes,21,opt,name=latest_run_id,json=latestRunId,proto3" json:"latestRunId,omitempty"`
+	// Where the latest run is, or was.
+	Cluster string `protobuf:"bytes,22,opt,name=cluster,proto3" json:"cluster,omitempty"`
+	Node    string `protobuf:"bytes,23,opt,name=node,proto3" json:"node,omitempty"`
+	Pool    string `protobuf:"bytes,24,opt,name=pool,proto3" json:"pool,omitempty"`
+	// The exit code of the latest run. It is not set when there is none.
+	ExitCode       *types.Int32Value `protobuf:"bytes,25,opt,name=exit_code,json=exitCode,proto3" json:"exitCode,omitempty"`
+	RuntimeSeconds int32             `protobuf:"varint,26,opt,name=runtime_seconds,json=runtimeSeconds,proto3" json:"runtimeSeconds,omitempty"`
+	Duplicate      bool              `protobuf:"varint,27,opt,name=duplicate,proto3" json:"duplicate,omitempty"`
+	Runs           []*JobRunSummary  `protobuf:"bytes,28,rep,name=runs,proto3" json:"runs,omitempty"`
+}
+
+func (m *JobSummary) Reset()         { *m = JobSummary{} }
+func (m *JobSummary) String() string { return proto.CompactTextString(m) }
+func (*JobSummary) ProtoMessage()    {}
+func (*JobSummary) Descriptor() ([]byte, []int) {
+	return fileDescriptor_e45f6b75bfad87a4, []int{18}
+}
+func (m *JobSummary) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *JobSummary) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_JobSummary.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *JobSummary) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_JobSummary.Merge(m, src)
+}
+func (m *JobSummary) XXX_Size() int {
+	return m.Size()
+}
+func (m *JobSummary) XXX_DiscardUnknown() {
+	xxx_messageInfo_JobSummary.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_JobSummary proto.InternalMessageInfo
+
+func (m *JobSummary) GetJobId() string {
+	if m != nil {
+		return m.JobId
+	}
+	return ""
+}
+
+func (m *JobSummary) GetQueue() string {
+	if m != nil {
+		return m.Queue
+	}
+	return ""
+}
+
+func (m *JobSummary) GetJobset() string {
+	if m != nil {
+		return m.Jobset
+	}
+	return ""
+}
+
+func (m *JobSummary) GetNamespace() string {
+	if m != nil {
+		return m.Namespace
+	}
+	return ""
+}
+
+func (m *JobSummary) GetOwner() string {
+	if m != nil {
+		return m.Owner
+	}
+	return ""
+}
+
+func (m *JobSummary) GetState() JobState {
+	if m != nil {
+		return m.State
+	}
+	return JobState_QUEUED
+}
+
+func (m *JobSummary) GetSubmittedTs() *types.Timestamp {
+	if m != nil {
+		return m.SubmittedTs
+	}
+	return nil
+}
+
+func (m *JobSummary) GetLastTransitionTs() *types.Timestamp {
+	if m != nil {
+		return m.LastTransitionTs
+	}
+	return nil
+}
+
+func (m *JobSummary) GetCancelTs() *types.Timestamp {
+	if m != nil {
+		return m.CancelTs
+	}
+	return nil
+}
+
+func (m *JobSummary) GetCancelReason() string {
+	if m != nil {
+		return m.CancelReason
+	}
+	return ""
+}
+
+func (m *JobSummary) GetCancelUser() string {
+	if m != nil {
+		return m.CancelUser
+	}
+	return ""
+}
+
+func (m *JobSummary) GetPreemptUser() string {
+	if m != nil {
+		return m.PreemptUser
+	}
+	return ""
+}
+
+func (m *JobSummary) GetReprioritizeUser() string {
+	if m != nil {
+		return m.ReprioritizeUser
+	}
+	return ""
+}
+
+func (m *JobSummary) GetPriority() int64 {
+	if m != nil {
+		return m.Priority
+	}
+	return 0
+}
+
+func (m *JobSummary) GetPriorityClass() string {
+	if m != nil {
+		return m.PriorityClass
+	}
+	return ""
+}
+
+func (m *JobSummary) GetCpu() int64 {
+	if m != nil {
+		return m.Cpu
+	}
+	return 0
+}
+
+func (m *JobSummary) GetMemory() int64 {
+	if m != nil {
+		return m.Memory
+	}
+	return 0
+}
+
+func (m *JobSummary) GetEphemeralStorage() int64 {
+	if m != nil {
+		return m.EphemeralStorage
+	}
+	return 0
+}
+
+func (m *JobSummary) GetGpu() int64 {
+	if m != nil {
+		return m.Gpu
+	}
+	return 0
+}
+
+func (m *JobSummary) GetAnnotations() map[string]string {
+	if m != nil {
+		return m.Annotations
+	}
+	return nil
+}
+
+func (m *JobSummary) GetLatestRunId() string {
+	if m != nil {
+		return m.LatestRunId
+	}
+	return ""
+}
+
+func (m *JobSummary) GetCluster() string {
+	if m != nil {
+		return m.Cluster
+	}
+	return ""
+}
+
+func (m *JobSummary) GetNode() string {
+	if m != nil {
+		return m.Node
+	}
+	return ""
+}
+
+func (m *JobSummary) GetPool() string {
+	if m != nil {
+		return m.Pool
+	}
+	return ""
+}
+
+func (m *JobSummary) GetExitCode() *types.Int32Value {
+	if m != nil {
+		return m.ExitCode
+	}
+	return nil
+}
+
+func (m *JobSummary) GetRuntimeSeconds() int32 {
+	if m != nil {
+		return m.RuntimeSeconds
+	}
+	return 0
+}
+
+func (m *JobSummary) GetDuplicate() bool {
+	if m != nil {
+		return m.Duplicate
+	}
+	return false
+}
+
+func (m *JobSummary) GetRuns() []*JobRunSummary {
+	if m != nil {
+		return m.Runs
+	}
+	return nil
+}
+
+type JobRunSummary struct {
+	RunId      string           `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"runId,omitempty"`
+	State      JobRunState      `protobuf:"varint,2,opt,name=state,proto3,enum=api.JobRunState" json:"state,omitempty"`
+	Cluster    string           `protobuf:"bytes,3,opt,name=cluster,proto3" json:"cluster,omitempty"`
+	Node       string           `protobuf:"bytes,4,opt,name=node,proto3" json:"node,omitempty"`
+	Pool       string           `protobuf:"bytes,5,opt,name=pool,proto3" json:"pool,omitempty"`
+	LeasedTs   *types.Timestamp `protobuf:"bytes,6,opt,name=leased_ts,json=leasedTs,proto3" json:"leasedTs,omitempty"`
+	PendingTs  *types.Timestamp `protobuf:"bytes,7,opt,name=pending_ts,json=pendingTs,proto3" json:"pendingTs,omitempty"`
+	StartedTs  *types.Timestamp `protobuf:"bytes,8,opt,name=started_ts,json=startedTs,proto3" json:"startedTs,omitempty"`
+	FinishedTs *types.Timestamp `protobuf:"bytes,9,opt,name=finished_ts,json=finishedTs,proto3" json:"finishedTs,omitempty"`
+	// The exit code of the run. It is not set when there is none.
+	ExitCode           *types.Int32Value `protobuf:"bytes,10,opt,name=exit_code,json=exitCode,proto3" json:"exitCode,omitempty"`
+	PodName            string            `protobuf:"bytes,11,opt,name=pod_name,json=podName,proto3" json:"podName,omitempty"`
+	IngressAddresses   map[int32]string  `protobuf:"bytes,12,rep,name=ingress_addresses,json=ingressAddresses,proto3" json:"ingressAddresses,omitempty" protobuf_key:"varint,1,opt,name=key,proto3" protobuf_val:"bytes,2,opt,name=value,proto3"`
+	FailureCategory    string            `protobuf:"bytes,13,opt,name=failure_category,json=failureCategory,proto3" json:"failureCategory,omitempty"`
+	FailureSubcategory string            `protobuf:"bytes,14,opt,name=failure_subcategory,json=failureSubcategory,proto3" json:"failureSubcategory,omitempty"`
+}
+
+func (m *JobRunSummary) Reset()         { *m = JobRunSummary{} }
+func (m *JobRunSummary) String() string { return proto.CompactTextString(m) }
+func (*JobRunSummary) ProtoMessage()    {}
+func (*JobRunSummary) Descriptor() ([]byte, []int) {
+	return fileDescriptor_e45f6b75bfad87a4, []int{19}
+}
+func (m *JobRunSummary) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *JobRunSummary) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_JobRunSummary.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *JobRunSummary) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_JobRunSummary.Merge(m, src)
+}
+func (m *JobRunSummary) XXX_Size() int {
+	return m.Size()
+}
+func (m *JobRunSummary) XXX_DiscardUnknown() {
+	xxx_messageInfo_JobRunSummary.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_JobRunSummary proto.InternalMessageInfo
+
+func (m *JobRunSummary) GetRunId() string {
+	if m != nil {
+		return m.RunId
+	}
+	return ""
+}
+
+func (m *JobRunSummary) GetState() JobRunState {
+	if m != nil {
+		return m.State
+	}
+	return JobRunState_RUN_STATE_UNKNOWN
+}
+
+func (m *JobRunSummary) GetCluster() string {
+	if m != nil {
+		return m.Cluster
+	}
+	return ""
+}
+
+func (m *JobRunSummary) GetNode() string {
+	if m != nil {
+		return m.Node
+	}
+	return ""
+}
+
+func (m *JobRunSummary) GetPool() string {
+	if m != nil {
+		return m.Pool
+	}
+	return ""
+}
+
+func (m *JobRunSummary) GetLeasedTs() *types.Timestamp {
+	if m != nil {
+		return m.LeasedTs
+	}
+	return nil
+}
+
+func (m *JobRunSummary) GetPendingTs() *types.Timestamp {
+	if m != nil {
+		return m.PendingTs
+	}
+	return nil
+}
+
+func (m *JobRunSummary) GetStartedTs() *types.Timestamp {
+	if m != nil {
+		return m.StartedTs
+	}
+	return nil
+}
+
+func (m *JobRunSummary) GetFinishedTs() *types.Timestamp {
+	if m != nil {
+		return m.FinishedTs
+	}
+	return nil
+}
+
+func (m *JobRunSummary) GetExitCode() *types.Int32Value {
+	if m != nil {
+		return m.ExitCode
+	}
+	return nil
+}
+
+func (m *JobRunSummary) GetPodName() string {
+	if m != nil {
+		return m.PodName
+	}
+	return ""
+}
+
+func (m *JobRunSummary) GetIngressAddresses() map[int32]string {
+	if m != nil {
+		return m.IngressAddresses
+	}
+	return nil
+}
+
+func (m *JobRunSummary) GetFailureCategory() string {
+	if m != nil {
+		return m.FailureCategory
+	}
+	return ""
+}
+
+func (m *JobRunSummary) GetFailureSubcategory() string {
+	if m != nil {
+		return m.FailureSubcategory
+	}
+	return ""
+}
+
+type ListJobsResponse struct {
+	Jobs []*JobSummary `protobuf:"bytes,1,rep,name=jobs,proto3" json:"jobs,omitempty"`
+}
+
+func (m *ListJobsResponse) Reset()         { *m = ListJobsResponse{} }
+func (m *ListJobsResponse) String() string { return proto.CompactTextString(m) }
+func (*ListJobsResponse) ProtoMessage()    {}
+func (*ListJobsResponse) Descriptor() ([]byte, []int) {
+	return fileDescriptor_e45f6b75bfad87a4, []int{20}
+}
+func (m *ListJobsResponse) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *ListJobsResponse) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_ListJobsResponse.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *ListJobsResponse) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_ListJobsResponse.Merge(m, src)
+}
+func (m *ListJobsResponse) XXX_Size() int {
+	return m.Size()
+}
+func (m *ListJobsResponse) XXX_DiscardUnknown() {
+	xxx_messageInfo_ListJobsResponse.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_ListJobsResponse proto.InternalMessageInfo
+
+func (m *ListJobsResponse) GetJobs() []*JobSummary {
+	if m != nil {
+		return m.Jobs
+	}
+	return nil
+}
+
 func init() {
 	proto.RegisterEnum("api.JobRunState", JobRunState_name, JobRunState_value)
+	proto.RegisterEnum("api.JobMatch", JobMatch_name, JobMatch_value)
+	proto.RegisterEnum("api.JobOrderDirection", JobOrderDirection_name, JobOrderDirection_value)
 	proto.RegisterType((*JobRunDetails)(nil), "api.JobRunDetails")
 	proto.RegisterMapType((map[int32]string)(nil), "api.JobRunDetails.IngressAddressesEntry")
 	proto.RegisterType((*JobDetails)(nil), "api.JobDetails")
@@ -927,118 +1780,196 @@ func init() {
 	proto.RegisterType((*JobStatusUsingExternalJobUriRequest)(nil), "api.JobStatusUsingExternalJobUriRequest")
 	proto.RegisterType((*JobStatusResponse)(nil), "api.JobStatusResponse")
 	proto.RegisterMapType((map[string]JobState)(nil), "api.JobStatusResponse.JobStatesEntry")
+	proto.RegisterType((*StringList)(nil), "api.StringList")
+	proto.RegisterType((*JobFilter)(nil), "api.JobFilter")
+	proto.RegisterType((*JobOrder)(nil), "api.JobOrder")
+	proto.RegisterType((*ListJobsRequest)(nil), "api.ListJobsRequest")
+	proto.RegisterType((*JobSummary)(nil), "api.JobSummary")
+	proto.RegisterMapType((map[string]string)(nil), "api.JobSummary.AnnotationsEntry")
+	proto.RegisterType((*JobRunSummary)(nil), "api.JobRunSummary")
+	proto.RegisterMapType((map[int32]string)(nil), "api.JobRunSummary.IngressAddressesEntry")
+	proto.RegisterType((*ListJobsResponse)(nil), "api.ListJobsResponse")
 }
 
 func init() { proto.RegisterFile("pkg/api/job.proto", fileDescriptor_e45f6b75bfad87a4) }
 
 var fileDescriptor_e45f6b75bfad87a4 = []byte{
-	// 1693 bytes of a gzipped FileDescriptorProto
-	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0x9c, 0x58, 0x5f, 0x6f, 0xe3, 0x58,
-	0x15, 0x1f, 0xa7, 0x4d, 0x9b, 0x9c, 0x34, 0xad, 0x73, 0xa7, 0x7f, 0x32, 0x99, 0x52, 0x17, 0xaf,
-	0xd8, 0xed, 0x8e, 0x66, 0x13, 0x28, 0x20, 0x0d, 0x65, 0x57, 0x90, 0x34, 0xde, 0x21, 0xa5, 0x93,
-	0x29, 0x6e, 0x22, 0x46, 0x08, 0x64, 0x39, 0xc9, 0xdd, 0x8e, 0x33, 0x89, 0xed, 0xf5, 0xb5, 0x47,
-	0x5b, 0x89, 0x07, 0xc4, 0xdb, 0xbe, 0x81, 0xf8, 0x12, 0x7c, 0x12, 0x04, 0x6f, 0x2b, 0xc1, 0xc3,
-	0x3e, 0x45, 0x68, 0x06, 0x09, 0x29, 0x4f, 0x7c, 0x03, 0x90, 0xef, 0xb5, 0x9d, 0x7b, 0x9d, 0x84,
-	0x74, 0xf6, 0x29, 0xca, 0xef, 0x9c, 0xf3, 0xbb, 0xe7, 0x9e, 0x73, 0x7e, 0xf7, 0xde, 0x04, 0x4a,
-	0xee, 0xab, 0x9b, 0x9a, 0xe9, 0x5a, 0xb5, 0xa1, 0xd3, 0xab, 0xba, 0x9e, 0xe3, 0x3b, 0x68, 0xcd,
-	0x74, 0xad, 0xca, 0x6e, 0x8c, 0x93, 0xa0, 0x37, 0xb6, 0x7c, 0x66, 0xaa, 0x28, 0x37, 0x8e, 0x73,
-	0x33, 0xc2, 0x35, 0xfa, 0xad, 0x17, 0x7c, 0x56, 0xf3, 0xad, 0x31, 0x26, 0xbe, 0x39, 0x76, 0x23,
-	0x87, 0xc3, 0xc8, 0x21, 0x8c, 0x34, 0x6d, 0xdb, 0xf1, 0x4d, 0xdf, 0x72, 0x6c, 0xc2, 0xac, 0xea,
-	0xdb, 0x0d, 0x28, 0x5e, 0x38, 0x3d, 0x3d, 0xb0, 0x9b, 0xd8, 0x37, 0xad, 0x11, 0x41, 0x8f, 0x60,
-	0xc3, 0x0b, 0x6c, 0xc3, 0x1a, 0x94, 0xa5, 0x63, 0xe9, 0x24, 0xdf, 0xb8, 0x3f, 0x9d, 0x28, 0x3b,
-	0x5e, 0x60, 0xb7, 0x06, 0x8f, 0x9d, 0xb1, 0xe5, 0xe3, 0xb1, 0xeb, 0xdf, 0xea, 0x59, 0x0a, 0x84,
-	0xbe, 0x43, 0xa7, 0x17, 0xfa, 0x66, 0x66, 0xbe, 0x43, 0xa7, 0x27, 0xfa, 0x52, 0x00, 0xfd, 0x18,
-	0xb2, 0xc4, 0x37, 0x7d, 0x5c, 0x5e, 0x3b, 0x96, 0x4e, 0xb6, 0x4f, 0xe5, 0xaa, 0xe9, 0x5a, 0x55,
-	0xb6, 0xf4, 0x75, 0x88, 0xb3, 0x60, 0xea, 0xc2, 0x07, 0x53, 0x00, 0xd5, 0x60, 0xb3, 0x3f, 0x0a,
-	0x88, 0x8f, 0xbd, 0xf2, 0x3a, 0x5d, 0x69, 0x6f, 0x3a, 0x51, 0x4a, 0x11, 0xc4, 0xb9, 0xc7, 0x5e,
-	0xe8, 0x7d, 0x58, 0xb7, 0x9d, 0x01, 0x2e, 0x67, 0xa9, 0x37, 0x9a, 0x4e, 0x94, 0xed, 0xf0, 0x3b,
-	0xe7, 0x4a, 0xed, 0xe8, 0x39, 0xe4, 0x47, 0xd8, 0x24, 0x78, 0x60, 0xf8, 0xa4, 0xbc, 0x79, 0x2c,
-	0x9d, 0x14, 0x4e, 0x2b, 0x55, 0x56, 0xb1, 0x6a, 0x5c, 0xd2, 0x6a, 0x27, 0x2e, 0x69, 0x63, 0x7f,
-	0x3a, 0x51, 0x10, 0x0b, 0xe8, 0x10, 0x8e, 0x2c, 0x17, 0x63, 0x48, 0x07, 0x70, 0xb1, 0x3d, 0xb0,
-	0xec, 0x9b, 0x90, 0x31, 0xb7, 0x92, 0xf1, 0x60, 0x3a, 0x51, 0xee, 0x47, 0x11, 0x02, 0x65, 0x3e,
-	0x01, 0x43, 0x4e, 0xe2, 0x9b, 0x9e, 0xcf, 0xb2, 0xcc, 0xdf, 0x8d, 0x33, 0x8a, 0x10, 0x39, 0x13,
-	0x10, 0x75, 0xa1, 0xf0, 0x99, 0x65, 0x5b, 0xe4, 0x25, 0x23, 0x85, 0x95, 0xa4, 0xe5, 0xe9, 0x44,
-	0xd9, 0x8d, 0x43, 0x04, 0x56, 0x98, 0xa1, 0x28, 0x80, 0x92, 0x65, 0xdf, 0x78, 0x98, 0x10, 0xc3,
-	0x1c, 0x0c, 0xc2, 0x4f, 0x4c, 0xca, 0x85, 0xe3, 0xb5, 0x93, 0xc2, 0xe9, 0x09, 0xd7, 0xf1, 0x68,
-	0xd8, 0xaa, 0x2d, 0xe6, 0x5b, 0x8f, 0x5d, 0x35, 0xdb, 0xf7, 0x6e, 0x1b, 0x47, 0xd3, 0x89, 0x52,
-	0xb1, 0x52, 0x26, 0x6e, 0x41, 0x39, 0x6d, 0x43, 0xdf, 0x85, 0x9c, 0xeb, 0x0c, 0x0c, 0xdb, 0x1c,
-	0xe3, 0xf2, 0xd6, 0x6c, 0x40, 0x5c, 0x67, 0xd0, 0x36, 0xc7, 0x7c, 0xd7, 0x37, 0x23, 0xa8, 0xf2,
-	0x0a, 0xf6, 0x16, 0x2e, 0x8e, 0xde, 0x83, 0xb5, 0x57, 0xf8, 0x96, 0x0e, 0x7f, 0xb6, 0x51, 0x9a,
-	0x4e, 0x94, 0xe2, 0x2b, 0x7c, 0xcb, 0x31, 0x84, 0x56, 0xf4, 0x21, 0x64, 0x5f, 0x9b, 0xa3, 0x00,
-	0xf3, 0x73, 0x4f, 0x01, 0x7e, 0x74, 0x29, 0x70, 0x96, 0x79, 0x22, 0xa9, 0xff, 0xd8, 0x00, 0xb8,
-	0x70, 0x7a, 0x9c, 0xc4, 0x22, 0xd9, 0x48, 0x2b, 0x65, 0xf3, 0x21, 0x64, 0x3f, 0x0f, 0xb0, 0xb8,
-	0x12, 0x05, 0x78, 0x57, 0x0a, 0xa0, 0xc7, 0x94, 0x96, 0x60, 0x9f, 0x4a, 0x2c, 0xdf, 0xd8, 0x9d,
-	0x4e, 0x14, 0x99, 0x21, 0x9c, 0x73, 0xe4, 0x83, 0x7e, 0x08, 0xf9, 0xb0, 0x5c, 0xc4, 0x35, 0xfb,
-	0x38, 0x12, 0x15, 0x9d, 0x9b, 0x04, 0xe4, 0xe7, 0x26, 0x01, 0xd1, 0x93, 0x58, 0xc6, 0x59, 0x2a,
-	0xe3, 0x62, 0xdc, 0xd4, 0xd5, 0x1a, 0x7e, 0x01, 0x5b, 0xec, 0xe4, 0x8a, 0xe6, 0x78, 0x63, 0xe5,
-	0xc8, 0x3d, 0x98, 0x4e, 0x94, 0xbd, 0x24, 0x46, 0x98, 0xb9, 0x02, 0x07, 0x87, 0x22, 0xee, 0x9b,
-	0x76, 0x1f, 0x8f, 0xde, 0x41, 0xc4, 0x2c, 0x40, 0x14, 0x71, 0x8c, 0xa1, 0x9f, 0x40, 0x31, 0x22,
-	0xf4, 0xb0, 0x49, 0x1c, 0x9b, 0xea, 0x38, 0xdf, 0xa8, 0x4c, 0x27, 0xca, 0x3e, 0x33, 0xe8, 0x14,
-	0xe7, 0x82, 0xb7, 0x78, 0x1c, 0xbd, 0x04, 0x34, 0x32, 0x89, 0x6f, 0xf8, 0x9e, 0x69, 0x13, 0x2b,
-	0x3c, 0x70, 0xef, 0xa6, 0x5c, 0x3a, 0xf9, 0x61, 0x64, 0x27, 0x09, 0x14, 0x52, 0x94, 0xd3, 0x36,
-	0xf4, 0x09, 0x14, 0x47, 0xa6, 0x8f, 0x89, 0x6f, 0x44, 0xa7, 0x36, 0xd0, 0x54, 0x69, 0xe9, 0x98,
-	0x41, 0x4f, 0x9d, 0xdd, 0x05, 0x0e, 0x46, 0x67, 0x90, 0x0b, 0x47, 0x91, 0xb8, 0xb8, 0x5f, 0x2e,
-	0xd0, 0xf4, 0x72, 0x71, 0x47, 0x99, 0x84, 0x86, 0x4e, 0xef, 0xda, 0xc5, 0x7d, 0x5e, 0x42, 0x11,
-	0x84, 0x9a, 0x2c, 0xd6, 0x0b, 0x6c, 0x52, 0xde, 0xa2, 0x12, 0x47, 0xf3, 0x12, 0x4f, 0x58, 0xf4,
-	0xc0, 0x26, 0x29, 0x96, 0x10, 0x42, 0x3f, 0x82, 0x42, 0x54, 0xeb, 0x80, 0x60, 0xaf, 0x5c, 0xa4,
-	0xe9, 0xd3, 0xc3, 0x86, 0xc1, 0x5d, 0x22, 0x9c, 0xf0, 0x30, 0x43, 0xd5, 0xbf, 0x49, 0x50, 0x9a,
-	0xc9, 0x4a, 0xc7, 0x9f, 0x07, 0x98, 0xf8, 0xe8, 0x23, 0xd8, 0x64, 0xea, 0x22, 0x65, 0xe9, 0x78,
-	0x8d, 0xd3, 0x41, 0x6b, 0x40, 0x52, 0x3a, 0x68, 0x0d, 0x08, 0x3a, 0x87, 0x1d, 0xfc, 0x85, 0x6b,
-	0xda, 0x03, 0x23, 0x29, 0x44, 0x28, 0xb5, 0x5c, 0xe3, 0xe1, 0x74, 0xa2, 0x1c, 0x30, 0xd3, 0xc5,
-	0x5c, 0x11, 0x8a, 0x82, 0x01, 0xfd, 0x14, 0xb6, 0x39, 0x12, 0x2f, 0xb0, 0xa9, 0x04, 0x73, 0x6c,
-	0x62, 0x12, 0x57, 0x3d, 0x10, 0x26, 0x86, 0xc7, 0xd5, 0xff, 0x48, 0x80, 0xf8, 0xbd, 0x10, 0xd7,
-	0xb1, 0x09, 0x46, 0x3d, 0x28, 0x84, 0x8c, 0x03, 0x06, 0xd3, 0x0d, 0x15, 0x4e, 0x3f, 0x88, 0xcb,
-	0x9c, 0xf2, 0xe6, 0x20, 0x76, 0x90, 0xd2, 0x32, 0x0e, 0x13, 0x90, 0x2f, 0xe3, 0x0c, 0xad, 0xbc,
-	0x86, 0x9d, 0x54, 0x20, 0x7f, 0x08, 0xe6, 0x97, 0x1e, 0x82, 0x67, 0xfc, 0x21, 0x58, 0x38, 0xdd,
-	0x49, 0x65, 0xb5, 0xf2, 0x54, 0xfc, 0x32, 0x03, 0x7b, 0xc2, 0xac, 0x24, 0xbb, 0xf6, 0x60, 0x27,
-	0xaa, 0x63, 0x6a, 0xe7, 0x1f, 0xcd, 0x0f, 0x18, 0xbf, 0xf9, 0x19, 0xca, 0xf6, 0x4f, 0x5b, 0x38,
-	0xe4, 0x71, 0xbe, 0x85, 0x82, 0xa1, 0xf2, 0x5b, 0x5a, 0xff, 0x14, 0xc3, 0xdd, 0x0a, 0xf1, 0x89,
-	0x58, 0x88, 0x45, 0x2a, 0x58, 0x55, 0x0b, 0x0d, 0x76, 0x53, 0xbb, 0x4a, 0x86, 0x99, 0xe9, 0x5a,
-	0x18, 0x66, 0xfa, 0xfa, 0x12, 0x86, 0x99, 0x21, 0x6a, 0x1d, 0xe4, 0x0b, 0xa7, 0xa7, 0x79, 0x9e,
-	0xe3, 0x7d, 0x43, 0x3d, 0xa8, 0x5f, 0x33, 0x51, 0xc5, 0x1c, 0x51, 0x47, 0x7e, 0x03, 0xe1, 0xc4,
-	0x18, 0x98, 0xa2, 0x51, 0x33, 0xbe, 0x13, 0xef, 0x53, 0xf4, 0x9d, 0x21, 0xac, 0x09, 0xf4, 0x56,
-	0x19, 0xc6, 0x18, 0x7f, 0xab, 0x24, 0x60, 0x65, 0x00, 0xdb, 0x62, 0xd4, 0xdd, 0x0a, 0xff, 0x8e,
-	0xd7, 0x30, 0xab, 0x4e, 0x78, 0x53, 0x05, 0xdf, 0xb4, 0x3a, 0x1f, 0xc3, 0x56, 0xbd, 0xef, 0x5b,
-	0xaf, 0xf1, 0x2f, 0xc2, 0x2b, 0x97, 0x84, 0x77, 0x2e, 0xbd, 0x7c, 0x85, 0x68, 0x86, 0xf0, 0xd1,
-	0x0c, 0x51, 0xcb, 0xb0, 0xff, 0x14, 0xfb, 0x3c, 0x41, 0x94, 0x86, 0xfa, 0xe7, 0x0c, 0x1c, 0xcc,
-	0x99, 0xa2, 0xda, 0x7f, 0x29, 0xc1, 0x9e, 0x49, 0x0d, 0x06, 0xe3, 0x31, 0x7a, 0xb7, 0x86, 0xeb,
-	0x38, 0xa3, 0xa8, 0x0f, 0x3f, 0xa0, 0x7d, 0x58, 0x12, 0x5d, 0xe5, 0xc1, 0xc6, 0xed, 0x95, 0xe3,
-	0x8c, 0x58, 0x5b, 0x8e, 0xa7, 0x13, 0xe5, 0xd0, 0x9c, 0x33, 0x72, 0x59, 0xa3, 0x79, 0x6b, 0xe5,
-	0x77, 0x12, 0x1c, 0x2c, 0x61, 0xbc, 0x5b, 0xcb, 0x3e, 0x16, 0xb5, 0x52, 0xa2, 0xb9, 0x0b, 0x8c,
-	0xab, 0xba, 0xf8, 0x17, 0x09, 0xde, 0x4b, 0xda, 0xd8, 0x25, 0x96, 0x7d, 0xa3, 0x7d, 0xe1, 0x63,
-	0xcf, 0x36, 0x47, 0x17, 0x4e, 0xaf, 0xeb, 0x59, 0x71, 0x67, 0x93, 0x97, 0x93, 0xf4, 0x0e, 0x2f,
-	0xa7, 0xcc, 0x1d, 0x5e, 0x4e, 0x9f, 0x82, 0x8c, 0xa3, 0x15, 0xe9, 0x71, 0x1f, 0x78, 0x56, 0xf4,
-	0xe2, 0x3a, 0x9c, 0x4e, 0x94, 0x32, 0x16, 0xb2, 0xe1, 0xe2, 0xb7, 0x45, 0x8b, 0xfa, 0x6f, 0xa6,
-	0xb4, 0x78, 0x1e, 0x45, 0xa5, 0xd1, 0x37, 0xd3, 0x9c, 0xd2, 0x44, 0xdf, 0x18, 0xc1, 0x29, 0xa5,
-	0x31, 0x2c, 0xa5, 0x34, 0x06, 0x56, 0x08, 0x55, 0x1a, 0x17, 0x75, 0xb7, 0xb6, 0x3d, 0xe1, 0xdb,
-	0xb6, 0xf8, 0xd9, 0xb7, 0xbc, 0x65, 0x8f, 0xde, 0x64, 0xa0, 0xc0, 0xfd, 0xd4, 0x43, 0x7b, 0x50,
-	0xd2, 0xbb, 0x6d, 0xe3, 0xba, 0x53, 0xef, 0x68, 0x46, 0xb7, 0xfd, 0xf3, 0xf6, 0xf3, 0x5f, 0xb6,
-	0xe5, 0x7b, 0x68, 0x17, 0xe4, 0x19, 0x7c, 0xa9, 0xd5, 0xaf, 0xb5, 0xa6, 0x2c, 0x89, 0xce, 0x57,
-	0x5a, 0xbb, 0xd9, 0x6a, 0x3f, 0x95, 0x33, 0x22, 0xac, 0x77, 0xdb, 0xed, 0x10, 0x5e, 0x43, 0x07,
-	0x70, 0x7f, 0x06, 0x5f, 0x77, 0xcf, 0xcf, 0x35, 0xad, 0xa9, 0x35, 0xe5, 0x75, 0x91, 0xfc, 0xd3,
-	0x7a, 0xeb, 0x52, 0x6b, 0xca, 0x59, 0xd1, 0xfd, 0x4a, 0xd7, 0xb4, 0x67, 0x57, 0x1d, 0xad, 0x29,
-	0x6f, 0x88, 0x86, 0xf3, 0x7a, 0xfb, 0x5c, 0xbb, 0x0c, 0x23, 0x36, 0xd1, 0x43, 0x38, 0x48, 0x25,
-	0x69, 0x68, 0x2f, 0xae, 0x5a, 0xba, 0xd6, 0x94, 0x73, 0xe8, 0x5b, 0xf0, 0x40, 0xef, 0xb6, 0xaf,
-	0x05, 0xab, 0xae, 0x75, 0xba, 0x7a, 0x5b, 0x6b, 0xca, 0x79, 0x54, 0x86, 0xdd, 0x59, 0x6c, 0x47,
-	0xd3, 0x9f, 0xb5, 0xda, 0xf5, 0x70, 0x39, 0x40, 0xc7, 0x70, 0xc8, 0x57, 0xa4, 0xde, 0xb8, 0xd4,
-	0x8c, 0xce, 0x73, 0xe3, 0xfa, 0xfc, 0x67, 0x5a, 0xb3, 0x7b, 0xa9, 0xc9, 0x05, 0xa4, 0xc0, 0xc3,
-	0x99, 0xc7, 0xb3, 0xfa, 0x0b, 0x83, 0x2e, 0xa4, 0xbd, 0x88, 0x36, 0xb8, 0x75, 0xfa, 0xdf, 0x75,
-	0x58, 0xbf, 0x70, 0x7a, 0x24, 0x7c, 0x68, 0x3f, 0xc5, 0x7e, 0x32, 0x2d, 0x68, 0x2f, 0x3d, 0x3d,
-	0x54, 0x1f, 0x95, 0xfd, 0xc5, 0x43, 0xa5, 0x3e, 0xf8, 0xfd, 0xdf, 0xff, 0xf5, 0xa7, 0xcc, 0x7d,
-	0x75, 0xbb, 0xf6, 0xfa, 0x7b, 0xe1, 0x7f, 0x10, 0x35, 0x42, 0xed, 0x67, 0xd2, 0x23, 0xf4, 0x47,
-	0x09, 0x14, 0x9e, 0x7a, 0x81, 0xfa, 0xd0, 0x89, 0x48, 0xbb, 0x5c, 0xa0, 0x4b, 0x13, 0x78, 0x4c,
-	0x13, 0x78, 0x5f, 0xfd, 0xb6, 0x98, 0xc0, 0x02, 0xa6, 0x30, 0xa7, 0x5f, 0x43, 0x91, 0xa5, 0x14,
-	0xff, 0xba, 0xda, 0x9f, 0x7b, 0x1d, 0xb1, 0xe5, 0x0e, 0x96, 0xbc, 0x9a, 0xd4, 0x0a, 0x5d, 0x6f,
-	0x57, 0xdd, 0x89, 0xd7, 0x8b, 0xde, 0x1c, 0x21, 0x7b, 0x52, 0x4b, 0x76, 0x37, 0xcd, 0x6a, 0x29,
-	0xdc, 0xb1, 0x95, 0xfd, 0x34, 0xbc, 0xac, 0x96, 0xec, 0x02, 0x0d, 0x99, 0x31, 0xc8, 0x8c, 0x99,
-	0xfb, 0xef, 0xe5, 0xc1, 0xa2, 0xe7, 0x0d, 0x5b, 0xa1, 0xb2, 0xfc, 0xe5, 0x23, 0x6e, 0xc0, 0x0b,
-	0x6c, 0x7e, 0x03, 0x43, 0xd8, 0x49, 0xdd, 0x0c, 0xe8, 0xe1, 0xe2, 0xfb, 0x82, 0xad, 0x73, 0xf8,
-	0xff, 0x2e, 0x13, 0xf5, 0x90, 0xae, 0xb4, 0xaf, 0x96, 0xc2, 0x95, 0xd8, 0x65, 0x54, 0x63, 0xb7,
-	0xc4, 0x99, 0xf4, 0xa8, 0x51, 0xff, 0xeb, 0x9b, 0x23, 0xe9, 0xab, 0x37, 0x47, 0xd2, 0x3f, 0xdf,
-	0x1c, 0x49, 0x7f, 0x78, 0x7b, 0x74, 0xef, 0xab, 0xb7, 0x47, 0xf7, 0xbe, 0x7e, 0x7b, 0x74, 0xef,
-	0x57, 0x1f, 0xdc, 0x58, 0xfe, 0xcb, 0xa0, 0x57, 0xed, 0x3b, 0xe3, 0x9a, 0xe9, 0x8d, 0xcd, 0x81,
-	0xe9, 0x7a, 0xce, 0x10, 0xf7, 0xfd, 0xe8, 0x5b, 0x2d, 0xfa, 0x6f, 0xab, 0xb7, 0x41, 0x7f, 0x14,
-	0x7d, 0xff, 0x7f, 0x03, 0x00, 0x5d, 0x74, 0xfa, 0xcf, 0x05, 0x13, 0x00, 0x00,
+	// 2793 bytes of a gzipped FileDescriptorProto
+	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xd4, 0x5a, 0x4b, 0x6f, 0x23, 0xc7,
+	0xb5, 0x1e, 0x52, 0xa2, 0x44, 0x1e, 0x4a, 0x62, 0xab, 0xf4, 0x6a, 0x51, 0xb2, 0xa8, 0x4b, 0xe3,
+	0x8e, 0x67, 0x06, 0xb6, 0x74, 0xaf, 0x7c, 0x2f, 0xe2, 0x28, 0x76, 0x1c, 0x3e, 0x7a, 0x66, 0x28,
+	0x6b, 0x28, 0x0d, 0x1f, 0xf1, 0x24, 0xb0, 0xd1, 0x68, 0x92, 0x35, 0x9c, 0xd6, 0x90, 0xdd, 0xed,
+	0x7e, 0x8c, 0xad, 0x20, 0x8b, 0x20, 0xc8, 0xc6, 0xbb, 0x04, 0xd9, 0x24, 0xc8, 0x2a, 0xbb, 0xfc,
+	0x92, 0x20, 0xd9, 0x04, 0x46, 0x92, 0x85, 0x57, 0x44, 0x30, 0x13, 0x20, 0x00, 0x57, 0xf9, 0x09,
+	0x41, 0x55, 0xf5, 0xa3, 0xaa, 0x49, 0x59, 0x92, 0x3d, 0x13, 0x20, 0x2b, 0xa9, 0xbf, 0xef, 0x9c,
+	0x53, 0x55, 0xa7, 0xce, 0xa9, 0xc7, 0x29, 0xc2, 0xb2, 0xf5, 0xb4, 0xbf, 0xaf, 0x59, 0xfa, 0xfe,
+	0x99, 0xd9, 0xd9, 0xb3, 0x6c, 0xd3, 0x35, 0xd1, 0x8c, 0x66, 0xe9, 0xf9, 0xd5, 0x00, 0x77, 0xbc,
+	0xce, 0x50, 0x77, 0x19, 0x95, 0x2f, 0xf4, 0x4d, 0xb3, 0x3f, 0xc0, 0xfb, 0xf4, 0xab, 0xe3, 0x3d,
+	0xde, 0x77, 0xf5, 0x21, 0x76, 0x5c, 0x6d, 0x68, 0xf9, 0x02, 0x3b, 0x71, 0x81, 0x4f, 0x6d, 0xcd,
+	0xb2, 0xb0, 0xed, 0xf8, 0xfc, 0xb6, 0xcf, 0x13, 0xcb, 0x9a, 0x61, 0x98, 0xae, 0xe6, 0xea, 0xa6,
+	0xe1, 0xb3, 0xc5, 0x17, 0x73, 0xb0, 0x78, 0x64, 0x76, 0x1a, 0x9e, 0x51, 0xc5, 0xae, 0xa6, 0x0f,
+	0x1c, 0x74, 0x07, 0xe6, 0x6c, 0xcf, 0x50, 0xf5, 0x9e, 0x9c, 0xd8, 0x4d, 0xdc, 0xca, 0x94, 0x57,
+	0xc6, 0xa3, 0x42, 0xce, 0xf6, 0x8c, 0x5a, 0xef, 0x4d, 0x73, 0xa8, 0xbb, 0x78, 0x68, 0xb9, 0xe7,
+	0x8d, 0x14, 0x05, 0x88, 0xec, 0x99, 0xd9, 0x21, 0xb2, 0xc9, 0x48, 0xf6, 0xcc, 0xec, 0x88, 0xb2,
+	0x14, 0x40, 0xdf, 0x81, 0x94, 0xe3, 0x6a, 0x2e, 0x96, 0x67, 0x76, 0x13, 0xb7, 0x96, 0x0e, 0xa4,
+	0x3d, 0xcd, 0xd2, 0xf7, 0x58, 0xd3, 0x4d, 0x82, 0x33, 0x65, 0x2a, 0xc2, 0x2b, 0x53, 0x00, 0xed,
+	0xc3, 0x7c, 0x77, 0xe0, 0x39, 0x2e, 0xb6, 0xe5, 0x59, 0xda, 0xd2, 0xda, 0x78, 0x54, 0x58, 0xf6,
+	0x21, 0x4e, 0x3c, 0x90, 0x42, 0x37, 0x61, 0xd6, 0x30, 0x7b, 0x58, 0x4e, 0x51, 0x69, 0x34, 0x1e,
+	0x15, 0x96, 0xc8, 0x37, 0x27, 0x4a, 0x79, 0x74, 0x02, 0x99, 0x01, 0xd6, 0x1c, 0xdc, 0x53, 0x5d,
+	0x47, 0x9e, 0xdf, 0x4d, 0xdc, 0xca, 0x1e, 0xe4, 0xf7, 0x98, 0xc7, 0xf6, 0x02, 0x8f, 0xee, 0xb5,
+	0x02, 0x97, 0x97, 0xd7, 0xc7, 0xa3, 0x02, 0x62, 0x0a, 0x2d, 0x87, 0x33, 0x96, 0x0e, 0x30, 0xd4,
+	0x00, 0xb0, 0xb0, 0xd1, 0xd3, 0x8d, 0x3e, 0xb1, 0x98, 0xbe, 0xd4, 0xe2, 0xc6, 0x78, 0x54, 0x58,
+	0xf1, 0x35, 0x04, 0x93, 0x99, 0x10, 0x24, 0x36, 0x1d, 0x57, 0xb3, 0x5d, 0xd6, 0xcb, 0xcc, 0xd5,
+	0x6c, 0xfa, 0x1a, 0xa2, 0xcd, 0x10, 0x44, 0x6d, 0xc8, 0x3e, 0xd6, 0x0d, 0xdd, 0x79, 0xc2, 0x8c,
+	0xc2, 0xa5, 0x46, 0xe5, 0xf1, 0xa8, 0xb0, 0x1a, 0xa8, 0x08, 0x56, 0x21, 0x42, 0x91, 0x07, 0xcb,
+	0xba, 0xd1, 0xb7, 0xb1, 0xe3, 0xa8, 0x5a, 0xaf, 0x47, 0xfe, 0x62, 0x47, 0xce, 0xee, 0xce, 0xdc,
+	0xca, 0x1e, 0xdc, 0xe2, 0x66, 0xdc, 0x0f, 0xb6, 0xbd, 0x1a, 0x93, 0x2d, 0x05, 0xa2, 0x8a, 0xe1,
+	0xda, 0xe7, 0xe5, 0x9d, 0xf1, 0xa8, 0x90, 0xd7, 0x63, 0x14, 0xd7, 0xa0, 0x14, 0xe7, 0xd0, 0xff,
+	0x40, 0xda, 0x32, 0x7b, 0xaa, 0xa1, 0x0d, 0xb1, 0xbc, 0x10, 0x05, 0x88, 0x65, 0xf6, 0xea, 0xda,
+	0x90, 0x9f, 0xf5, 0x79, 0x1f, 0xca, 0x3f, 0x85, 0xb5, 0xa9, 0x8d, 0xa3, 0xd7, 0x61, 0xe6, 0x29,
+	0x3e, 0xa7, 0xc1, 0x9f, 0x2a, 0x2f, 0x8f, 0x47, 0x85, 0xc5, 0xa7, 0xf8, 0x9c, 0xb3, 0x40, 0x58,
+	0x74, 0x1b, 0x52, 0xcf, 0xb4, 0x81, 0x87, 0xf9, 0xb8, 0xa7, 0x00, 0x1f, 0xba, 0x14, 0x38, 0x4c,
+	0xbe, 0x93, 0x28, 0xfe, 0x75, 0x0e, 0xe0, 0xc8, 0xec, 0x70, 0x29, 0xe6, 0xa7, 0x4d, 0xe2, 0xd2,
+	0xb4, 0xb9, 0x0d, 0xa9, 0x4f, 0x3c, 0x2c, 0xb6, 0x44, 0x01, 0x5e, 0x94, 0x02, 0xe8, 0x4d, 0x6a,
+	0xd6, 0xc1, 0x2e, 0x4d, 0xb1, 0x4c, 0x79, 0x75, 0x3c, 0x2a, 0x48, 0x0c, 0xe1, 0x84, 0x7d, 0x19,
+	0xf4, 0xff, 0x90, 0x21, 0xee, 0x72, 0x2c, 0xad, 0x8b, 0xfd, 0xa4, 0xa2, 0x71, 0x13, 0x82, 0x7c,
+	0xdc, 0x84, 0x20, 0x7a, 0x27, 0x48, 0xe3, 0x14, 0x4d, 0xe3, 0xc5, 0x60, 0x52, 0x2f, 0xcf, 0xe1,
+	0x47, 0xb0, 0xc0, 0x56, 0x36, 0x3f, 0x8e, 0xe7, 0x2e, 0x0d, 0xb9, 0xcd, 0xf1, 0xa8, 0xb0, 0x16,
+	0xea, 0x08, 0x31, 0x97, 0xe5, 0x60, 0x92, 0xc4, 0x5d, 0xcd, 0xe8, 0xe2, 0xc1, 0x35, 0x92, 0x98,
+	0x29, 0x88, 0x49, 0x1c, 0x60, 0xe8, 0x7d, 0x58, 0xf4, 0x0d, 0xda, 0x58, 0x73, 0x4c, 0x83, 0xe6,
+	0x71, 0xa6, 0x9c, 0x1f, 0x8f, 0x0a, 0xeb, 0x8c, 0x68, 0x50, 0x9c, 0x53, 0x5e, 0xe0, 0x71, 0xf4,
+	0x04, 0xd0, 0x40, 0x73, 0x5c, 0xd5, 0xb5, 0x35, 0xc3, 0xd1, 0xc9, 0x82, 0x7b, 0xb5, 0xcc, 0xa5,
+	0x91, 0x4f, 0x34, 0x5b, 0xa1, 0xa2, 0xd0, 0x45, 0x29, 0xce, 0xa1, 0xf7, 0x60, 0x71, 0xa0, 0xb9,
+	0xd8, 0x71, 0x55, 0x7f, 0xd5, 0x06, 0xda, 0x55, 0xea, 0x3a, 0x46, 0x34, 0x62, 0x6b, 0x77, 0x96,
+	0x83, 0xd1, 0x21, 0xa4, 0x49, 0x28, 0x3a, 0x16, 0xee, 0xca, 0x59, 0xda, 0xbd, 0x74, 0x30, 0xa3,
+	0x2c, 0x85, 0xce, 0xcc, 0x4e, 0xd3, 0xc2, 0x5d, 0x3e, 0x85, 0x7c, 0x08, 0x55, 0x99, 0xae, 0xed,
+	0x19, 0x8e, 0xbc, 0x40, 0x53, 0x1c, 0x4d, 0xa6, 0x78, 0x68, 0xa5, 0xe1, 0x19, 0x4e, 0xcc, 0x0a,
+	0x81, 0xd0, 0xb7, 0x21, 0xeb, 0xfb, 0xda, 0x73, 0xb0, 0x2d, 0x2f, 0xd2, 0xee, 0xd3, 0xc5, 0x86,
+	0xc1, 0x6d, 0x47, 0x58, 0xe1, 0x21, 0x42, 0x8b, 0x7f, 0x4c, 0xc0, 0x72, 0x94, 0x56, 0x0d, 0xfc,
+	0x89, 0x87, 0x1d, 0x17, 0xbd, 0x05, 0xf3, 0x2c, 0xbb, 0x1c, 0x39, 0xb1, 0x3b, 0xc3, 0xe5, 0x41,
+	0xad, 0xe7, 0xc4, 0xf2, 0xa0, 0xd6, 0x73, 0x50, 0x05, 0x72, 0xf8, 0x33, 0x4b, 0x33, 0x7a, 0x6a,
+	0xe8, 0x08, 0x92, 0x6a, 0xe9, 0xf2, 0xd6, 0x78, 0x54, 0xd8, 0x60, 0xd4, 0xd1, 0x84, 0x13, 0x16,
+	0x05, 0x02, 0x7d, 0x0f, 0x96, 0x38, 0x23, 0xb6, 0x67, 0xd0, 0x14, 0x4c, 0xb3, 0x88, 0x09, 0x45,
+	0x1b, 0x9e, 0x10, 0x31, 0x3c, 0x5e, 0xfc, 0x67, 0x02, 0x10, 0x3f, 0x16, 0xc7, 0x32, 0x0d, 0x07,
+	0xa3, 0x0e, 0x64, 0x89, 0xc5, 0x1e, 0x83, 0xe9, 0x80, 0xb2, 0x07, 0x6f, 0x04, 0x6e, 0x8e, 0x49,
+	0x73, 0x10, 0x5b, 0x48, 0xa9, 0x1b, 0xcf, 0x42, 0x90, 0x77, 0x63, 0x84, 0xe6, 0x9f, 0x41, 0x2e,
+	0xa6, 0xc8, 0x2f, 0x82, 0x99, 0x0b, 0x17, 0xc1, 0x43, 0x7e, 0x11, 0xcc, 0x1e, 0xe4, 0x62, 0xbd,
+	0xba, 0x74, 0x55, 0xfc, 0x3c, 0x09, 0x6b, 0x42, 0xac, 0x84, 0xa3, 0xb6, 0x21, 0xe7, 0xfb, 0x31,
+	0x36, 0xf2, 0xb7, 0x26, 0x03, 0x8c, 0x1f, 0x7c, 0x84, 0xb2, 0xf1, 0xd3, 0x29, 0x3c, 0xe3, 0x71,
+	0x7e, 0x0a, 0x05, 0x22, 0xff, 0x63, 0xea, 0xff, 0x98, 0x85, 0xab, 0x39, 0xe2, 0x3d, 0xd1, 0x11,
+	0xd3, 0xb2, 0xe0, 0x32, 0x5f, 0x28, 0xb0, 0x1a, 0x1b, 0x55, 0x18, 0xcc, 0x2c, 0xaf, 0x85, 0x60,
+	0xa6, 0xa7, 0x2f, 0x21, 0x98, 0x19, 0x52, 0x2c, 0x81, 0x74, 0x64, 0x76, 0x14, 0xdb, 0x36, 0xed,
+	0xaf, 0x99, 0x0f, 0xc5, 0x2f, 0x59, 0x52, 0x05, 0x36, 0xfc, 0x19, 0xf9, 0x18, 0x48, 0xc4, 0xa8,
+	0x98, 0xa2, 0xfe, 0x64, 0xfc, 0x77, 0x30, 0x4e, 0x51, 0x36, 0x42, 0xd8, 0x24, 0xd0, 0x5d, 0xe5,
+	0x2c, 0xc0, 0xf8, 0x5d, 0x25, 0x04, 0xf3, 0x3d, 0x58, 0x12, 0xb5, 0xae, 0xe6, 0xf8, 0x6b, 0x6e,
+	0xc3, 0xcc, 0x3b, 0x64, 0xa7, 0xf2, 0xbe, 0xae, 0x77, 0xde, 0x85, 0x85, 0x52, 0xd7, 0xd5, 0x9f,
+	0xe1, 0x87, 0x64, 0xcb, 0x75, 0xc8, 0x9e, 0x4b, 0x37, 0x5f, 0x41, 0x9b, 0x21, 0xbc, 0x36, 0x43,
+	0x8a, 0x32, 0xac, 0xdf, 0xc3, 0x2e, 0x6f, 0xc0, 0xef, 0x46, 0xf1, 0x77, 0x49, 0xd8, 0x98, 0xa0,
+	0x7c, 0xdf, 0x7f, 0x9e, 0x80, 0x35, 0x8d, 0x12, 0x2a, 0xb3, 0xa3, 0x76, 0xce, 0x55, 0xcb, 0x34,
+	0x07, 0xfe, 0x3c, 0xfc, 0x1f, 0x9d, 0x87, 0x0b, 0xb4, 0xf7, 0x78, 0xb0, 0x7c, 0x7e, 0x6a, 0x9a,
+	0x03, 0x36, 0x2d, 0xbb, 0xe3, 0x51, 0x61, 0x5b, 0x9b, 0x20, 0xb9, 0x5e, 0xa3, 0x49, 0x36, 0xff,
+	0x93, 0x04, 0x6c, 0x5c, 0x60, 0xf1, 0x6a, 0x53, 0xf6, 0xae, 0x98, 0x2b, 0xcb, 0xb4, 0xef, 0x82,
+	0xc5, 0xcb, 0x66, 0xf1, 0xf7, 0x09, 0x78, 0x3d, 0x9c, 0xc6, 0xb6, 0xa3, 0x1b, 0x7d, 0xe5, 0x33,
+	0x17, 0xdb, 0x86, 0x36, 0x38, 0x32, 0x3b, 0x6d, 0x5b, 0x0f, 0x66, 0x36, 0x3c, 0x39, 0x25, 0xae,
+	0x71, 0x72, 0x4a, 0x5e, 0xe1, 0xe4, 0x74, 0x17, 0x24, 0xec, 0xb7, 0x48, 0x97, 0x7b, 0xcf, 0xd6,
+	0xfd, 0x13, 0xd7, 0xf6, 0x78, 0x54, 0x90, 0xb1, 0xd0, 0x1b, 0x4e, 0x7f, 0x49, 0x64, 0x8a, 0xff,
+	0x60, 0x99, 0x16, 0xc4, 0xa3, 0x98, 0x69, 0xf4, 0xcc, 0x34, 0x91, 0x69, 0xa2, 0x6c, 0x80, 0xe0,
+	0x58, 0xa6, 0x31, 0x2c, 0x96, 0x69, 0x0c, 0xcc, 0x3b, 0x34, 0xd3, 0x38, 0xad, 0xab, 0x4d, 0xdb,
+	0x3b, 0xfc, 0xb4, 0x4d, 0x3f, 0xf6, 0x7d, 0xc5, 0x94, 0x1d, 0x02, 0x34, 0x5d, 0x5b, 0x37, 0xfa,
+	0xc7, 0xba, 0xe3, 0x12, 0x6f, 0x53, 0x4a, 0xc8, 0x19, 0x86, 0xf0, 0xde, 0x66, 0x48, 0xf1, 0x57,
+	0x33, 0x90, 0x39, 0x32, 0x3b, 0x77, 0xf5, 0x01, 0xb9, 0xd7, 0xdd, 0x86, 0xd4, 0x63, 0x1d, 0x0f,
+	0x84, 0x93, 0x33, 0x05, 0xf8, 0x86, 0x29, 0x40, 0xba, 0x3c, 0xd4, 0xdc, 0xee, 0x93, 0x78, 0x97,
+	0x1f, 0x10, 0x90, 0x69, 0x52, 0x9e, 0xd7, 0xa4, 0x00, 0xfa, 0x2e, 0x2c, 0x38, 0xb4, 0xbb, 0x2a,
+	0x1b, 0xf3, 0x4c, 0x74, 0xa4, 0x62, 0xf8, 0xf7, 0xc5, 0xa1, 0xde, 0xbf, 0xd1, 0xc8, 0x72, 0x04,
+	0xd1, 0x37, 0xbc, 0x61, 0x07, 0xdb, 0xbe, 0x3e, 0x39, 0x5d, 0xcf, 0x30, 0x7d, 0x86, 0x4f, 0xd1,
+	0xe7, 0x08, 0xf4, 0x11, 0x2c, 0xfb, 0xed, 0x0f, 0x74, 0xc7, 0xf5, 0x8d, 0xa4, 0xb8, 0x4d, 0x36,
+	0x72, 0x66, 0xf9, 0xb5, 0xf1, 0xa8, 0xb0, 0xe9, 0x84, 0xdf, 0x93, 0x96, 0x73, 0x31, 0x92, 0x1c,
+	0x6e, 0x75, 0x47, 0x8d, 0x4a, 0x01, 0xf2, 0x5c, 0x74, 0x54, 0xd1, 0x9d, 0x52, 0x88, 0xf3, 0x47,
+	0x15, 0x1e, 0x2f, 0xcf, 0xfb, 0xb1, 0x50, 0xfc, 0x59, 0x02, 0xd2, 0x47, 0x66, 0xe7, 0xc4, 0xee,
+	0x5d, 0x6f, 0x66, 0x1e, 0x40, 0xa6, 0xa7, 0xdb, 0xb8, 0x4b, 0x5b, 0x67, 0xb3, 0xb3, 0x1e, 0xcc,
+	0x0e, 0x35, 0x56, 0x0d, 0x58, 0x16, 0xd2, 0xa1, 0x30, 0x1f, 0xd2, 0x21, 0x58, 0xfc, 0x6d, 0x12,
+	0x72, 0x64, 0x78, 0x47, 0x66, 0x27, 0x5c, 0xd6, 0xdf, 0x87, 0xf9, 0xc7, 0x34, 0x62, 0x82, 0x14,
+	0x5a, 0x0a, 0x1a, 0x60, 0x81, 0xc4, 0x8e, 0xa5, 0xbe, 0x08, 0x7f, 0x2c, 0xf5, 0x21, 0x12, 0x3d,
+	0x26, 0xe9, 0x8a, 0xbf, 0x4e, 0x2d, 0x0a, 0xfd, 0x63, 0xa3, 0xa3, 0x3c, 0x3f, 0x3a, 0x0a, 0x90,
+	0xd2, 0x83, 0xf3, 0x54, 0xb7, 0x68, 0xd4, 0xa4, 0x58, 0xe9, 0x81, 0x7c, 0xf3, 0xa5, 0x07, 0xf2,
+	0x4d, 0xe4, 0x5c, 0xed, 0x29, 0x8b, 0x0e, 0x5f, 0x8e, 0x7c, 0xf3, 0x72, 0xe4, 0x9b, 0x1c, 0x50,
+	0xfd, 0xd5, 0x9f, 0xae, 0x0b, 0xd8, 0x75, 0xe4, 0x54, 0x74, 0x40, 0x65, 0x14, 0xc9, 0x44, 0xec,
+	0x0a, 0xa7, 0x1b, 0x81, 0x28, 0xfe, 0x7a, 0x89, 0xde, 0x40, 0x9b, 0xde, 0x70, 0xa8, 0xd9, 0xe7,
+	0xff, 0xd1, 0x37, 0xd0, 0xdb, 0x90, 0x32, 0x3f, 0x35, 0xb0, 0x2d, 0xa7, 0xa2, 0xfe, 0x50, 0x40,
+	0x98, 0x0a, 0x02, 0x44, 0x97, 0xd5, 0xb9, 0x6f, 0x7a, 0x59, 0x9d, 0x7f, 0x69, 0x97, 0xd5, 0xe9,
+	0x57, 0xc3, 0xf4, 0x2b, 0xb8, 0x1a, 0x0a, 0xd7, 0xe2, 0xcc, 0xab, 0xb8, 0x16, 0xc3, 0x35, 0xaf,
+	0xc5, 0xb1, 0xbb, 0x5e, 0xf6, 0xea, 0x77, 0x3d, 0xf4, 0x2e, 0x2c, 0x58, 0x36, 0x26, 0x38, 0xd3,
+	0x5d, 0x88, 0xd6, 0x64, 0x1f, 0x8f, 0x29, 0x67, 0x39, 0x18, 0x7d, 0x00, 0xcb, 0x36, 0xb6, 0x6c,
+	0xdd, 0xb4, 0x75, 0x57, 0xff, 0x11, 0xe6, 0xaf, 0x9a, 0xd4, 0xaf, 0x3c, 0x19, 0xb3, 0x23, 0xc5,
+	0x39, 0x74, 0x00, 0x69, 0x1f, 0x39, 0x97, 0x97, 0xe8, 0xd2, 0x4e, 0x5d, 0x17, 0x60, 0xbc, 0xeb,
+	0x02, 0x0c, 0x95, 0x61, 0x29, 0xf8, 0x5f, 0xed, 0x0e, 0x34, 0xc7, 0x91, 0x73, 0xb4, 0x75, 0x9a,
+	0xc3, 0x01, 0x53, 0x21, 0x04, 0x9f, 0xc3, 0x02, 0x41, 0x36, 0xea, 0xae, 0xe5, 0xc9, 0x12, 0x6d,
+	0x92, 0x6e, 0xd4, 0x5d, 0xcb, 0xe3, 0x37, 0xea, 0xae, 0xe5, 0x91, 0x14, 0x1c, 0xe2, 0xa1, 0x69,
+	0x9f, 0xcb, 0xcb, 0x54, 0x8e, 0xa6, 0x20, 0x43, 0xf8, 0x14, 0x64, 0x08, 0xf1, 0x0b, 0xb6, 0x9e,
+	0xe0, 0x21, 0xb6, 0xb5, 0x81, 0xea, 0xb8, 0xa6, 0xad, 0xf5, 0xb1, 0x8c, 0xa8, 0x22, 0xf5, 0x4b,
+	0x48, 0x36, 0x19, 0xc7, 0xfb, 0x25, 0xce, 0x91, 0xfe, 0xf5, 0x2d, 0x4f, 0x5e, 0x89, 0xfa, 0xd7,
+	0x17, 0xfb, 0xd7, 0xb7, 0x3c, 0xf4, 0x31, 0x64, 0xb9, 0x2a, 0xb4, 0xbc, 0x4a, 0x17, 0xe7, 0xdd,
+	0x30, 0x31, 0xd9, 0xfa, 0xb4, 0x17, 0xed, 0x36, 0xfe, 0xd1, 0x86, 0x4e, 0x34, 0xa7, 0xc8, 0x4f,
+	0x34, 0x07, 0x4f, 0x96, 0x43, 0xd6, 0xae, 0x55, 0x0e, 0xe1, 0xea, 0xcc, 0xeb, 0xd7, 0xaa, 0x33,
+	0x6f, 0x5c, 0x52, 0x67, 0xbe, 0x09, 0xb3, 0xf4, 0xc4, 0x2e, 0x47, 0x72, 0x96, 0x78, 0xda, 0xa6,
+	0x3c, 0x3a, 0x85, 0x0c, 0xfe, 0x4c, 0x77, 0xd5, 0x2e, 0x31, 0xba, 0x49, 0x73, 0x76, 0x6b, 0x22,
+	0x67, 0x6b, 0x86, 0xfb, 0xf6, 0x01, 0xdd, 0xcc, 0x59, 0xe4, 0x11, 0x8d, 0x8a, 0xd8, 0x6a, 0x3a,
+	0xc0, 0x90, 0x02, 0xa4, 0x7a, 0xef, 0xea, 0x43, 0xac, 0x3a, 0xb8, 0x6b, 0x1a, 0x3d, 0x47, 0xce,
+	0xd3, 0x1d, 0x87, 0x1e, 0x56, 0x7d, 0xaa, 0xc9, 0x18, 0xfe, 0xb0, 0x2a, 0x32, 0x64, 0xb1, 0xee,
+	0x79, 0xd6, 0x40, 0xef, 0x92, 0xe5, 0x74, 0x8b, 0xee, 0x3f, 0x6c, 0x6f, 0x0e, 0x40, 0x61, 0x6f,
+	0x0e, 0x40, 0x74, 0x08, 0xb3, 0xb4, 0x3e, 0xb4, 0x3d, 0x51, 0x1f, 0xf2, 0xa7, 0x9a, 0xf9, 0xc2,
+	0x16, 0x8b, 0x43, 0x54, 0x27, 0xff, 0x18, 0xa4, 0x78, 0x1c, 0xbc, 0x92, 0x6b, 0xe1, 0x9f, 0xd2,
+	0xb0, 0x28, 0xf4, 0xe9, 0x5a, 0x6f, 0x20, 0xe1, 0xbb, 0x46, 0xf2, 0x9b, 0xbd, 0x6b, 0xcc, 0x5c,
+	0x2b, 0xde, 0x66, 0xaf, 0x18, 0x6f, 0xa9, 0x4b, 0xe2, 0x4d, 0x78, 0xff, 0x98, 0x7b, 0xe9, 0xef,
+	0x1f, 0xf3, 0xaf, 0xe0, 0xfd, 0x23, 0xfd, 0x2a, 0xde, 0x3f, 0x32, 0x2f, 0xe9, 0xfd, 0x43, 0xc8,
+	0x5f, 0x78, 0x19, 0xf9, 0xcb, 0x3f, 0x6d, 0x64, 0xaf, 0xf2, 0xb4, 0x31, 0xfd, 0x0d, 0x66, 0x61,
+	0xe2, 0x0d, 0x26, 0x58, 0x6b, 0x5f, 0xd6, 0x1b, 0xcc, 0x7d, 0x90, 0x1e, 0x6b, 0xfa, 0xc0, 0xb3,
+	0xb1, 0x4a, 0x52, 0xbf, 0x4f, 0xf6, 0x20, 0xb6, 0xc5, 0xd2, 0x3b, 0x8a, 0xcf, 0x55, 0x7c, 0x8a,
+	0x33, 0x95, 0x8b, 0x51, 0xe8, 0x21, 0xac, 0x04, 0x96, 0x1c, 0xaf, 0x13, 0x1a, 0x5b, 0xa2, 0xc6,
+	0x68, 0xdd, 0xc2, 0xa7, 0x9b, 0x11, 0xcb, 0xd9, 0x43, 0x93, 0xec, 0xbf, 0xf7, 0xb9, 0xe7, 0x03,
+	0x90, 0xa2, 0xfb, 0x88, 0x7f, 0xad, 0xff, 0x16, 0xcc, 0x92, 0x63, 0xaf, 0x7f, 0x1b, 0xc9, 0xc5,
+	0x36, 0x3c, 0x96, 0xa1, 0x44, 0x80, 0xcf, 0x50, 0xf2, 0x7d, 0xe7, 0x79, 0x12, 0xb2, 0xdc, 0x72,
+	0x82, 0xd6, 0x60, 0xb9, 0xd1, 0xae, 0xab, 0xcd, 0x56, 0xa9, 0xa5, 0xa8, 0xed, 0xfa, 0x07, 0xf5,
+	0x93, 0x0f, 0xeb, 0xd2, 0x0d, 0xb4, 0x0a, 0x52, 0x04, 0x1f, 0x2b, 0xa5, 0xa6, 0x52, 0x95, 0x12,
+	0xa2, 0xf0, 0xa9, 0x52, 0xaf, 0xd6, 0xea, 0xf7, 0xa4, 0xa4, 0x08, 0x37, 0xda, 0xf5, 0x3a, 0x81,
+	0x67, 0xd0, 0x06, 0xac, 0x44, 0x70, 0xb3, 0x5d, 0xa9, 0x28, 0x4a, 0x55, 0xa9, 0x4a, 0xb3, 0xa2,
+	0xf1, 0xbb, 0xa5, 0xda, 0xb1, 0x52, 0x95, 0x52, 0xa2, 0xf8, 0x69, 0x43, 0x51, 0x1e, 0x9c, 0xb6,
+	0x94, 0xaa, 0x34, 0x27, 0x12, 0x95, 0x52, 0xbd, 0xa2, 0x1c, 0x13, 0x8d, 0x79, 0xb4, 0x05, 0x1b,
+	0xb1, 0x4e, 0xaa, 0xca, 0xa3, 0xd3, 0x5a, 0x43, 0xa9, 0x4a, 0x69, 0xf4, 0x1a, 0x6c, 0x36, 0xda,
+	0xf5, 0xa6, 0xc0, 0x36, 0x94, 0x56, 0xbb, 0x51, 0x57, 0xaa, 0x52, 0x06, 0xc9, 0xb0, 0x1a, 0xe9,
+	0xb6, 0x94, 0xc6, 0x83, 0x5a, 0xbd, 0x44, 0x9a, 0x03, 0xb4, 0x0b, 0xdb, 0xbc, 0x47, 0x4a, 0xe5,
+	0x63, 0x45, 0x6d, 0x9d, 0xa8, 0xcd, 0xca, 0x7d, 0xa5, 0xda, 0x3e, 0x56, 0xa4, 0x2c, 0x2a, 0xc0,
+	0x56, 0x24, 0xf1, 0xa0, 0xf4, 0x48, 0xa5, 0x0d, 0x29, 0x8f, 0xfc, 0x01, 0x2e, 0xdc, 0xf9, 0x4d,
+	0x12, 0xd2, 0x41, 0x69, 0x00, 0x6d, 0xc2, 0xda, 0xd1, 0x49, 0x59, 0x7d, 0x50, 0x6a, 0x55, 0xee,
+	0xab, 0xed, 0x7a, 0xf3, 0x54, 0xa9, 0xd4, 0xee, 0xd6, 0x94, 0xaa, 0x74, 0x03, 0xad, 0x40, 0x2e,
+	0xa2, 0x94, 0x47, 0xa5, 0x4a, 0x4b, 0x4a, 0x10, 0xef, 0x44, 0x60, 0xa9, 0xfe, 0x03, 0xf5, 0xe4,
+	0xae, 0x94, 0x14, 0xad, 0x34, 0x5b, 0xa5, 0x46, 0xab, 0xa9, 0x7e, 0x58, 0x6b, 0xdd, 0x97, 0x66,
+	0xd0, 0x3a, 0xa0, 0x88, 0xaa, 0x9c, 0xd4, 0x5b, 0xa5, 0x5a, 0xbd, 0x29, 0xcd, 0xa2, 0x3c, 0xac,
+	0x47, 0xf8, 0xbd, 0x86, 0x52, 0x6a, 0x29, 0x0d, 0xb5, 0x75, 0xbf, 0x54, 0x67, 0xce, 0x8e, 0xb8,
+	0x63, 0xa5, 0xd9, 0x64, 0xc4, 0x1c, 0xba, 0x09, 0xc5, 0xe9, 0x4a, 0xea, 0x49, 0x43, 0x55, 0x1e,
+	0xb6, 0x4b, 0xc7, 0x6a, 0xeb, 0x44, 0x9a, 0x47, 0xaf, 0x43, 0x61, 0x8a, 0x01, 0x41, 0x28, 0x2d,
+	0x0e, 0x45, 0x79, 0x54, 0x6b, 0xb6, 0x9a, 0x52, 0xe6, 0x8e, 0x03, 0xcb, 0xc1, 0xcd, 0x37, 0xbc,
+	0x99, 0x07, 0xf6, 0x4e, 0x1a, 0x55, 0xa5, 0xa1, 0x56, 0x6b, 0x0d, 0xa5, 0xd2, 0xaa, 0x9d, 0xd4,
+	0x63, 0xfe, 0xda, 0x82, 0x8d, 0x69, 0x42, 0xa5, 0x66, 0x45, 0x4a, 0xa0, 0x6d, 0x90, 0xa7, 0x91,
+	0x55, 0xa5, 0x59, 0x91, 0x92, 0x07, 0x7f, 0x4e, 0xc1, 0x2c, 0xc9, 0x20, 0x72, 0x15, 0xbb, 0x87,
+	0xdd, 0xb0, 0xf8, 0x85, 0xd6, 0xe2, 0xc5, 0x30, 0x7a, 0xe3, 0xcf, 0xaf, 0x4f, 0xaf, 0x91, 0x15,
+	0x37, 0x7f, 0xfa, 0x97, 0xbf, 0xff, 0x32, 0xb9, 0x52, 0x5c, 0xda, 0x7f, 0xf6, 0xbf, 0xe4, 0x27,
+	0x17, 0xfb, 0x0e, 0xe5, 0x0f, 0x13, 0x77, 0xd0, 0x2f, 0x12, 0x50, 0xe0, 0x4d, 0x4f, 0x29, 0x26,
+	0xa2, 0x5b, 0xa2, 0xd9, 0x8b, 0xeb, 0x8d, 0x17, 0x76, 0xe0, 0x4d, 0xda, 0x81, 0x9b, 0xc5, 0xff,
+	0x12, 0x3b, 0x30, 0xc5, 0x12, 0xe9, 0xd3, 0x47, 0xb0, 0xc8, 0xba, 0x14, 0x3c, 0x16, 0xaf, 0x4f,
+	0x3c, 0xf6, 0xb0, 0xe6, 0x36, 0x2e, 0x78, 0x04, 0x2a, 0xe6, 0x69, 0x7b, 0xab, 0xc5, 0x5c, 0xd0,
+	0x9e, 0xff, 0x84, 0x42, 0xac, 0x87, 0xbe, 0x64, 0xa5, 0xf6, 0xc8, 0x97, 0xc2, 0x93, 0x41, 0x7e,
+	0x3d, 0x0e, 0x5f, 0xe4, 0x4b, 0xf6, 0x1e, 0x40, 0x2c, 0x63, 0x90, 0x98, 0x65, 0xee, 0xa7, 0x24,
+	0x9b, 0xd3, 0x5e, 0x6b, 0x58, 0x0b, 0xf9, 0x8b, 0x1f, 0x72, 0xc4, 0x01, 0xd8, 0x9e, 0xc1, 0x0f,
+	0xe0, 0x0c, 0x72, 0xb1, 0x42, 0x37, 0xda, 0x9a, 0x5e, 0xfe, 0x66, 0xed, 0x6c, 0x7f, 0x55, 0x6d,
+	0xbc, 0xb8, 0x4d, 0x5b, 0x5a, 0x2f, 0x2e, 0x93, 0x96, 0x58, 0x6d, 0x7d, 0x9f, 0xd5, 0x4d, 0x48,
+	0x5b, 0x0f, 0x21, 0x1d, 0x2c, 0xe3, 0x68, 0x95, 0xda, 0x89, 0x55, 0x99, 0xf2, 0x6b, 0x31, 0xd4,
+	0x37, 0x2b, 0x53, 0xb3, 0xa8, 0xb8, 0xe8, 0xbb, 0xc9, 0xd9, 0x27, 0x75, 0xbc, 0xc3, 0xc4, 0x9d,
+	0x72, 0xe9, 0x0f, 0xcf, 0x77, 0x12, 0x5f, 0x3c, 0xdf, 0x49, 0xfc, 0xed, 0xf9, 0x4e, 0xe2, 0xe7,
+	0x2f, 0x76, 0x6e, 0x7c, 0xf1, 0x62, 0xe7, 0xc6, 0x97, 0x2f, 0x76, 0x6e, 0xfc, 0xf0, 0x8d, 0xbe,
+	0xee, 0x3e, 0xf1, 0x3a, 0x7b, 0x5d, 0x73, 0xb8, 0xaf, 0xd9, 0x43, 0xad, 0xa7, 0x59, 0xb6, 0x79,
+	0x86, 0xbb, 0xae, 0xff, 0xb5, 0xef, 0xff, 0x3a, 0xa8, 0x33, 0x47, 0x8f, 0x11, 0x6f, 0xff, 0x6b,
+	0x00, 0xce, 0xb9, 0xf3, 0x92, 0x47, 0x24, 0x00, 0x00,
 }
 
 // Reference imports to suppress errors if they are not otherwise used.
@@ -1059,6 +1990,8 @@ type JobsClient interface {
 	GetJobErrors(ctx context.Context, in *JobErrorsRequest, opts ...grpc.CallOption) (*JobErrorsResponse, error)
 	GetJobRunDetails(ctx context.Context, in *JobRunDetailsRequest, opts ...grpc.CallOption) (*JobRunDetailsResponse, error)
 	GetActiveQueues(ctx context.Context, in *GetActiveQueuesRequest, opts ...grpc.CallOption) (*GetActiveQueuesResponse, error)
+	// Lists the jobs that meet the filters, in an order, a page at a time.
+	ListJobs(ctx context.Context, in *ListJobsRequest, opts ...grpc.CallOption) (*ListJobsResponse, error)
 }
 
 type jobsClient struct {
@@ -1123,6 +2056,15 @@ func (c *jobsClient) GetActiveQueues(ctx context.Context, in *GetActiveQueuesReq
 	return out, nil
 }
 
+func (c *jobsClient) ListJobs(ctx context.Context, in *ListJobsRequest, opts ...grpc.CallOption) (*ListJobsResponse, error) {
+	out := new(ListJobsResponse)
+	err := c.cc.Invoke(ctx, "/api.Jobs/ListJobs", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // JobsServer is the server API for Jobs service.
 type JobsServer interface {
 	GetJobStatus(context.Context, *JobStatusRequest) (*JobStatusResponse, error)
@@ -1131,6 +2073,8 @@ type JobsServer interface {
 	GetJobErrors(context.Context, *JobErrorsRequest) (*JobErrorsResponse, error)
 	GetJobRunDetails(context.Context, *JobRunDetailsRequest) (*JobRunDetailsResponse, error)
 	GetActiveQueues(context.Context, *GetActiveQueuesRequest) (*GetActiveQueuesResponse, error)
+	// Lists the jobs that meet the filters, in an order, a page at a time.
+	ListJobs(context.Context, *ListJobsRequest) (*ListJobsResponse, error)
 }
 
 // UnimplementedJobsServer can be embedded to have forward compatible implementations.
@@ -1154,6 +2098,9 @@ func (*UnimplementedJobsServer) GetJobRunDetails(ctx context.Context, req *JobRu
 }
 func (*UnimplementedJobsServer) GetActiveQueues(ctx context.Context, req *GetActiveQueuesRequest) (*GetActiveQueuesResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetActiveQueues not implemented")
+}
+func (*UnimplementedJobsServer) ListJobs(ctx context.Context, req *ListJobsRequest) (*ListJobsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListJobs not implemented")
 }
 
 func RegisterJobsServer(s *grpc.Server, srv JobsServer) {
@@ -1268,6 +2215,24 @@ func _Jobs_GetActiveQueues_Handler(srv interface{}, ctx context.Context, dec fun
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Jobs_ListJobs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListJobsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(JobsServer).ListJobs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/api.Jobs/ListJobs",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(JobsServer).ListJobs(ctx, req.(*ListJobsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 var _Jobs_serviceDesc = grpc.ServiceDesc{
 	ServiceName: "api.Jobs",
 	HandlerType: (*JobsServer)(nil),
@@ -1295,6 +2260,10 @@ var _Jobs_serviceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetActiveQueues",
 			Handler:    _Jobs_GetActiveQueues_Handler,
+		},
+		{
+			MethodName: "ListJobs",
+			Handler:    _Jobs_ListJobs_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
@@ -2044,6 +3013,707 @@ func (m *JobStatusResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	return len(dAtA) - i, nil
 }
 
+func (m *StringList) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *StringList) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *StringList) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if len(m.Values) > 0 {
+		for iNdEx := len(m.Values) - 1; iNdEx >= 0; iNdEx-- {
+			i -= len(m.Values[iNdEx])
+			copy(dAtA[i:], m.Values[iNdEx])
+			i = encodeVarintJob(dAtA, i, uint64(len(m.Values[iNdEx])))
+			i--
+			dAtA[i] = 0xa
+		}
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *JobFilter) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *JobFilter) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *JobFilter) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.IsAnnotation {
+		i--
+		if m.IsAnnotation {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x30
+	}
+	if m.Value != nil {
+		{
+			size := m.Value.Size()
+			i -= size
+			if _, err := m.Value.MarshalTo(dAtA[i:]); err != nil {
+				return 0, err
+			}
+		}
+	}
+	if m.Match != 0 {
+		i = encodeVarintJob(dAtA, i, uint64(m.Match))
+		i--
+		dAtA[i] = 0x10
+	}
+	if len(m.Field) > 0 {
+		i -= len(m.Field)
+		copy(dAtA[i:], m.Field)
+		i = encodeVarintJob(dAtA, i, uint64(len(m.Field)))
+		i--
+		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *JobFilter_StringValue) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *JobFilter_StringValue) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	i -= len(m.StringValue)
+	copy(dAtA[i:], m.StringValue)
+	i = encodeVarintJob(dAtA, i, uint64(len(m.StringValue)))
+	i--
+	dAtA[i] = 0x1a
+	return len(dAtA) - i, nil
+}
+func (m *JobFilter_NumberValue) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *JobFilter_NumberValue) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	i = encodeVarintJob(dAtA, i, uint64(m.NumberValue))
+	i--
+	dAtA[i] = 0x20
+	return len(dAtA) - i, nil
+}
+func (m *JobFilter_StringListValue) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *JobFilter_StringListValue) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	if m.StringListValue != nil {
+		{
+			size, err := m.StringListValue.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintJob(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0x2a
+	}
+	return len(dAtA) - i, nil
+}
+func (m *JobOrder) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *JobOrder) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *JobOrder) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.Direction != 0 {
+		i = encodeVarintJob(dAtA, i, uint64(m.Direction))
+		i--
+		dAtA[i] = 0x10
+	}
+	if len(m.Field) > 0 {
+		i -= len(m.Field)
+		copy(dAtA[i:], m.Field)
+		i = encodeVarintJob(dAtA, i, uint64(len(m.Field)))
+		i--
+		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *ListJobsRequest) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *ListJobsRequest) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *ListJobsRequest) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.ActiveJobSets {
+		i--
+		if m.ActiveJobSets {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x28
+	}
+	if m.Take != 0 {
+		i = encodeVarintJob(dAtA, i, uint64(m.Take))
+		i--
+		dAtA[i] = 0x20
+	}
+	if m.Skip != 0 {
+		i = encodeVarintJob(dAtA, i, uint64(m.Skip))
+		i--
+		dAtA[i] = 0x18
+	}
+	if m.Order != nil {
+		{
+			size, err := m.Order.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintJob(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0x12
+	}
+	if len(m.Filters) > 0 {
+		for iNdEx := len(m.Filters) - 1; iNdEx >= 0; iNdEx-- {
+			{
+				size, err := m.Filters[iNdEx].MarshalToSizedBuffer(dAtA[:i])
+				if err != nil {
+					return 0, err
+				}
+				i -= size
+				i = encodeVarintJob(dAtA, i, uint64(size))
+			}
+			i--
+			dAtA[i] = 0xa
+		}
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *JobSummary) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *JobSummary) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *JobSummary) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if len(m.Runs) > 0 {
+		for iNdEx := len(m.Runs) - 1; iNdEx >= 0; iNdEx-- {
+			{
+				size, err := m.Runs[iNdEx].MarshalToSizedBuffer(dAtA[:i])
+				if err != nil {
+					return 0, err
+				}
+				i -= size
+				i = encodeVarintJob(dAtA, i, uint64(size))
+			}
+			i--
+			dAtA[i] = 0x1
+			i--
+			dAtA[i] = 0xe2
+		}
+	}
+	if m.Duplicate {
+		i--
+		if m.Duplicate {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x1
+		i--
+		dAtA[i] = 0xd8
+	}
+	if m.RuntimeSeconds != 0 {
+		i = encodeVarintJob(dAtA, i, uint64(m.RuntimeSeconds))
+		i--
+		dAtA[i] = 0x1
+		i--
+		dAtA[i] = 0xd0
+	}
+	if m.ExitCode != nil {
+		{
+			size, err := m.ExitCode.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintJob(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0x1
+		i--
+		dAtA[i] = 0xca
+	}
+	if len(m.Pool) > 0 {
+		i -= len(m.Pool)
+		copy(dAtA[i:], m.Pool)
+		i = encodeVarintJob(dAtA, i, uint64(len(m.Pool)))
+		i--
+		dAtA[i] = 0x1
+		i--
+		dAtA[i] = 0xc2
+	}
+	if len(m.Node) > 0 {
+		i -= len(m.Node)
+		copy(dAtA[i:], m.Node)
+		i = encodeVarintJob(dAtA, i, uint64(len(m.Node)))
+		i--
+		dAtA[i] = 0x1
+		i--
+		dAtA[i] = 0xba
+	}
+	if len(m.Cluster) > 0 {
+		i -= len(m.Cluster)
+		copy(dAtA[i:], m.Cluster)
+		i = encodeVarintJob(dAtA, i, uint64(len(m.Cluster)))
+		i--
+		dAtA[i] = 0x1
+		i--
+		dAtA[i] = 0xb2
+	}
+	if len(m.LatestRunId) > 0 {
+		i -= len(m.LatestRunId)
+		copy(dAtA[i:], m.LatestRunId)
+		i = encodeVarintJob(dAtA, i, uint64(len(m.LatestRunId)))
+		i--
+		dAtA[i] = 0x1
+		i--
+		dAtA[i] = 0xaa
+	}
+	if len(m.Annotations) > 0 {
+		for k := range m.Annotations {
+			v := m.Annotations[k]
+			baseI := i
+			i -= len(v)
+			copy(dAtA[i:], v)
+			i = encodeVarintJob(dAtA, i, uint64(len(v)))
+			i--
+			dAtA[i] = 0x12
+			i -= len(k)
+			copy(dAtA[i:], k)
+			i = encodeVarintJob(dAtA, i, uint64(len(k)))
+			i--
+			dAtA[i] = 0xa
+			i = encodeVarintJob(dAtA, i, uint64(baseI-i))
+			i--
+			dAtA[i] = 0x1
+			i--
+			dAtA[i] = 0xa2
+		}
+	}
+	if m.Gpu != 0 {
+		i = encodeVarintJob(dAtA, i, uint64(m.Gpu))
+		i--
+		dAtA[i] = 0x1
+		i--
+		dAtA[i] = 0x98
+	}
+	if m.EphemeralStorage != 0 {
+		i = encodeVarintJob(dAtA, i, uint64(m.EphemeralStorage))
+		i--
+		dAtA[i] = 0x1
+		i--
+		dAtA[i] = 0x90
+	}
+	if m.Memory != 0 {
+		i = encodeVarintJob(dAtA, i, uint64(m.Memory))
+		i--
+		dAtA[i] = 0x1
+		i--
+		dAtA[i] = 0x88
+	}
+	if m.Cpu != 0 {
+		i = encodeVarintJob(dAtA, i, uint64(m.Cpu))
+		i--
+		dAtA[i] = 0x1
+		i--
+		dAtA[i] = 0x80
+	}
+	if len(m.PriorityClass) > 0 {
+		i -= len(m.PriorityClass)
+		copy(dAtA[i:], m.PriorityClass)
+		i = encodeVarintJob(dAtA, i, uint64(len(m.PriorityClass)))
+		i--
+		dAtA[i] = 0x7a
+	}
+	if m.Priority != 0 {
+		i = encodeVarintJob(dAtA, i, uint64(m.Priority))
+		i--
+		dAtA[i] = 0x70
+	}
+	if len(m.ReprioritizeUser) > 0 {
+		i -= len(m.ReprioritizeUser)
+		copy(dAtA[i:], m.ReprioritizeUser)
+		i = encodeVarintJob(dAtA, i, uint64(len(m.ReprioritizeUser)))
+		i--
+		dAtA[i] = 0x6a
+	}
+	if len(m.PreemptUser) > 0 {
+		i -= len(m.PreemptUser)
+		copy(dAtA[i:], m.PreemptUser)
+		i = encodeVarintJob(dAtA, i, uint64(len(m.PreemptUser)))
+		i--
+		dAtA[i] = 0x62
+	}
+	if len(m.CancelUser) > 0 {
+		i -= len(m.CancelUser)
+		copy(dAtA[i:], m.CancelUser)
+		i = encodeVarintJob(dAtA, i, uint64(len(m.CancelUser)))
+		i--
+		dAtA[i] = 0x5a
+	}
+	if len(m.CancelReason) > 0 {
+		i -= len(m.CancelReason)
+		copy(dAtA[i:], m.CancelReason)
+		i = encodeVarintJob(dAtA, i, uint64(len(m.CancelReason)))
+		i--
+		dAtA[i] = 0x52
+	}
+	if m.CancelTs != nil {
+		{
+			size, err := m.CancelTs.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintJob(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0x4a
+	}
+	if m.LastTransitionTs != nil {
+		{
+			size, err := m.LastTransitionTs.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintJob(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0x42
+	}
+	if m.SubmittedTs != nil {
+		{
+			size, err := m.SubmittedTs.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintJob(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0x3a
+	}
+	if m.State != 0 {
+		i = encodeVarintJob(dAtA, i, uint64(m.State))
+		i--
+		dAtA[i] = 0x30
+	}
+	if len(m.Owner) > 0 {
+		i -= len(m.Owner)
+		copy(dAtA[i:], m.Owner)
+		i = encodeVarintJob(dAtA, i, uint64(len(m.Owner)))
+		i--
+		dAtA[i] = 0x2a
+	}
+	if len(m.Namespace) > 0 {
+		i -= len(m.Namespace)
+		copy(dAtA[i:], m.Namespace)
+		i = encodeVarintJob(dAtA, i, uint64(len(m.Namespace)))
+		i--
+		dAtA[i] = 0x22
+	}
+	if len(m.Jobset) > 0 {
+		i -= len(m.Jobset)
+		copy(dAtA[i:], m.Jobset)
+		i = encodeVarintJob(dAtA, i, uint64(len(m.Jobset)))
+		i--
+		dAtA[i] = 0x1a
+	}
+	if len(m.Queue) > 0 {
+		i -= len(m.Queue)
+		copy(dAtA[i:], m.Queue)
+		i = encodeVarintJob(dAtA, i, uint64(len(m.Queue)))
+		i--
+		dAtA[i] = 0x12
+	}
+	if len(m.JobId) > 0 {
+		i -= len(m.JobId)
+		copy(dAtA[i:], m.JobId)
+		i = encodeVarintJob(dAtA, i, uint64(len(m.JobId)))
+		i--
+		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *JobRunSummary) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *JobRunSummary) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *JobRunSummary) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if len(m.FailureSubcategory) > 0 {
+		i -= len(m.FailureSubcategory)
+		copy(dAtA[i:], m.FailureSubcategory)
+		i = encodeVarintJob(dAtA, i, uint64(len(m.FailureSubcategory)))
+		i--
+		dAtA[i] = 0x72
+	}
+	if len(m.FailureCategory) > 0 {
+		i -= len(m.FailureCategory)
+		copy(dAtA[i:], m.FailureCategory)
+		i = encodeVarintJob(dAtA, i, uint64(len(m.FailureCategory)))
+		i--
+		dAtA[i] = 0x6a
+	}
+	if len(m.IngressAddresses) > 0 {
+		for k := range m.IngressAddresses {
+			v := m.IngressAddresses[k]
+			baseI := i
+			i -= len(v)
+			copy(dAtA[i:], v)
+			i = encodeVarintJob(dAtA, i, uint64(len(v)))
+			i--
+			dAtA[i] = 0x12
+			i = encodeVarintJob(dAtA, i, uint64(k))
+			i--
+			dAtA[i] = 0x8
+			i = encodeVarintJob(dAtA, i, uint64(baseI-i))
+			i--
+			dAtA[i] = 0x62
+		}
+	}
+	if len(m.PodName) > 0 {
+		i -= len(m.PodName)
+		copy(dAtA[i:], m.PodName)
+		i = encodeVarintJob(dAtA, i, uint64(len(m.PodName)))
+		i--
+		dAtA[i] = 0x5a
+	}
+	if m.ExitCode != nil {
+		{
+			size, err := m.ExitCode.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintJob(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0x52
+	}
+	if m.FinishedTs != nil {
+		{
+			size, err := m.FinishedTs.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintJob(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0x4a
+	}
+	if m.StartedTs != nil {
+		{
+			size, err := m.StartedTs.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintJob(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0x42
+	}
+	if m.PendingTs != nil {
+		{
+			size, err := m.PendingTs.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintJob(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0x3a
+	}
+	if m.LeasedTs != nil {
+		{
+			size, err := m.LeasedTs.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintJob(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0x32
+	}
+	if len(m.Pool) > 0 {
+		i -= len(m.Pool)
+		copy(dAtA[i:], m.Pool)
+		i = encodeVarintJob(dAtA, i, uint64(len(m.Pool)))
+		i--
+		dAtA[i] = 0x2a
+	}
+	if len(m.Node) > 0 {
+		i -= len(m.Node)
+		copy(dAtA[i:], m.Node)
+		i = encodeVarintJob(dAtA, i, uint64(len(m.Node)))
+		i--
+		dAtA[i] = 0x22
+	}
+	if len(m.Cluster) > 0 {
+		i -= len(m.Cluster)
+		copy(dAtA[i:], m.Cluster)
+		i = encodeVarintJob(dAtA, i, uint64(len(m.Cluster)))
+		i--
+		dAtA[i] = 0x1a
+	}
+	if m.State != 0 {
+		i = encodeVarintJob(dAtA, i, uint64(m.State))
+		i--
+		dAtA[i] = 0x10
+	}
+	if len(m.RunId) > 0 {
+		i -= len(m.RunId)
+		copy(dAtA[i:], m.RunId)
+		i = encodeVarintJob(dAtA, i, uint64(len(m.RunId)))
+		i--
+		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *ListJobsResponse) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *ListJobsResponse) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *ListJobsResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if len(m.Jobs) > 0 {
+		for iNdEx := len(m.Jobs) - 1; iNdEx >= 0; iNdEx-- {
+			{
+				size, err := m.Jobs[iNdEx].MarshalToSizedBuffer(dAtA[:i])
+				if err != nil {
+					return 0, err
+				}
+				i -= size
+				i = encodeVarintJob(dAtA, i, uint64(size))
+			}
+			i--
+			dAtA[i] = 0xa
+		}
+	}
+	return len(dAtA) - i, nil
+}
+
 func encodeVarintJob(dAtA []byte, offset int, v uint64) int {
 	offset -= sovJob(v)
 	base := offset
@@ -2379,6 +4049,320 @@ func (m *JobStatusResponse) Size() (n int) {
 			_ = v
 			mapEntrySize := 1 + len(k) + sovJob(uint64(len(k))) + 1 + sovJob(uint64(v))
 			n += mapEntrySize + 1 + sovJob(uint64(mapEntrySize))
+		}
+	}
+	return n
+}
+
+func (m *StringList) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	if len(m.Values) > 0 {
+		for _, s := range m.Values {
+			l = len(s)
+			n += 1 + l + sovJob(uint64(l))
+		}
+	}
+	return n
+}
+
+func (m *JobFilter) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	l = len(m.Field)
+	if l > 0 {
+		n += 1 + l + sovJob(uint64(l))
+	}
+	if m.Match != 0 {
+		n += 1 + sovJob(uint64(m.Match))
+	}
+	if m.Value != nil {
+		n += m.Value.Size()
+	}
+	if m.IsAnnotation {
+		n += 2
+	}
+	return n
+}
+
+func (m *JobFilter_StringValue) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	l = len(m.StringValue)
+	n += 1 + l + sovJob(uint64(l))
+	return n
+}
+func (m *JobFilter_NumberValue) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	n += 1 + sovJob(uint64(m.NumberValue))
+	return n
+}
+func (m *JobFilter_StringListValue) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	if m.StringListValue != nil {
+		l = m.StringListValue.Size()
+		n += 1 + l + sovJob(uint64(l))
+	}
+	return n
+}
+func (m *JobOrder) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	l = len(m.Field)
+	if l > 0 {
+		n += 1 + l + sovJob(uint64(l))
+	}
+	if m.Direction != 0 {
+		n += 1 + sovJob(uint64(m.Direction))
+	}
+	return n
+}
+
+func (m *ListJobsRequest) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	if len(m.Filters) > 0 {
+		for _, e := range m.Filters {
+			l = e.Size()
+			n += 1 + l + sovJob(uint64(l))
+		}
+	}
+	if m.Order != nil {
+		l = m.Order.Size()
+		n += 1 + l + sovJob(uint64(l))
+	}
+	if m.Skip != 0 {
+		n += 1 + sovJob(uint64(m.Skip))
+	}
+	if m.Take != 0 {
+		n += 1 + sovJob(uint64(m.Take))
+	}
+	if m.ActiveJobSets {
+		n += 2
+	}
+	return n
+}
+
+func (m *JobSummary) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	l = len(m.JobId)
+	if l > 0 {
+		n += 1 + l + sovJob(uint64(l))
+	}
+	l = len(m.Queue)
+	if l > 0 {
+		n += 1 + l + sovJob(uint64(l))
+	}
+	l = len(m.Jobset)
+	if l > 0 {
+		n += 1 + l + sovJob(uint64(l))
+	}
+	l = len(m.Namespace)
+	if l > 0 {
+		n += 1 + l + sovJob(uint64(l))
+	}
+	l = len(m.Owner)
+	if l > 0 {
+		n += 1 + l + sovJob(uint64(l))
+	}
+	if m.State != 0 {
+		n += 1 + sovJob(uint64(m.State))
+	}
+	if m.SubmittedTs != nil {
+		l = m.SubmittedTs.Size()
+		n += 1 + l + sovJob(uint64(l))
+	}
+	if m.LastTransitionTs != nil {
+		l = m.LastTransitionTs.Size()
+		n += 1 + l + sovJob(uint64(l))
+	}
+	if m.CancelTs != nil {
+		l = m.CancelTs.Size()
+		n += 1 + l + sovJob(uint64(l))
+	}
+	l = len(m.CancelReason)
+	if l > 0 {
+		n += 1 + l + sovJob(uint64(l))
+	}
+	l = len(m.CancelUser)
+	if l > 0 {
+		n += 1 + l + sovJob(uint64(l))
+	}
+	l = len(m.PreemptUser)
+	if l > 0 {
+		n += 1 + l + sovJob(uint64(l))
+	}
+	l = len(m.ReprioritizeUser)
+	if l > 0 {
+		n += 1 + l + sovJob(uint64(l))
+	}
+	if m.Priority != 0 {
+		n += 1 + sovJob(uint64(m.Priority))
+	}
+	l = len(m.PriorityClass)
+	if l > 0 {
+		n += 1 + l + sovJob(uint64(l))
+	}
+	if m.Cpu != 0 {
+		n += 2 + sovJob(uint64(m.Cpu))
+	}
+	if m.Memory != 0 {
+		n += 2 + sovJob(uint64(m.Memory))
+	}
+	if m.EphemeralStorage != 0 {
+		n += 2 + sovJob(uint64(m.EphemeralStorage))
+	}
+	if m.Gpu != 0 {
+		n += 2 + sovJob(uint64(m.Gpu))
+	}
+	if len(m.Annotations) > 0 {
+		for k, v := range m.Annotations {
+			_ = k
+			_ = v
+			mapEntrySize := 1 + len(k) + sovJob(uint64(len(k))) + 1 + len(v) + sovJob(uint64(len(v)))
+			n += mapEntrySize + 2 + sovJob(uint64(mapEntrySize))
+		}
+	}
+	l = len(m.LatestRunId)
+	if l > 0 {
+		n += 2 + l + sovJob(uint64(l))
+	}
+	l = len(m.Cluster)
+	if l > 0 {
+		n += 2 + l + sovJob(uint64(l))
+	}
+	l = len(m.Node)
+	if l > 0 {
+		n += 2 + l + sovJob(uint64(l))
+	}
+	l = len(m.Pool)
+	if l > 0 {
+		n += 2 + l + sovJob(uint64(l))
+	}
+	if m.ExitCode != nil {
+		l = m.ExitCode.Size()
+		n += 2 + l + sovJob(uint64(l))
+	}
+	if m.RuntimeSeconds != 0 {
+		n += 2 + sovJob(uint64(m.RuntimeSeconds))
+	}
+	if m.Duplicate {
+		n += 3
+	}
+	if len(m.Runs) > 0 {
+		for _, e := range m.Runs {
+			l = e.Size()
+			n += 2 + l + sovJob(uint64(l))
+		}
+	}
+	return n
+}
+
+func (m *JobRunSummary) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	l = len(m.RunId)
+	if l > 0 {
+		n += 1 + l + sovJob(uint64(l))
+	}
+	if m.State != 0 {
+		n += 1 + sovJob(uint64(m.State))
+	}
+	l = len(m.Cluster)
+	if l > 0 {
+		n += 1 + l + sovJob(uint64(l))
+	}
+	l = len(m.Node)
+	if l > 0 {
+		n += 1 + l + sovJob(uint64(l))
+	}
+	l = len(m.Pool)
+	if l > 0 {
+		n += 1 + l + sovJob(uint64(l))
+	}
+	if m.LeasedTs != nil {
+		l = m.LeasedTs.Size()
+		n += 1 + l + sovJob(uint64(l))
+	}
+	if m.PendingTs != nil {
+		l = m.PendingTs.Size()
+		n += 1 + l + sovJob(uint64(l))
+	}
+	if m.StartedTs != nil {
+		l = m.StartedTs.Size()
+		n += 1 + l + sovJob(uint64(l))
+	}
+	if m.FinishedTs != nil {
+		l = m.FinishedTs.Size()
+		n += 1 + l + sovJob(uint64(l))
+	}
+	if m.ExitCode != nil {
+		l = m.ExitCode.Size()
+		n += 1 + l + sovJob(uint64(l))
+	}
+	l = len(m.PodName)
+	if l > 0 {
+		n += 1 + l + sovJob(uint64(l))
+	}
+	if len(m.IngressAddresses) > 0 {
+		for k, v := range m.IngressAddresses {
+			_ = k
+			_ = v
+			mapEntrySize := 1 + sovJob(uint64(k)) + 1 + len(v) + sovJob(uint64(len(v)))
+			n += mapEntrySize + 1 + sovJob(uint64(mapEntrySize))
+		}
+	}
+	l = len(m.FailureCategory)
+	if l > 0 {
+		n += 1 + l + sovJob(uint64(l))
+	}
+	l = len(m.FailureSubcategory)
+	if l > 0 {
+		n += 1 + l + sovJob(uint64(l))
+	}
+	return n
+}
+
+func (m *ListJobsResponse) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	if len(m.Jobs) > 0 {
+		for _, e := range m.Jobs {
+			l = e.Size()
+			n += 1 + l + sovJob(uint64(l))
 		}
 	}
 	return n
@@ -4848,6 +6832,2201 @@ func (m *JobStatusResponse) Unmarshal(dAtA []byte) error {
 				}
 			}
 			m.JobStates[mapkey] = mapvalue
+			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipJob(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthJob
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *StringList) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowJob
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: StringList: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: StringList: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Values", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Values = append(m.Values, string(dAtA[iNdEx:postIndex]))
+			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipJob(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthJob
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *JobFilter) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowJob
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: JobFilter: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: JobFilter: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Field", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Field = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 2:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Match", wireType)
+			}
+			m.Match = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.Match |= JobMatch(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 3:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field StringValue", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Value = &JobFilter_StringValue{string(dAtA[iNdEx:postIndex])}
+			iNdEx = postIndex
+		case 4:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field NumberValue", wireType)
+			}
+			var v int64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			m.Value = &JobFilter_NumberValue{v}
+		case 5:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field StringListValue", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			v := &StringList{}
+			if err := v.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			m.Value = &JobFilter_StringListValue{v}
+			iNdEx = postIndex
+		case 6:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field IsAnnotation", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			m.IsAnnotation = bool(v != 0)
+		default:
+			iNdEx = preIndex
+			skippy, err := skipJob(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthJob
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *JobOrder) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowJob
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: JobOrder: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: JobOrder: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Field", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Field = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 2:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Direction", wireType)
+			}
+			m.Direction = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.Direction |= JobOrderDirection(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		default:
+			iNdEx = preIndex
+			skippy, err := skipJob(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthJob
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *ListJobsRequest) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowJob
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: ListJobsRequest: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: ListJobsRequest: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Filters", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Filters = append(m.Filters, &JobFilter{})
+			if err := m.Filters[len(m.Filters)-1].Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		case 2:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Order", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.Order == nil {
+				m.Order = &JobOrder{}
+			}
+			if err := m.Order.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		case 3:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Skip", wireType)
+			}
+			m.Skip = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.Skip |= int32(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 4:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Take", wireType)
+			}
+			m.Take = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.Take |= int32(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 5:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ActiveJobSets", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			m.ActiveJobSets = bool(v != 0)
+		default:
+			iNdEx = preIndex
+			skippy, err := skipJob(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthJob
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *JobSummary) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowJob
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: JobSummary: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: JobSummary: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field JobId", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.JobId = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 2:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Queue", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Queue = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 3:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Jobset", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Jobset = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 4:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Namespace", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Namespace = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 5:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Owner", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Owner = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 6:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field State", wireType)
+			}
+			m.State = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.State |= JobState(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 7:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field SubmittedTs", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.SubmittedTs == nil {
+				m.SubmittedTs = &types.Timestamp{}
+			}
+			if err := m.SubmittedTs.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		case 8:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field LastTransitionTs", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.LastTransitionTs == nil {
+				m.LastTransitionTs = &types.Timestamp{}
+			}
+			if err := m.LastTransitionTs.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		case 9:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field CancelTs", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.CancelTs == nil {
+				m.CancelTs = &types.Timestamp{}
+			}
+			if err := m.CancelTs.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		case 10:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field CancelReason", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.CancelReason = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 11:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field CancelUser", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.CancelUser = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 12:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field PreemptUser", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.PreemptUser = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 13:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ReprioritizeUser", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.ReprioritizeUser = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 14:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Priority", wireType)
+			}
+			m.Priority = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.Priority |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 15:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field PriorityClass", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.PriorityClass = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 16:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Cpu", wireType)
+			}
+			m.Cpu = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.Cpu |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 17:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Memory", wireType)
+			}
+			m.Memory = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.Memory |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 18:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field EphemeralStorage", wireType)
+			}
+			m.EphemeralStorage = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.EphemeralStorage |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 19:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Gpu", wireType)
+			}
+			m.Gpu = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.Gpu |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 20:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Annotations", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.Annotations == nil {
+				m.Annotations = make(map[string]string)
+			}
+			var mapkey string
+			var mapvalue string
+			for iNdEx < postIndex {
+				entryPreIndex := iNdEx
+				var wire uint64
+				for shift := uint(0); ; shift += 7 {
+					if shift >= 64 {
+						return ErrIntOverflowJob
+					}
+					if iNdEx >= l {
+						return io.ErrUnexpectedEOF
+					}
+					b := dAtA[iNdEx]
+					iNdEx++
+					wire |= uint64(b&0x7F) << shift
+					if b < 0x80 {
+						break
+					}
+				}
+				fieldNum := int32(wire >> 3)
+				if fieldNum == 1 {
+					var stringLenmapkey uint64
+					for shift := uint(0); ; shift += 7 {
+						if shift >= 64 {
+							return ErrIntOverflowJob
+						}
+						if iNdEx >= l {
+							return io.ErrUnexpectedEOF
+						}
+						b := dAtA[iNdEx]
+						iNdEx++
+						stringLenmapkey |= uint64(b&0x7F) << shift
+						if b < 0x80 {
+							break
+						}
+					}
+					intStringLenmapkey := int(stringLenmapkey)
+					if intStringLenmapkey < 0 {
+						return ErrInvalidLengthJob
+					}
+					postStringIndexmapkey := iNdEx + intStringLenmapkey
+					if postStringIndexmapkey < 0 {
+						return ErrInvalidLengthJob
+					}
+					if postStringIndexmapkey > l {
+						return io.ErrUnexpectedEOF
+					}
+					mapkey = string(dAtA[iNdEx:postStringIndexmapkey])
+					iNdEx = postStringIndexmapkey
+				} else if fieldNum == 2 {
+					var stringLenmapvalue uint64
+					for shift := uint(0); ; shift += 7 {
+						if shift >= 64 {
+							return ErrIntOverflowJob
+						}
+						if iNdEx >= l {
+							return io.ErrUnexpectedEOF
+						}
+						b := dAtA[iNdEx]
+						iNdEx++
+						stringLenmapvalue |= uint64(b&0x7F) << shift
+						if b < 0x80 {
+							break
+						}
+					}
+					intStringLenmapvalue := int(stringLenmapvalue)
+					if intStringLenmapvalue < 0 {
+						return ErrInvalidLengthJob
+					}
+					postStringIndexmapvalue := iNdEx + intStringLenmapvalue
+					if postStringIndexmapvalue < 0 {
+						return ErrInvalidLengthJob
+					}
+					if postStringIndexmapvalue > l {
+						return io.ErrUnexpectedEOF
+					}
+					mapvalue = string(dAtA[iNdEx:postStringIndexmapvalue])
+					iNdEx = postStringIndexmapvalue
+				} else {
+					iNdEx = entryPreIndex
+					skippy, err := skipJob(dAtA[iNdEx:])
+					if err != nil {
+						return err
+					}
+					if (skippy < 0) || (iNdEx+skippy) < 0 {
+						return ErrInvalidLengthJob
+					}
+					if (iNdEx + skippy) > postIndex {
+						return io.ErrUnexpectedEOF
+					}
+					iNdEx += skippy
+				}
+			}
+			m.Annotations[mapkey] = mapvalue
+			iNdEx = postIndex
+		case 21:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field LatestRunId", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.LatestRunId = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 22:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Cluster", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Cluster = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 23:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Node", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Node = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 24:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Pool", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Pool = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 25:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ExitCode", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.ExitCode == nil {
+				m.ExitCode = &types.Int32Value{}
+			}
+			if err := m.ExitCode.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		case 26:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field RuntimeSeconds", wireType)
+			}
+			m.RuntimeSeconds = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.RuntimeSeconds |= int32(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 27:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Duplicate", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			m.Duplicate = bool(v != 0)
+		case 28:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Runs", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Runs = append(m.Runs, &JobRunSummary{})
+			if err := m.Runs[len(m.Runs)-1].Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipJob(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthJob
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *JobRunSummary) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowJob
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: JobRunSummary: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: JobRunSummary: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field RunId", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.RunId = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 2:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field State", wireType)
+			}
+			m.State = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.State |= JobRunState(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 3:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Cluster", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Cluster = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 4:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Node", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Node = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 5:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Pool", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Pool = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 6:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field LeasedTs", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.LeasedTs == nil {
+				m.LeasedTs = &types.Timestamp{}
+			}
+			if err := m.LeasedTs.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		case 7:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field PendingTs", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.PendingTs == nil {
+				m.PendingTs = &types.Timestamp{}
+			}
+			if err := m.PendingTs.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		case 8:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field StartedTs", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.StartedTs == nil {
+				m.StartedTs = &types.Timestamp{}
+			}
+			if err := m.StartedTs.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		case 9:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field FinishedTs", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.FinishedTs == nil {
+				m.FinishedTs = &types.Timestamp{}
+			}
+			if err := m.FinishedTs.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		case 10:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ExitCode", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.ExitCode == nil {
+				m.ExitCode = &types.Int32Value{}
+			}
+			if err := m.ExitCode.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		case 11:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field PodName", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.PodName = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 12:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field IngressAddresses", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.IngressAddresses == nil {
+				m.IngressAddresses = make(map[int32]string)
+			}
+			var mapkey int32
+			var mapvalue string
+			for iNdEx < postIndex {
+				entryPreIndex := iNdEx
+				var wire uint64
+				for shift := uint(0); ; shift += 7 {
+					if shift >= 64 {
+						return ErrIntOverflowJob
+					}
+					if iNdEx >= l {
+						return io.ErrUnexpectedEOF
+					}
+					b := dAtA[iNdEx]
+					iNdEx++
+					wire |= uint64(b&0x7F) << shift
+					if b < 0x80 {
+						break
+					}
+				}
+				fieldNum := int32(wire >> 3)
+				if fieldNum == 1 {
+					for shift := uint(0); ; shift += 7 {
+						if shift >= 64 {
+							return ErrIntOverflowJob
+						}
+						if iNdEx >= l {
+							return io.ErrUnexpectedEOF
+						}
+						b := dAtA[iNdEx]
+						iNdEx++
+						mapkey |= int32(b&0x7F) << shift
+						if b < 0x80 {
+							break
+						}
+					}
+				} else if fieldNum == 2 {
+					var stringLenmapvalue uint64
+					for shift := uint(0); ; shift += 7 {
+						if shift >= 64 {
+							return ErrIntOverflowJob
+						}
+						if iNdEx >= l {
+							return io.ErrUnexpectedEOF
+						}
+						b := dAtA[iNdEx]
+						iNdEx++
+						stringLenmapvalue |= uint64(b&0x7F) << shift
+						if b < 0x80 {
+							break
+						}
+					}
+					intStringLenmapvalue := int(stringLenmapvalue)
+					if intStringLenmapvalue < 0 {
+						return ErrInvalidLengthJob
+					}
+					postStringIndexmapvalue := iNdEx + intStringLenmapvalue
+					if postStringIndexmapvalue < 0 {
+						return ErrInvalidLengthJob
+					}
+					if postStringIndexmapvalue > l {
+						return io.ErrUnexpectedEOF
+					}
+					mapvalue = string(dAtA[iNdEx:postStringIndexmapvalue])
+					iNdEx = postStringIndexmapvalue
+				} else {
+					iNdEx = entryPreIndex
+					skippy, err := skipJob(dAtA[iNdEx:])
+					if err != nil {
+						return err
+					}
+					if (skippy < 0) || (iNdEx+skippy) < 0 {
+						return ErrInvalidLengthJob
+					}
+					if (iNdEx + skippy) > postIndex {
+						return io.ErrUnexpectedEOF
+					}
+					iNdEx += skippy
+				}
+			}
+			m.IngressAddresses[mapkey] = mapvalue
+			iNdEx = postIndex
+		case 13:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field FailureCategory", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.FailureCategory = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 14:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field FailureSubcategory", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.FailureSubcategory = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipJob(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthJob
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *ListJobsResponse) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowJob
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: ListJobsResponse: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: ListJobsResponse: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Jobs", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowJob
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthJob
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthJob
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Jobs = append(m.Jobs, &JobSummary{})
+			if err := m.Jobs[len(m.Jobs)-1].Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
 			iNdEx = postIndex
 		default:
 			iNdEx = preIndex
