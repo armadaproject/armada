@@ -17,6 +17,10 @@ enum JobRunState {
   RUN_STATE_CANCELLED = 7;
   RUN_STATE_LEASE_EXPIRED = 8;
   RUNS_STATE_LEASE_RETURNED = 9;
+  // The rest are states that Lookout records for a run, and that a run could not be told from UNKNOWN by.
+  RUN_STATE_TERMINATED = 10;
+  RUN_STATE_UNABLE_TO_SCHEDULE = 11;
+  RUN_STATE_MAX_RUNS_EXCEEDED = 12;
 }
 
 message JobRunDetails {
