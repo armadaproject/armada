@@ -34,9 +34,15 @@ spec:
           args:
             - --config
             - /config/application_config.yaml
-{{- if .Values.env }}
+{{- if or (include "executor.gomemlimit" .) .Values.env }}
           env:
-{{ toYaml .Values.env | indent 12 }}
+            {{- with include "executor.gomemlimit" . }}
+            - name: GOMEMLIMIT
+              value: {{ quote . }}
+            {{- end }}
+            {{- with .Values.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
             - name: SERVICE_ACCOUNT
               valueFrom:
                 fieldRef:

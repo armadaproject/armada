@@ -39,6 +39,10 @@ spec:
             - --config
             - /config/application_config.yaml
           env:
+            {{- with include "event_ingester.gomemlimit" . }}
+            - name: GOMEMLIMIT
+              value: {{ quote . }}
+            {{- end }}
             - name: ARMADA_METRICS_REDIS_LEADER_PODNAME
               valueFrom:
                 fieldRef:
