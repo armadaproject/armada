@@ -51,3 +51,53 @@ func TestGangCancellationCandidates(t *testing.T) {
 		})
 	}
 }
+
+func TestGangMembersForCancellation(t *testing.T) {
+	gang := createNQueuedGangJob(3, "gang-1", 3)
+	target := gang[0].WithCancelRequested(true)
+	sibling := gang[1].WithJobset("other-job-set")
+	leased := gang[2].WithQueued(false).WithNewRun("executor", "node", "node", "pool", 0)
+	pending := leased.WithUpdatedRun(leased.LatestRun().WithPending(true))
+	running := leased.WithUpdatedRun(leased.LatestRun().WithRunning(true))
+	requeued := leased.WithUpdatedRun(leased.LatestRun().WithReturned(true).WithFailed(true)).WithQueued(true)
+
+	tests := map[string]struct {
+		jobs        []*jobdb.Job
+		expectedIDs []string
+	}{
+		"queued members across job sets": {
+			jobs:        []*jobdb.Job{target, sibling, gang[2]},
+			expectedIDs: []string{target.Id(), sibling.Id(), gang[2].Id()},
+		},
+		"incomplete gang excludes other queues and gangs": {
+			jobs: []*jobdb.Job{
+				target, sibling, gang[2].WithQueue("other-queue"),
+				createNQueuedGangJob(1, "gang-2", 3)[0],
+			},
+			expectedIDs: []string{target.Id(), sibling.Id()},
+		},
+		"terminal members are ignored": {
+			jobs:        []*jobdb.Job{target, sibling, gang[2].WithQueued(false).WithSucceeded(true)},
+			expectedIDs: []string{target.Id(), sibling.Id()},
+		},
+		"previous runs do not exclude requeued members": {
+			jobs:        []*jobdb.Job{target, sibling, requeued},
+			expectedIDs: []string{target.Id(), sibling.Id(), requeued.Id()},
+		},
+		"leased member blocks propagation":  {jobs: []*jobdb.Job{target, sibling, leased}},
+		"pending member blocks propagation": {jobs: []*jobdb.Job{target, sibling, pending}},
+		"running member blocks propagation": {jobs: []*jobdb.Job{target, sibling, running}},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			txn := testfixtures.NewJobDbWithJobs(tc.jobs).ReadTxn()
+			members, err := gangMembersForCancellation(txn, gangKeyForJob(target))
+			require.NoError(t, err)
+			var ids []string
+			for _, member := range members {
+				ids = append(ids, member.Id())
+			}
+			require.ElementsMatch(t, tc.expectedIDs, ids)
+		})
+	}
+}

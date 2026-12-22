@@ -23,3 +23,24 @@ func gangCancellationCandidates(updatedJobs []*jobdb.Job) []gangKey {
 	}
 	return candidates
 }
+
+// gangMembersForCancellation returns the active members only if all are queued.
+// A nonqueued member leaves cancellation scoped to the original request.
+func gangMembersForCancellation(txn *jobdb.Txn, key gangKey) ([]*jobdb.Job, error) {
+	members, err := txn.GetGangJobsByGangId(key.queue, key.gangId)
+	if err != nil {
+		return nil, err
+	}
+
+	active := members[:0]
+	for _, member := range members {
+		if member.InTerminalState() {
+			continue
+		}
+		if !member.Queued() {
+			return nil, nil
+		}
+		active = append(active, member)
+	}
+	return active, nil
+}
