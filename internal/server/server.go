@@ -84,14 +84,21 @@ func Serve(ctx *armadacontext.Context, config *configuration.ArmadaConfig, healt
 		return nil
 	})
 
-	// Create database connection. This is used for the query api, queues and for job deduplication
+	// Create database connection. This is used for queues, retry policies and for job deduplication, and for the
+	// query api unless it has a pool of its own.
 	dbPool, err := database.OpenPgxPool(config.Postgres)
 	if err != nil {
 		return errors.WithMessage(err, "error creating postgres pool")
 	}
 	defer dbPool.Close()
 
-	var queryDb queryapi.QueryDB = dbPool
+	queryPool, closeQueryPool, err := openQueryApiPool(config.QueryApi, dbPool, database.OpenPgxPool)
+	if err != nil {
+		return err
+	}
+	defer closeQueryPool()
+
+	var queryDb queryapi.QueryDB = queryPool
 	if config.QueryApi.Mirror.Enabled {
 		mirrorPool, err := database.OpenPgxPool(config.QueryApi.Mirror.Postgres)
 		if err != nil {
@@ -102,7 +109,7 @@ func Serve(ctx *armadacontext.Context, config *configuration.ArmadaConfig, healt
 			// In-flight mirror queries use a detached context, so shutdown may
 			// block here for up to the mirror query timeout while they drain.
 			defer mirrorPool.Close()
-			queryDb = queryapi.NewMirroringDB(dbPool, mirrorPool, config.QueryApi.Mirror.MaxInFlight)
+			queryDb = queryapi.NewMirroringDB(queryPool, mirrorPool, config.QueryApi.Mirror.MaxInFlight)
 		}
 	}
 	queryapiServer := queryapi.New(

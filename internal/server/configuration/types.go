@@ -121,6 +121,15 @@ type PostgresConfig struct {
 
 type QueryApiConfig struct {
 	MaxQueryItems int
+	// Postgres optionally gives the Query API a connection pool of its own. Without connection settings the Query API
+	// shares the pool of the server's Postgres setting, with queues, retry policies and job deduplication, so queries
+	// that are slow can use up the connections those need. With them, the Query API cannot.
+	//
+	// It only reads, so it may point at a read replica of the database the server's Postgres setting points at. The size
+	// of a pool is set in its connection settings, with pool_max_conns: the default is the greater of 4 and the number
+	// of CPUs, for each of the two pools. Keep the sizes of the pools of all replicas of the server, and of the other
+	// components that use the database, within the max_connections of Postgres.
+	Postgres PostgresConfig
 	// Mirror optionally duplicates each Query API database query against a
 	// second database for performance evaluation under real query patterns.
 	Mirror QueryApiMirrorConfig
