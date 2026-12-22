@@ -1256,6 +1256,7 @@ func TestSchedule(t *testing.T) {
 						if existingJobs.acknowledged {
 							run := job.LatestRun()
 							node.StateByJobRunId[run.Id()] = schedulerobjects.JobRunState_RUNNING
+							job = job.WithUpdatedRun(run.WithRunning(true))
 						}
 						jobsToUpsert = append(jobsToUpsert, job)
 						executorIndexByJobId[job.Id()] = executorIndex
@@ -1316,6 +1317,15 @@ func TestSchedule(t *testing.T) {
 			slices.Sort(actualJobIdsPreemptedDueToReconciliation)
 
 			assert.Equal(t, expectedJobIdsPreemptedDueToReconciliation, actualJobIdsPreemptedDueToReconciliation)
+
+			endedJobs := slices.Clone(preemptedJobs)
+			for _, result := range append(schedulerResult.GetCombinedReconciliationResult().FailedJobs, schedulerResult.GetCombinedReconciliationResult().PreemptedJobs...) {
+				endedJobs = append(endedJobs, result.Job)
+			}
+			for _, job := range endedJobs {
+				run := job.LatestRun()
+				assert.False(t, run.Running() && run.InTerminalState(), "an ended run must not be running")
+			}
 
 			if tc.expectGangReconciliationReason {
 				expectedReason := fmt.Sprintf("other jobs in the gang failed reconciliation (%s: reconciling this run with the node failed)", jobIdsToFailReconciliation[0])
@@ -1787,7 +1797,7 @@ func TestCalculateJobSchedulingInfo_MismatchUsesScanAndRecords(t *testing.T) {
 
 	jobDb := testfixtures.NewJobDbWithJobs([]*jobdb.Job{queued})
 	txn := jobDb.ReadTxn()
-	algo := &FairSchedulingAlgo{compareAggregateDemand: true}
+	algo := &FairSchedulingAlgo{compareQueuedAggregateDemand: true}
 
 	beforeComparisons := testutil.ToFloat64(jobAggregateComparisons.WithLabelValues(pool))
 	beforeMismatches := testutil.ToFloat64(jobAggregateMismatches.WithLabelValues(pool))
@@ -1839,7 +1849,7 @@ func TestCalculateJobSchedulingInfo_AggregateDemandAgreementPublishesComparisonO
 	queued := testfixtures.Test1Cpu4GiJob("q1", pc).WithQueued(true).WithPools([]string{pool})
 	jobDb := testfixtures.NewJobDbWithJobs([]*jobdb.Job{queued})
 	txn := jobDb.ReadTxn()
-	algo := &FairSchedulingAlgo{compareAggregateDemand: true}
+	algo := &FairSchedulingAlgo{compareQueuedAggregateDemand: true}
 
 	beforeComparisons := testutil.ToFloat64(jobAggregateComparisons.WithLabelValues(pool))
 	beforeMismatches := testutil.ToFloat64(jobAggregateMismatches.WithLabelValues(pool))
@@ -1872,7 +1882,7 @@ func TestCalculateJobSchedulingInfo_UsesAggregateForQueuedDemand(t *testing.T) {
 
 	jobDb := testfixtures.NewJobDbWithJobs([]*jobdb.Job{queued, leased})
 	txn := jobDb.ReadTxn()
-	algo := &FairSchedulingAlgo{useAggregateDemand: true}
+	algo := &FairSchedulingAlgo{useQueuedAggregateDemand: true}
 
 	info, err := algo.newCalculateJobSchedulingInfo(
 		ctx, txn, map[string]bool{"executor-1": true}, queues,

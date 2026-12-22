@@ -9,7 +9,33 @@ import (
 	"github.com/stretchr/testify/require"
 
 	commonconfig "github.com/armadaproject/armada/internal/common/config"
+	"github.com/armadaproject/armada/internal/common/constants"
 )
+
+func TestWellKnownTaintsEscapedKeyAndReservation(t *testing.T) {
+	config := KubernetesConfiguration{
+		TaintCategorisation: TaintCategorisationConfiguration{
+			WellKnownTaints: WellKnownTaintsConfiguration{
+				Keys: []string{`example\.com/dedicated\+gpu`},
+				Admin: []WellKnownTaintAdminConfiguration{{
+					Category: "platform", Keys: []string{constants.ReservationTaintKey},
+				}},
+			},
+		},
+	}
+	matcher, err := config.NewWellKnownTaints()
+	require.NoError(t, err)
+	taint, matched := matcher.MatchWellKnownTaint("example.com/dedicated+gpu")
+	require.True(t, matched)
+	assert.Equal(t, UserWellKnownTaintCategory, taint.Category)
+	assert.True(t, taint.UserFacing)
+	_, matched = matcher.MatchWellKnownTaint("example.com/dedicatedXgpu")
+	assert.False(t, matched)
+	taint, matched = matcher.MatchWellKnownTaint(constants.ReservationTaintKey)
+	require.True(t, matched)
+	assert.Empty(t, taint.Category)
+	assert.True(t, taint.UserFacing)
+}
 
 func TestWellKnownTaintsConfigDecoding(t *testing.T) {
 	v := viper.NewWithOptions(viper.KeyDelimiter("::"))
@@ -25,8 +51,6 @@ kubernetes:
         - category: platform
           keys:
             - example.com/maintenance
-  toleratedTaints:
-    - example.com/legacy
 `))
 	require.NoError(t, err)
 	var config ExecutorConfiguration
@@ -42,7 +66,6 @@ kubernetes:
 	}{
 		{key: "example.com/user", category: "user", userFacing: true},
 		{key: "example.com/maintenance", category: "platform"},
-		{key: "example.com/legacy", userFacing: true},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
 			taint, ok := matcher.MatchWellKnownTaint(tc.key)

@@ -169,25 +169,16 @@ type queueInfoWithHierarchy struct {
 
 // toQueueInfos converts the hierarchy to distinct queueInfo objects. This is primarily for compatibility with existing
 // fair share code in SchedulingContext.
-func (h *queueInfoWithHierarchy) toQueueInfos(qctxs map[string]*QueueSchedulingContext) []*queueInfo {
+func (h *queueInfoWithHierarchy) toQueueInfos() []*queueInfo {
 	infos := []*queueInfo{}
 
 	var queueInfos func(info *queueInfoWithHierarchy)
 	queueInfos = func(node *queueInfoWithHierarchy) {
 		if node.isQueue {
-			qctx := qctxs[node.name]
-
 			infos = append(infos, &queueInfo{
-				queueName: node.name,
-				weight:    qctx.Weight, // Queue weight makes less sense under hierarchical allocation
-				fairShareInfo: &fairShareInfo{
-					fairShare: node.fairShare,
-					constrainedDemandShareByPriorityClassLevel:        node.constrainedDemandShareByPriorityClassLevel,
-					demandCappedAdjustedFairShareByPriorityClassLevel: node.demandCappedAdjustedFairShareByPriorityClassLevel,
-					uncappedAdjustedFairShare:                         node.uncappedAdjustedFairShare,
-					achievedDemandByPriorityClassLevel:                node.achievedDemandByPriorityClassLevel,
-					spareShare:                                        node.spareShare,
-				},
+				queueName:     node.name,
+				weight:        node.fairShare,
+				fairShareInfo: node.fairShareInfo,
 			})
 			return
 		}
