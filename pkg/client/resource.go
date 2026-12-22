@@ -16,6 +16,8 @@ type ResourceKind string
 const (
 	ResourceKindQueue       ResourceKind = "Queue"
 	ResourceKindRetryPolicy ResourceKind = "RetryPolicy"
+	// ResourceKindJob is not a valid kind for create/update input: jobs are read, and submitted with their own command.
+	ResourceKindJob ResourceKind = "Job"
 )
 
 func NewResourceKind(in string) (ResourceKind, error) {
