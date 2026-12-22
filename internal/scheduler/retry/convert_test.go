@@ -32,9 +32,9 @@ func TestConvertPolicy(t *testing.T) {
 			expected: &Policy{
 				Name:          "policy-1",
 				RetryLimit:    5,
-				DefaultAction: ActionFail,
+				DefaultAction: api.RetryAction_RETRY_ACTION_FAIL,
 				Rules: []Rule{
-					{Action: ActionRetry, OnCategory: "transient", OnSubcategory: "node-failure"},
+					{Action: api.RetryAction_RETRY_ACTION_RETRY, OnCategory: "transient", OnSubcategory: "node-failure"},
 				},
 			},
 		},
@@ -69,16 +69,16 @@ func TestConvertPolicy(t *testing.T) {
 			expected: &Policy{
 				Name:          "with-mutations",
 				RetryLimit:    2,
-				DefaultAction: ActionFail,
+				DefaultAction: api.RetryAction_RETRY_ACTION_FAIL,
 				Rules: []Rule{
-					{Action: ActionRetry, OnCategory: "oom", Mutation: Mutation{
+					{Action: api.RetryAction_RETRY_ACTION_RETRY, OnCategory: "oom", Mutation: Mutation{
 						Affinity:  AffinityMutation{AvoidSameNode: true},
 						Resources: ResourceMutation{Memory: ResourceBump{Factor: 1.5}},
 					}},
-					{Action: ActionRetry, OnCategory: "oom", OnSubcategory: "small", Mutation: Mutation{
+					{Action: api.RetryAction_RETRY_ACTION_RETRY, OnCategory: "oom", OnSubcategory: "small", Mutation: Mutation{
 						Resources: ResourceMutation{Memory: ResourceBump{Static: pointer.MustParseResource("512Mi")}},
 					}},
-					{Action: ActionRetry, OnCategory: "transient"},
+					{Action: api.RetryAction_RETRY_ACTION_RETRY, OnCategory: "transient"},
 				},
 			},
 		},

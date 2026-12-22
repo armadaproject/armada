@@ -77,20 +77,28 @@ func TestCleanUpResources_LeavesNonExpiredPods(t *testing.T) {
 }
 
 func TestCleanUpResources_RemovesNonExpiredPodsOverMaxTerminatedPodLimit(t *testing.T) {
-	s, err := createResourceCleanupService(time.Minute*5, time.Minute*5, 1)
+	s, err := createResourceCleanupService(5*time.Minute, 5*time.Minute, 1)
 	require.NoError(t, err)
 	now := time.Now()
 
+	// All pods share the default queue. The running pod is older than both terminated pods.
+	runningPod := makePodWithCreationTimeAndCurrentStateReported(v1.PodRunning, now.Add(-3*time.Minute))
+	runningPod.Name = "running"
+	pendingPod := makePodWithCreationTimeAndCurrentStateReported(v1.PodPending, now.Add(-30*time.Second))
+	pendingPod.Name = "pending"
 	succeededNonExpiredPod := makePodWithCreationTimeAndCurrentStateReported(v1.PodSucceeded, now.Add(-1*time.Minute))
+	succeededNonExpiredPod.Name = "newer-succeeded"
 	failedNonExpiredPod := makePodWithCreationTimeAndCurrentStateReported(v1.PodFailed, now.Add(-2*time.Minute))
-	addPods(t, s.clusterContext, succeededNonExpiredPod, failedNonExpiredPod)
+	failedNonExpiredPod.Name = "older-failed"
+	addPods(t, s.clusterContext, runningPod, pendingPod, succeededNonExpiredPod, failedNonExpiredPod)
 
 	s.CleanupResources()
 
 	remainingPods, err := s.clusterContext.GetBatchPods()
-	assert.NoError(t, err)
-	assert.Len(t, remainingPods, 1)
-	assert.Equal(t, remainingPods[0].Name, succeededNonExpiredPod.Name)
+	require.NoError(t, err)
+	remainingPodNames := util.ExtractNames(remainingPods)
+	assert.ElementsMatch(t, []string{runningPod.Name, pendingPod.Name, succeededNonExpiredPod.Name}, remainingPodNames)
+	assert.NotContains(t, remainingPodNames, failedNonExpiredPod.Name)
 }
 
 func TestCanBeRemovedConditions(t *testing.T) {

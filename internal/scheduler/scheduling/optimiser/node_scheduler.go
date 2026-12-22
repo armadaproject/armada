@@ -45,6 +45,14 @@ func NewPreemptingNodeScheduler(jobDb jobdb.JobRepository, nodeDb *nodedb.NodeDb
 //
 // - Attempt to schedule the new job on the node, preempting one gang at a time until the job fits
 func (n *PreemptingNodeScheduler) Schedule(schedContext *SchedulingContext, jctx *context.JobSchedulingContext, node *internaltypes.Node) (*nodeSchedulingResult, error) {
+	if !n.nodeDb.CrossPoolPlacementAllowed(node.GetPool(), jctx.Job) {
+		return &nodeSchedulingResult{
+			jctx:      jctx,
+			node:      node,
+			resultId:  node.GetId(),
+			scheduled: false,
+		}, nil
+	}
 	met, _, err := nodedb.StaticJobRequirementsMet(node, jctx)
 	if err != nil {
 		return nil, err
@@ -224,6 +232,10 @@ func (n *PreemptingNodeScheduler) getPreemptibleGang(
 		scheduledAtPriority:   internaltypes.MinPriority,
 	}
 	for _, member := range jobs {
+		// A member that waits for its pod to stop ends soon, and nothing preempts it again.
+		if member.Stopping() {
+			continue
+		}
 		// This round's placement takes precedence over a previous run's node.
 		nodeId := ""
 		var scheduledAtPriority int32
@@ -324,7 +336,7 @@ func (n *PreemptingNodeScheduler) isJobPreemptionCandidate(job *jobdb.Job, alloc
 	if allocatedNode != nil && allocatedNode.IsJobEvicted(job.Id()) {
 		return false
 	}
-	if job.InTerminalState() {
+	if job.InTerminalState() || job.Stopping() {
 		return false
 	}
 	if !job.PriorityClass().Preemptible {

@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/armadaproject/armada/internal/common/armadacontext"
+	"github.com/armadaproject/armada/internal/scheduler/configuration"
 	"github.com/armadaproject/armada/internal/scheduler/internaltypes"
 	"github.com/armadaproject/armada/internal/scheduler/jobdb"
 	"github.com/armadaproject/armada/internal/scheduler/pricing"
@@ -16,6 +17,7 @@ import (
 	schedulercontext "github.com/armadaproject/armada/internal/scheduler/scheduling/context"
 	"github.com/armadaproject/armada/internal/scheduler/scheduling/fairness"
 	"github.com/armadaproject/armada/internal/scheduler/testfixtures"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
 const reconcileTestPool = "testPool"
@@ -360,6 +362,7 @@ func TestReconcile_Reconciliation_PreemptedJobs(t *testing.T) {
 	}{
 		"still leased is kept":    {currentState: jobStateLeased, expectStillPreempted: true},
 		"now terminal is dropped": {currentState: jobStateTerminal, expectStillPreempted: false},
+		"now stopping is dropped": {currentState: jobStateStopping, expectStillPreempted: false},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -484,6 +487,7 @@ func TestReconcile_ScheduledJob_PreservesCurrentJobUpdates(t *testing.T) {
 func TestReconcile_PreemptedJob_PreservesCurrentJobUpdates(t *testing.T) {
 	preemptedJob := testfixtures.Test1Cpu4GiJob(testfixtures.TestQueue, testfixtures.TestDefaultPriorityClass).
 		WithQueued(false).WithNewRun("executor", "node", "node", reconcileTestPool, 0)
+	preemptedJob = preemptedJob.WithUpdatedRun(preemptedJob.LatestRun().WithRunning(true))
 	jctx := schedulercontext.JobSchedulingContextFromJob(preemptedJob)
 	poolResult := &scheduling.PoolSchedulingResult{
 		SchedulingResult: &scheduling.SchedulingResult{
@@ -497,7 +501,7 @@ func TestReconcile_PreemptedJob_PreservesCurrentJobUpdates(t *testing.T) {
 		},
 	}
 
-	// The current version of the job is still leased but has newer data.
+	// The current version of the job is still running but has newer data.
 	currentJob := setKnownJobUpdates(preemptedJob)
 	txn := txnWithJobs(currentJob)
 
@@ -514,6 +518,7 @@ func TestReconcile_PreemptedJob_PreservesCurrentJobUpdates(t *testing.T) {
 	assert.True(t, resultPreemptedJob.Failed())
 	require.NotNil(t, resultPreemptedJob.LatestRun())
 	assert.True(t, resultPreemptedJob.LatestRun().Failed())
+	assert.False(t, resultPreemptedJob.LatestRun().Running())
 	assert.NotNil(t, resultPreemptedJob.LatestRun().PreemptedTime())
 }
 
@@ -522,6 +527,8 @@ func TestReconcile_ReconciliationJob_PreservesCurrentJobUpdates(t *testing.T) {
 		WithQueued(false).WithNewRun("executor", "node", "node", reconcileTestPool, 0)
 	preemptedJob := testfixtures.Test1Cpu4GiJob(testfixtures.TestQueue, testfixtures.PriorityClass6Preemptible).
 		WithQueued(false).WithNewRun("executor", "node", "node", reconcileTestPool, 0)
+	failedJob = failedJob.WithUpdatedRun(failedJob.LatestRun().WithRunning(true))
+	preemptedJob = preemptedJob.WithUpdatedRun(preemptedJob.LatestRun().WithRunning(true))
 	poolResult := &scheduling.PoolSchedulingResult{
 		ReconciliationResult: &scheduling.ReconciliationResult{
 			FailedJobs:    []*scheduling.FailedReconciliationResult{{Job: failedJob, Reason: "failed"}},
@@ -547,6 +554,7 @@ func TestReconcile_ReconciliationJob_PreservesCurrentJobUpdates(t *testing.T) {
 		assert.True(t, returnedJob.Failed())
 		require.NotNil(t, returnedJob.LatestRun())
 		assert.True(t, returnedJob.LatestRun().Failed())
+		assert.False(t, returnedJob.LatestRun().Running())
 		if returnedJob.Id() == preemptedJob.Id() {
 			assert.NotNil(t, returnedJob.LatestRun().PreemptedTime())
 		}
@@ -578,8 +586,88 @@ func TestReconcile_PoolWithNilSchedulingResult(t *testing.T) {
 	assert.Equal(t, expectedReconciledResult, result.PoolResults[0])
 }
 
+func TestReconcile_PlacementOnTheNodeOfAVictim(t *testing.T) {
+	tests := map[string]struct {
+		gang              bool
+		placementNodes    []string
+		victimNode        string
+		victimCause       armadaevents.StopCause
+		victimInOtherPool bool
+		expectKept        bool
+	}{
+		"a placement on the node of a victim that stops for a cancellation waits": {
+			placementNodes: []string{"node-1"}, victimNode: "node-1", victimCause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION, expectKept: false,
+		},
+		"a placement on the node of a victim that stops for a preemption stays": {
+			placementNodes: []string{"node-1"}, victimNode: "node-1", victimCause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION, expectKept: true,
+		},
+		"a placement on another node stays": {
+			placementNodes: []string{"node-2"}, victimNode: "node-1", victimCause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION, expectKept: true,
+		},
+		"a placement on a node that a victim of another pool holds waits": {
+			placementNodes: []string{"node-1"}, victimNode: "node-1", victimCause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION, victimInOtherPool: true, expectKept: false,
+		},
+		"a gang with one member on the held node waits as a whole": {
+			gang: true, placementNodes: []string{"node-1", "node-2"}, victimNode: "node-1", victimCause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION, expectKept: false,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			jobs := queuedJobs(len(tc.placementNodes), tc.gang)
+			resultJobs := make([]*jobdb.Job, len(jobs))
+			for i, job := range jobs {
+				resultJobs[i] = job.WithQueuedVersion(job.QueuedVersion()+1).WithQueued(false).
+					WithNewRun("executor", tc.placementNodes[i], tc.placementNodes[i], reconcileTestPool, 0)
+			}
+			victim := testfixtures.Test1Cpu4GiJob(testfixtures.TestQueue, testfixtures.TestDefaultPriorityClass).
+				WithQueued(false).WithNewRun("executor", tc.victimNode, tc.victimNode, reconcileTestPool, 0)
+			victimJctx := schedulercontext.JobSchedulingContextFromJob(victim)
+			victimResult := func(placements []*jobdb.Job, placedJobs []*jobdb.Job) *scheduling.PoolSchedulingResult {
+				return &scheduling.PoolSchedulingResult{
+					SchedulingResult: &scheduling.SchedulingResult{
+						ScheduledJobs:     jctxsFor(placements...),
+						PreemptedJobs:     []*schedulercontext.JobSchedulingContext{victimJctx},
+						SchedulingContext: createSctx(t, placedJobs, []*jobdb.Job{victim}),
+						AdditionalSchedulingInfo: &scheduling.SchedulingInformation{
+							EvictorResult: &scheduling.EvictorResult{
+								EvictedJctxsByJobId: map[string]*schedulercontext.JobSchedulingContext{victim.Id(): victimJctx},
+							},
+						},
+					},
+				}
+			}
+			poolResults := []*scheduling.PoolSchedulingResult{victimResult(resultJobs, jobs)}
+			if tc.victimInOtherPool {
+				poolResults = []*scheduling.PoolSchedulingResult{
+					victimResult(nil, nil),
+					{SchedulingResult: &scheduling.SchedulingResult{
+						ScheduledJobs:     jctxsFor(resultJobs...),
+						SchedulingContext: createSctx(t, jobs, nil),
+					}},
+				}
+			}
+			stoppingVictim := victim.WithUpdatedRun(victim.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: tc.victimCause}))
+			txn := txnWithJobs(append(jobs, stoppingVictim)...)
+
+			result := getSchedulerResultForPoolsFromAsyncRunner(t, poolResults, txn)
+
+			assert.Empty(t, result.PoolResults[0].SchedulingResult.PreemptedJobs)
+			schedulingResult := result.PoolResults[len(result.PoolResults)-1].SchedulingResult
+			expectedJobs := 0
+			if tc.expectKept {
+				expectedJobs = len(jobs)
+			}
+			assert.Len(t, schedulingResult.ScheduledJobs, expectedJobs)
+		})
+	}
+}
+
 func getSchedulerResultFromAsyncRunner(t *testing.T, poolResult *scheduling.PoolSchedulingResult, updatedTxn *jobdb.Txn) *scheduling.SchedulerResult {
-	algo := &fakeSchedulingAlgo{result: &scheduling.SchedulerResult{PoolResults: []*scheduling.PoolSchedulingResult{poolResult}}}
+	return getSchedulerResultForPoolsFromAsyncRunner(t, []*scheduling.PoolSchedulingResult{poolResult}, updatedTxn)
+}
+
+func getSchedulerResultForPoolsFromAsyncRunner(t *testing.T, poolResults []*scheduling.PoolSchedulingResult, updatedTxn *jobdb.Txn) *scheduling.SchedulerResult {
+	algo := &fakeSchedulingAlgo{result: &scheduling.SchedulerResult{PoolResults: poolResults}}
 	runner, _ := newTestRunner(t, algo)
 
 	runner.Trigger()
@@ -603,6 +691,8 @@ const (
 	jobStateLeased
 	// terminal: succeeded — any decision is stale.
 	jobStateTerminal
+	// stopping: waits for its pod to stop, so any decision is stale.
+	jobStateStopping
 )
 
 // inState returns a copy of job transitioned into the requested state. It
@@ -616,6 +706,9 @@ func inState(job *jobdb.Job, state jobState) *jobdb.Job {
 		return job.WithQueued(false).WithNewRun("executor", "node", "node", reconcileTestPool, 0)
 	case jobStateTerminal:
 		return job.WithQueued(false).WithSucceeded(true)
+	case jobStateStopping:
+		leased := job.WithQueued(false).WithNewRun("executor", "node", "node", reconcileTestPool, 0)
+		return leased.WithUpdatedRun(leased.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION}))
 	default:
 		panic("unknown job state")
 	}
@@ -628,7 +721,7 @@ func createSctx(t *testing.T, scheduledJobs []*jobdb.Job, preemptedJobs []*jobdb
 	totalResources := testfixtures.TestResourceListFactory.MakeAllZero()
 	fairnessCostProvider, err := fairness.NewDominantResourceFairness(totalResources, reconcileTestPool, testfixtures.TestSchedulingConfig())
 	require.NoError(t, err)
-	sctx := schedulercontext.NewSchedulingContext(reconcileTestPool, fairnessCostProvider, nil, nil, totalResources, testfixtures.TestPriorityClasses)
+	sctx := schedulercontext.NewSchedulingContext(configuration.PoolConfig{Name: reconcileTestPool}, fairnessCostProvider, nil, nil, totalResources, testfixtures.TestPriorityClasses)
 
 	demand := internaltypes.ResourceList{}
 	for _, job := range append(scheduledJobs, preemptedJobs...) {

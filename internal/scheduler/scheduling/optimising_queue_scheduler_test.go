@@ -256,7 +256,7 @@ func TestOptimisingQueueScheduler_Schedule(t *testing.T) {
 			require.NoError(t, err)
 
 			sctx := context.NewSchedulingContext(
-				testfixtures.TestPool,
+				poolConfig,
 				fairnessCostProvider,
 				rate.NewLimiter(
 					rate.Limit(tc.SchedulingConfig.MaximumSchedulingRate),
