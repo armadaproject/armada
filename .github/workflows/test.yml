@@ -19,7 +19,9 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22.12.0
+          # Node 26's localStorage shadows jsdom storage in Vitest 4.0.7.
+          node-version: '24'
+          check-latest: true
           cache: yarn
           cache-dependency-path: ./internal/lookoutui/yarn.lock
 
