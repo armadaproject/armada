@@ -292,6 +292,28 @@ var JobRunCancelled = &armadaevents.EventSequence_Event{
 	},
 }
 
+var JobRunStopRequested = &armadaevents.EventSequence_Event{
+	Created: testfixtures.BasetimeProto,
+	Event: &armadaevents.EventSequence_Event_JobRunStopRequested{
+		JobRunStopRequested: &armadaevents.JobRunStopRequested{
+			RunId:           RunId,
+			JobId:           JobId,
+			Cause:           armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+			PreemptingJobId: PreemptingJobId,
+		},
+	},
+}
+
+var JobRunStopped = &armadaevents.EventSequence_Event{
+	Created: testfixtures.BasetimeProto,
+	Event: &armadaevents.EventSequence_Event_JobRunStopped{
+		JobRunStopped: &armadaevents.JobRunStopped{
+			RunId: RunId,
+			JobId: JobId,
+		},
+	},
+}
+
 var JobRunCancelledWithReason = &armadaevents.EventSequence_Event{
 	Created: testfixtures.BasetimeProto,
 	Event: &armadaevents.EventSequence_Event_JobRunCancelled{

@@ -18,10 +18,12 @@ import (
 	"github.com/armadaproject/armada/internal/common/armadacontext"
 	"github.com/armadaproject/armada/internal/common/ingest/metrics"
 	"github.com/armadaproject/armada/internal/common/ingest/testfixtures"
+	protoutil "github.com/armadaproject/armada/internal/common/proto"
 	armadaslices "github.com/armadaproject/armada/internal/common/slices"
 	"github.com/armadaproject/armada/internal/common/util"
 	schedulerdb "github.com/armadaproject/armada/internal/scheduler/database"
 	"github.com/armadaproject/armada/internal/scheduler/schedulerobjects"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 	"github.com/armadaproject/armada/pkg/controlplaneevents"
 )
 
@@ -308,8 +310,8 @@ func TestWriteOps(t *testing.T) {
 				runIds[3]: &JobRunDetails{Queue: testQueueName, DbRun: &schedulerdb.Run{JobID: jobIds[3], RunID: runIds[3]}},
 			},
 			MarkRunsSucceeded{
-				runIds[0]: testfixtures.BaseTime,
-				runIds[1]: testfixtures.BaseTime.Add(time.Hour),
+				runIds[0]: {JobId: jobIds[0], Time: testfixtures.BaseTime},
+				runIds[1]: {JobId: jobIds[1], Time: testfixtures.BaseTime.Add(time.Hour)},
 			},
 		}},
 		"UpdateJobSchedulingInfo": {Ops: []DbOperation{
@@ -869,7 +871,7 @@ func assertOpSuccess(t *testing.T, schedulerDb *SchedulerDb, serials map[string]
 		for _, run := range runs {
 			if _, ok := expected[run.RunID]; ok {
 				assert.True(t, run.Succeeded)
-				assert.Equal(t, expected[run.RunID], run.TerminatedTimestamp.UTC())
+				assert.Equal(t, expected[run.RunID].Time, run.TerminatedTimestamp.UTC())
 				numChanged++
 			}
 		}
@@ -1950,4 +1952,114 @@ func TestInsertRuns_ReplayKeepsStopRequest(t *testing.T) {
 		return nil
 	})
 	assert.NoError(t, err)
+}
+
+func TestWriteDbOp_StopRequestAndEndTime(t *testing.T) {
+	first := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	second := first.Add(time.Minute)
+	preemption := protoutil.MustMarshall(&armadaevents.JobRunStopRequested{Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION})
+	cancellation := protoutil.MustMarshall(&armadaevents.JobRunStopRequested{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION})
+	tests := []struct {
+		name            string
+		ops             func(jobId, runId string) []DbOperation
+		expectedCause   armadaevents.StopCause
+		expectedEndTime *time.Time
+	}{
+		{
+			name: "a second stop request keeps the first",
+			ops: func(_, runId string) []DbOperation {
+				return []DbOperation{MarkRunsStopRequested{runId: preemption}, MarkRunsStopRequested{runId: cancellation}}
+			},
+			expectedCause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+		},
+		{
+			name: "a stop request for a terminated run is stored",
+			ops: func(_, runId string) []DbOperation {
+				return []DbOperation{MarkRunsSucceeded{runId: {Time: first}}, MarkRunsStopRequested{runId: preemption}}
+			},
+			expectedCause:   armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+			expectedEndTime: &first,
+		},
+		{
+			name: "a second stop time keeps the first",
+			ops: func(_, runId string) []DbOperation {
+				return []DbOperation{MarkRunsStopped{runId: {Time: first}}, MarkRunsStopped{runId: {Time: second}}}
+			},
+			expectedEndTime: &first,
+		},
+		{
+			name: "a failure after the stop keeps the stop time",
+			ops: func(_, runId string) []DbOperation {
+				return []DbOperation{MarkRunsStopped{runId: {Time: first}}, MarkRunsFailed{runId: &JobRunFailed{FailureTime: second}}}
+			},
+			expectedEndTime: &first,
+		},
+		{
+			name: "a success after the stop keeps the stop time",
+			ops: func(_, runId string) []DbOperation {
+				return []DbOperation{MarkRunsStopped{runId: {Time: first}}, MarkRunsSucceeded{runId: {Time: second}}}
+			},
+			expectedEndTime: &first,
+		},
+		{
+			name: "a cancellation after the stop keeps the stop time",
+			ops: func(jobId, runId string) []DbOperation {
+				return []DbOperation{MarkRunsStopped{runId: {Time: first}}, MarkJobsCancelled{jobId: second}}
+			},
+			expectedEndTime: &first,
+		},
+		{
+			name: "a job cancellation after a success keeps the success time",
+			ops: func(jobId, runId string) []DbOperation {
+				return []DbOperation{MarkRunsSucceeded{runId: {Time: first}}, MarkJobsCancelled{jobId: second}}
+			},
+			expectedEndTime: &first,
+		},
+		{
+			name: "a stop after a success keeps the success time",
+			ops: func(_, runId string) []DbOperation {
+				return []DbOperation{MarkRunsSucceeded{runId: {Time: first}}, MarkRunsStopped{runId: {Time: second}}}
+			},
+			expectedEndTime: &first,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			jobId := util.NewULID()
+			runId := uuid.NewString()
+			err := schedulerdb.WithTestDb(func(queries *schedulerdb.Queries, db *pgxpool.Pool) error {
+				schedulerDb := &SchedulerDb{db: db}
+				ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 10*time.Second)
+				defer cancel()
+
+				ops := []DbOperation{
+					addDefaultValues(InsertJobs{jobId: &JobInsertion{Job: &schedulerdb.Job{JobID: jobId, Queue: testQueueName, JobSet: "set1"}}}),
+					InsertRuns{runId: &JobRunDetails{Queue: testQueueName, DbRun: &schedulerdb.Run{JobID: jobId, RunID: runId, JobSet: "set1"}}},
+				}
+				for _, op := range append(ops, tc.ops(jobId, runId)...) {
+					require.NoError(t, pgx.BeginTxFunc(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) error {
+						return schedulerDb.WriteDbOp(ctx, tx, op)
+					}))
+				}
+
+				runs, err := queries.SelectNewRunsForJobs(ctx, schedulerdb.SelectNewRunsForJobsParams{JobIds: []string{jobId}})
+				require.NoError(t, err)
+				require.Len(t, runs, 1)
+				cause := armadaevents.StopCause_STOP_CAUSE_UNSPECIFIED
+				if runs[0].StopRequest != nil {
+					stopRequest := &armadaevents.JobRunStopRequested{}
+					require.NoError(t, proto.Unmarshal(runs[0].StopRequest, stopRequest))
+					cause = stopRequest.Cause
+				}
+				assert.Equal(t, tc.expectedCause, cause)
+				if tc.expectedEndTime == nil {
+					assert.Nil(t, runs[0].TerminatedTimestamp)
+				} else if assert.NotNil(t, runs[0].TerminatedTimestamp) {
+					assert.Equal(t, tc.expectedEndTime.UTC(), runs[0].TerminatedTimestamp.UTC())
+				}
+				return nil
+			})
+			assert.NoError(t, err)
+		})
+	}
 }

@@ -38,7 +38,7 @@ This is the detailed local-development reference. The [published developer guide
 Want to quickly get Armada running and test it? Install the [prerequisites](#pre-requisites) and then run:
 
 ```bash
-mage dev:full && mage testsuite
+mage dev:integration && mage dev:integrationTests
 ```
 
 To get the UI running, run:
@@ -146,16 +146,16 @@ For visible or API-interaction changes, also follow the UI README's [browser dev
 
 ### Full-stack integration tests
 
-Use the containerized full stack for the Mage integration route. Install the [stack prerequisites](#pre-requisites) and tools in [`tools.yaml`](../tools.yaml); `mage checkDeps` checks tool availability. You also need a running Docker daemon, module/image access, free ports and enough disk and memory for image builds and a Kind cluster. See [full Compose](../_local/compose/full.yaml) and [Kind configuration](../_local/kind/cluster.yaml) for resources and ports.
+Use the containerized full stack and Docker Compose 2.22 or later for the CI integration route. Install the [stack prerequisites](#pre-requisites) and tools in [`tools.yaml`](../tools.yaml); `mage checkDeps` checks tool availability. You also need a running Docker daemon, module/image access, free ports and enough disk and memory for image builds and a Kind cluster. See [full Compose](../_local/compose/full.yaml) and [Kind configuration](../_local/kind/cluster.yaml) for resources and ports.
 
 ```bash
-mage dev:full
-mage -v testsuite
+time mage -v dev:integration
+time mage -v dev:integrationTests
 # After validation, tear down your disposable full stack:
 mage dev:fullDown
 ```
 
-`dev:full` builds and starts the containerized stack and prepares the `armada-test` Kind cluster. `testsuite` waits for that stack; it does not start it. Its [readiness check](../magefiles/ci.go) is specific to the full-stack Compose setup, so this command is not a generic check for the Goreman or fake-executor setup. It submits jobs to a real executor and runs the configured YAML integration suites; it does not cover all Go, UI or language-client tests.
+`dev:integration` builds and starts the containerized stack and prepares the `armada-test` Kind cluster and the host test binaries. `dev:integrationTests` waits for the stack and runs the configured YAML suites against a real executor. Its [readiness check](../magefiles/ci.go) requires the full Compose stack. For older Compose versions that support `up --wait`, use `mage dev:full` followed by `mage -v testsuite`. For a local performance comparison, start with a fresh disposable stack on each revision, keep the image and Go caches equally warm, and compare the sum of the two timings.
 
 `dev:fullDown` removes the full stack's volumes and deletes `armada-test`. Use it only for your disposable environment. Built images, generated kubeconfigs and test reports are separate artifacts; teardown is not general cache cleanup.
 
@@ -205,7 +205,7 @@ For the layout of the `_local` directory itself, see [_local/README.md](https://
 
 **Note:** API generation includes Go, gateway and Swagger outputs. Follow [Regenerating code and API clients](./developer/generation.md) for editable sources, commands and outputs, including SQL and downstream clients.
 
-We use `mage dev:full` to test the CI pipeline. You should therefore use it to test changes to the core components of Armada.
+To run the same full-stack tests as CI, follow [Full-stack integration tests](#full-stack-integration-tests).
 
 ### Authentication (auth profile)
 
@@ -288,7 +288,7 @@ For the standard profile, run `./bin/goreman run status` in a second terminal to
 
 ### Testing if the local dev stack is working
 
-For the containerized full stack, follow [Full-stack integration tests](#full-stack-integration-tests). `mage testsuite` runs the configured YAML integration suites after `mage dev:full`; it does not cover all Go, UI or language-client tests. Use [Validating changes](#validating-changes) to select those checks.
+For the containerized full stack, follow [Full-stack integration tests](#full-stack-integration-tests). Use [Validating changes](#validating-changes) to select those checks.
 
 To run only the basic YAML cases against a suitably configured real-executor stack, ensure the CLI configuration targets your local test stack before running either command:
 
