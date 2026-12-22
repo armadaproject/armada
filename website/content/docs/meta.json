@@ -8,6 +8,7 @@
     "priority-and-preemption",
     "interactive-jobs-and-services",
     "gang-jobs",
+    "when-jobs-fail",
     "failure-categories",
     "retry_policies",
     "clients",
