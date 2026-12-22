@@ -16,13 +16,12 @@ kubernetes:
   taintCategorisation:
     categoriseUnknownTaints: false
     wellKnownTaints:
-      keys: []
+      keys:
+        - node-tests
       admin:
         - category: platform
           keys:
             - example.com/k8s-test
-  toleratedTaints:
-    - node-tests
   trackedNodeLabels:
     - armadaproject.io/node-pool
   pendingPodChecks:

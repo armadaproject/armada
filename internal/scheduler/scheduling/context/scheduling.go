@@ -83,6 +83,8 @@ type SchedulingContext struct {
 	TotalNewJobSchedulingTime time.Duration
 	// QueueHierarchy defines the queue hierarchy for this Pool. nil if no hierarchy is set.
 	QueueHierarchy *queueHierarchyNode
+	// QueueHierarchyShares is set by UpdateFairShares. nil if no hierarchy is set.
+	QueueHierarchyShares []QueueHierarchyShare
 }
 
 func NewSchedulingContext(
@@ -267,12 +269,15 @@ func (sctx *SchedulingContext) UpdateFairShares() {
 	var queueInfos []*queueInfo
 	// TODO we'll want to merge these code paths eventually
 	if sctx.QueueHierarchy != nil {
-		queueInfos = sctx.updateFairSharesViaHierarchy(sctx.QueueSchedulingContexts)
+		hierarchy := sctx.updateFairSharesViaHierarchy(sctx.QueueSchedulingContexts)
+		sctx.QueueHierarchyShares = hierarchy.toQueueHierarchyShares()
+		queueInfos = hierarchy.toQueueInfos()
 	} else {
 		queueInfos = sctx.updateFairShares(sctx.QueueSchedulingContexts)
 	}
 	for _, q := range queueInfos {
 		qtx := sctx.QueueSchedulingContexts[q.queueName]
+		qtx.Weight = q.weight
 		qtx.FairShare = q.fairShare
 		qtx.DemandCappedAdjustedFairShare = armadaslices.Sum(maps.Values(q.demandCappedAdjustedFairShareByPriorityClassLevel))
 		qtx.UncappedAdjustedFairShare = q.uncappedAdjustedFairShare
@@ -364,8 +369,7 @@ func (sctx *SchedulingContext) defaultQueueInfoWithHierarchy(
 		if _, ok := hierarchyNode.shareOverrides[name]; childNode.isQueue && !ok {
 			qctx, ok := qctxs[name]
 			if !ok {
-				// Can safely continue with 0 share for queue, since it doesn't exist
-				log.Warnf("Queue %s defined in hierarchy for pool %s, but has no queue context", name, sctx.Pool)
+				// Can safely continue with 0 share for queue, since it doesn't have a context
 				continue
 			}
 			queuesWithNoShareOverride[name] = qctx.Weight
@@ -398,7 +402,7 @@ func (sctx *SchedulingContext) defaultQueueInfoWithHierarchy(
 		if _, ok := qctxs[name]; !ok && childNode.isQueue {
 			// We want to exclude queues that are defined in the hierarchy but don't have a queue definition
 			// - This can happen if a queue was deleted and the hierarchy was not subsequently updated
-			log.Warnf("Queue %s defined in hierarchy for pool %s, but has no queue context", name, sctx.Pool)
+			// - OR if a queue is inactive/has no demand
 			continue
 		}
 		node.children[sctx.defaultQueueInfoWithHierarchy(qctxs, childNode, distinctQueuesInHierarchy, priorityClassLevels, remainingShare*share)] = share
@@ -464,11 +468,11 @@ func (sctx *SchedulingContext) defaultQueueInfoWithHierarchy(
 	return node
 }
 
-func (sctx *SchedulingContext) updateFairSharesViaHierarchy(qctxs map[string]*QueueSchedulingContext) []*queueInfo {
+func (sctx *SchedulingContext) updateFairSharesViaHierarchy(qctxs map[string]*QueueSchedulingContext) *queueInfoWithHierarchy {
 	priorityClassLevels := sctx.distinctPriorityClassLevelsDescending()
 	hierarchy := sctx.defaultQueueInfoWithHierarchy(qctxs, sctx.QueueHierarchy, sctx.QueueHierarchy.distinctQueues(), priorityClassLevels, 1.0)
 	hierarchy.updateFairShares(priorityClassLevels)
-	return hierarchy.toQueueInfos(qctxs)
+	return hierarchy
 }
 
 // UpdateFairShares updates FairShare/DemandCappedAdjustedFairShare/UncappedAdjustedFairShare for every

@@ -442,6 +442,26 @@ func TestValidate_QueueHierarchy(t *testing.T) {
 			},
 			wantErr: duplicateChildName,
 		},
+		"default group named after its pool": {
+			change: func(h *HierarchicalQueuesConfig) {
+				h.DefaultGroup = "pool-b"
+				h.Hierarchy.Groups["pool-b"] = QueueHierarchyGroup{}
+				h.Hierarchy.Shares["pool-b"] = 0.1
+			},
+			wantErr: groupNamedAfterPool,
+		},
+		"nested group named after its pool": {
+			change: func(h *HierarchicalQueuesConfig) {
+				h.Hierarchy.Groups["other"] = QueueHierarchyGroup{
+					Shares: map[string]float64{"POOL-B": 1},
+					Groups: map[string]QueueHierarchyGroup{"POOL-B": {}},
+				}
+			},
+			wantErr: groupNamedAfterPool,
+		},
+		"queue may be named after its pool": {
+			change: func(h *HierarchicalQueuesConfig) { h.Hierarchy.Queues = []string{"pool-b"} },
+		},
 		"group name repeated in different branches": {
 			change: func(h *HierarchicalQueuesConfig) {
 				h.Hierarchy.Groups["other"] = QueueHierarchyGroup{
@@ -480,6 +500,14 @@ func TestValidate_QueueHierarchy(t *testing.T) {
 		"default group must not be a queue": {
 			change:  func(h *HierarchicalQueuesConfig) { h.DefaultGroup = "root-queue" },
 			wantErr: invalidDefaultGroup,
+		},
+		"zero group share": {
+			change:  func(h *HierarchicalQueuesConfig) { h.Hierarchy.Shares["team"] = 0 },
+			wantErr: invalidHierarchyShare,
+		},
+		"zero queue share override": {
+			change:  func(h *HierarchicalQueuesConfig) { h.Hierarchy.Groups["team"].Shares["queue-a"] = 0 },
+			wantErr: invalidHierarchyShare,
 		},
 		"negative share": {
 			change:  func(h *HierarchicalQueuesConfig) { h.Hierarchy.Shares["team"] = -0.1 },

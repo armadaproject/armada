@@ -194,10 +194,7 @@ func (Dev) Integration() error {
 // IntegrationTests runs the integration suite using the tools built by Integration.
 func (Dev) IntegrationTests() error {
 	started := time.Now()
-	mg.Deps(CheckSchedulerReady)
-	if err := verifyArmadaCanSubmit(integrationCLI("armadactl")); err != nil {
-		return err
-	}
+	prepareIntegrationSuite(integrationCLI("armadactl"))
 	fmt.Println("Time to prepare the integration test queues and verify readiness:", time.Since(started))
 	return runTestSuite(integrationCLI("testsuite"))
 }
