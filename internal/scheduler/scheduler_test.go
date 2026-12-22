@@ -2508,6 +2508,39 @@ func TestScheduler_TestSyncState(t *testing.T) {
 	}
 }
 
+func TestGenerateUpdateMessages_QueuedGangCancellation(t *testing.T) {
+	s := &Scheduler{
+		clock:           clock.NewFakeClock(time.Now()),
+		shortJobPenalty: scheduling.NewShortJobPenalty(nil),
+	}
+	gang := createNQueuedGangJob(3, "gang", 3)
+	for i, job := range gang {
+		gang[i] = job.WithValidated(true)
+	}
+	gang[0] = gang[0].WithCancelRequested(true)
+	txn := testfixtures.NewJobDbWithJobs(gang).WriteTxn()
+	defer txn.Abort()
+
+	// Only the targeted member appears in the incremental database update.
+	updatedJobs := []*jobdb.Job{gang[0]}
+	events, err := s.generateUpdateMessages(armadacontext.Background(), txn, updatedJobs, nil)
+	require.NoError(t, err)
+
+	for _, job := range gang {
+		updated := txn.GetById(job.Id())
+		assert.True(t, updated.Cancelled(), "job %s should be cancelled", job.Id())
+		assert.False(t, updated.Queued(), "job %s should no longer be queued", job.Id())
+	}
+	var cancelledIDs []string
+	for _, seq := range events {
+		require.Len(t, seq.Events, 1)
+		cancelled := seq.Events[0].GetCancelledJob()
+		require.NotNil(t, cancelled)
+		cancelledIDs = append(cancelledIDs, cancelled.JobId)
+	}
+	require.ElementsMatch(t, []string{gang[0].Id(), gang[1].Id(), gang[2].Id()}, cancelledIDs)
+}
+
 func TestSubmitCheck_InvalidGangResource(t *testing.T) {
 	testClock := clock.NewFakeClock(time.Now())
 	s := &Scheduler{
