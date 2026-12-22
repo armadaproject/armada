@@ -223,6 +223,7 @@ func setupExecutorApiComponents(
 
 	submitter := job.NewSubmitter(
 		clusterContext,
+		jobRunState,
 		config.Kubernetes.PodDefaults,
 		config.Application.SubmitConcurrencyLimit,
 		config.Kubernetes.FatalPodSubmissionErrors,
@@ -245,7 +246,6 @@ func setupExecutorApiComponents(
 	}
 
 	leaseRequester := service.NewJobLeaseRequester(executorApiClient, clusterContext)
-	removeRunProcessor := processors.NewRemoveRunProcessor(clusterContext, jobRunState, eventReporter, debugRenderer)
 
 	jobRequester := service.NewJobRequester(
 		clusterContext,
@@ -279,6 +279,7 @@ func setupExecutorApiComponents(
 	if err != nil {
 		ctx.Fatalf("Failed to create pod issue service: %s", err)
 	}
+	removeRunProcessor := processors.NewRemoveRunProcessor(clusterContext, jobRunState, eventReporter, debugRenderer, podIssueService)
 
 	jobStateReporter, err := service.NewJobStateReporter(
 		clusterContext,

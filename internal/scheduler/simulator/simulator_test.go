@@ -58,6 +58,33 @@ func TestSimulatorCycleReportUsesSimulatedTime(t *testing.T) {
 	require.Positive(t, capture.cycles)
 }
 
+func TestSimulatorDefaultHierarchy(t *testing.T) {
+	spec := &ClusterSpec{Clusters: []*Cluster{
+		{Name: "cluster-a", Pool: "default", NodeTemplates: []*NodeTemplate{NodeTemplate32Cpu(1)}},
+		{Name: "cluster-b", Pool: "other", NodeTemplates: []*NodeTemplate{NodeTemplate32Cpu(1)}},
+	}}
+	config := DefaultSchedulingConfig(spec)
+	for _, pool := range config.Pools {
+		require.NotEqual(t, pool.Name, pool.ExperimentalHierarchicalQueues.DefaultGroup)
+	}
+	checked := false
+	capture := &timestampSink{check: func(_ time.Time, result *scheduling.SchedulingResult) {
+		ctx := result.SchedulingContext
+		require.NotNil(t, ctx.QueueHierarchy)
+		if q := ctx.QueueSchedulingContexts["unlisted"]; q != nil {
+			require.Equal(t, 1.0, q.FairShare)
+			checked = true
+		}
+	}}
+	workload := &WorkloadSpec{Queues: []*Queue{
+		WithJobTemplatesQueue(&Queue{Name: "unlisted", Weight: 1}, JobTemplate1Cpu(1, "default-group", testfixtures.TestDefaultPriorityClass)),
+	}}
+	sim, err := NewSimulator(spec, workload, config, false, 5, 10, capture)
+	require.NoError(t, err)
+	require.NoError(t, sim.Run(armadacontext.Background()))
+	require.True(t, checked)
+}
+
 func TestSimulator(t *testing.T) {
 	enableFastForward := false
 	schedulerCyclePeriodSeconds := 10
