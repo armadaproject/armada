@@ -1,0 +1,173 @@
+---
+title: 'When jobs fail or do not start'
+description: 'Find out why a job stays in Queued or Pending, or why it failed, and learn which failures Armada retries.'
+---
+
+This page answers two questions: **why does my job not start?** and **why did my job fail?** It also explains which failures Armada retries.
+
+## Before you start
+
+You need the ID of the job and the name of its queue. Armada prints the job ID when you submit the job. The ID is also in each `armadactl watch` line and in Lookout.
+
+Values in angle brackets, such as `<job-id>`, are placeholders. Replace the full placeholder, **including the brackets**. For example, `armada-<job-id>-0` becomes `armada-01m3...-0`. If you keep the brackets, your shell shows `no such file or directory`.
+
+## Find out what happened
+
+Start here for any job:
+
+| To see                              | Use                                                                | What it shows                                                                                                                             |
+| ----------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| The history of the job              | `armadactl watch <queue> <job-set>`                                | Each change of state. If the job failed, a `Job failed:` line gives the reason. Press Ctrl-C to stop.                                     |
+| The result of the job               | Lookout: open the job, then select **Result**                      | The error message, the exit code, and the node and times of each run.                                                                     |
+| Why the job is not scheduled        | `armadactl get job-report <job-id>`                                | The most recent decision of the scheduler about this job.                                                                                 |
+| How the scheduler treats your queue | `armadactl get queue-report <queue>`                               | What the scheduler last did for the queue, and the resources that the queue has.                                                          |
+| More detail                         | `armadactl get scheduling-report -v`                               | The full report for the latest scheduling round. For more detail, use `-vvv`.                                                             |
+| The type of failure                 | Lookout: the **Failure Category** column, or the run in **Result** | A short label, such as `oom` or `user_error`. Your platform team defines most labels. See [Failure categories](/docs/failure-categories). |
+
+## The job stays Queued
+
+Run this command:
+
+```bash
+armadactl get job-report <job-id>
+```
+
+The report has one section for each pool. Look for the `UnschedulableReason` line:
+
+```text title="Output"
+default:
+ Most recent scheduling round that affected job 01m3...:
+  Time:                2026-10-08 18:36:58.845749424 +0000 UTC
+  Job ID:              01m3...
+  UnschedulableReason: resource limit exceeded
+```
+
+In this example, the pool is `default` and the reason is `resource limit exceeded`. Find your reason in this table:
+
+| The report shows                                                                                           | What it means                                                                                                                                                  | What to do                                                                                                                                                                        |
+| ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `job does not fit on any node`, or for a gang, `unable to schedule gang since minimum cardinality not met` | No node has enough free resources for the job, or for all the members of the gang, now. On a shared cluster, jobs from other queues often use these resources. | Wait. Armada tries again in each scheduling round. To start sooner, request fewer resources.                                                                                      |
+| `resource limit exceeded`                                                                                  | With this job, your queue would use more than its limit for this priority class. The default limit is the full pool.                                           | Wait for your running jobs to finish. If the job is urgent, see [Priority and preemption](/docs/priority-and-preemption).                                                         |
+| `queue cordoned`                                                                                           | The queue is cordoned. Armada does not start new jobs from a cordoned queue.                                                                                   | Ask your platform team to uncordon the queue.                                                                                                                                     |
+| `uniformity label <label> is not indexed`                                                                  | A gang uses a node label that is not enabled.                                                                                                                  | Remove the `armadaproject.io/gangNodeUniformityLabel` annotation, or ask your platform team to enable the label. See [Gang jobs: Operator setup](/docs/gang-jobs#operator-setup). |
+| `Most recent scheduling round that affected job <job-id>: none`                                            | The scheduler did not examine the job in the latest round.                                                                                                     | Do the checks below this table.                                                                                                                                                   |
+
+If the report shows `none`, do these checks:
+
+1. **Is the queue cordoned?** Run `armadactl get queues --only-cordoned`. If your queue is in the list, ask your platform team to uncordon it. The report can show `none` instead of `queue cordoned`.
+2. **Is the job part of a gang?** Armada waits until you submit all the members. A `gangId` that you used before also causes this problem. See [Gang jobs](/docs/gang-jobs#troubleshooting).
+3. **Did you submit the job a moment ago?** Wait one minute, then run the command again.
+
+If your jobs often wait for a long time, run `armadactl get queue-report <queue>` to see the resources that your queue has. Your platform team sets the priority factor of the queue, which controls its share.
+
+## The job stays Pending
+
+Pending means that Armada selected a node and Kubernetes created the pod, but the containers do not run yet. Usually, the node is pulling the image.
+
+To see what the pod waits for, run this command:
+
+```bash
+kubectl get events -n <namespace>
+```
+
+If you do not have `kubectl` access, ask your platform team.
+
+Armada does not let a job stay Pending without a limit. With the default settings:
+
+- **The image name is not valid:** the job fails immediately.
+- **The image does not exist, or the node cannot pull it:** the job fails 90 to 100 seconds after the last change of the pod's status.
+- **The image pull is slow:** Armada stops the pod after 15 minutes and tries again.
+- **The init containers are slow:** the job fails if they do not finish in 5 minutes. Armada does not try again, unless a retry policy tells it to.
+- **Other causes:** Armada stops the pod after 5 minutes and tries again.
+
+If the pod does not start, the `Job failed:` line shows one of these messages:
+
+| `Job failed:` shows                                                                                                              | What it means                                                                                                                                             | What to do                                                                                              |
+| -------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `Unable to start pod - encountered an unrecoverable problem.` and then `Failed to pull image ...`                                | The image does not exist, or the node cannot pull it.                                                                                                     | Correct the image name and tag. For a private image, make sure that the job can pull from the registry. |
+| `Unable to start pod - encountered an unrecoverable problem.` and then `InvalidImageName`                                        | The format of the image name is not correct. For example, it starts with `https://`.                                                                      | Correct the image name, then submit the job again.                                                      |
+| `Unable to start pod - encountered an unrecoverable problem.` and then `Init containers did not complete within deadline of ...` | The init containers did not finish in time. The default limit is 5 minutes.                                                                               | Make the init containers faster, or ask your platform team to increase the limit.                       |
+| `Job has fail fast flag set - this job will no longer be retried`                                                                | The pod did not start. Armada did not try again, because the job has the annotation `armadaproject.io/failFast: "true"`. All gang jobs have this setting. | Read the text after `Final run error:`. Correct the cause, then submit the job again.                   |
+| `Job was attempted <n> times, and has been tried once on all nodes it can run on` or `Maximum number of attempts (<n>) reached`  | The pod did not start on any attempt, and Armada stopped trying.                                                                                          | Read the text after `Final run error:`. Lookout also shows the earlier runs in **Result**.              |
+
+## The job fails immediately
+
+These jobs fail one or two seconds after they enter the queue. They never run.
+
+| `Job failed:` shows                                                                                          | What it means                                                                                                   | What to do                                                                                                            |
+| ------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `job/gang requests resources (...) which exceeds the total limit of (...) for its queue/priority class`      | The job requests more than its queue can use in this priority class. The default limit is the full pool.        | Set the `requests` and `limits` of the job below the total limit in the message.                                      |
+| The same message, but the total limit does not include `cpu` or `memory`; or `Number of nodes in cluster: 0` | Armada started a short time ago and does not know the size of the cluster yet.                                  | Wait two minutes, then submit the job again. If you see the message again, tell your platform team.                   |
+| `Number of nodes in cluster: <n>`, and then `insufficient resources available`                               | No node is large enough for the job. The lines after `Excluded nodes:` give the reason for each group of nodes. | Decrease the `requests` and `limits` of the job. A `taint ... not tolerated` line for a control-plane node is normal. |
+| `cannot submit more jobs to gang than specified in gang cardinality`                                         | The gang has more members than its `gangCardinality`.                                                           | See [Gang jobs](/docs/gang-jobs#troubleshooting).                                                                     |
+
+This is an example of the second row. The total limit, after `exceeds the total limit of`, has no `cpu` and no `memory`:
+
+```text title="Output"
+Job failed: pool default:
+job/gang requests resources (memory=134217728,cpu=200m,ephemeral-storage=8589934592) which exceeds the total limit of (ephemeral-storage=9223372036854775807,nvidia.com/gpu=9223372036854775807) for its queue/priority class
+```
+
+**For platform teams:** the scheduler is ready when its metric `armada_cluster_capacity{resourceType="nodes"}` is more than 0. Its log also shows `Retrieved <n> executors`, where `<n>` is 1 or more.
+
+If you see an error when you **submit** the job, such as `container <name> has no resources specified`, see [Submitting jobs](/docs/submitting-jobs#troubleshooting).
+
+## The job fails while it runs
+
+| `Job failed:` shows                                                               | What it means                                                                                                 | What to do                                                                                                                                                                                       |
+| --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Container <name> failed with exit code <code> because Error:`                    | Your program stopped with an error.                                                                           | Read the logs of the job, as shown below this table. Correct the program, then submit the job again.                                                                                             |
+| `Container <name> failed with exit code 137 because OOMKilled:`                   | The container used more memory than its limit.                                                                | Increase the memory `requests` and `limits`, or use less memory. A retry policy {/* LINK: restore "[retry policy](/docs/retry-policies)" when that page merges */} can add memory automatically. |
+| `Pod was active on the node longer than the specified deadline`                   | The job ran for longer than its `activeDeadlineSeconds`.                                                      | Increase the deadline, or make the job faster.                                                                                                                                                   |
+| `The node was low on resource: ...` (for example `memory` or `ephemeral-storage`) | Kubernetes evicted the pod, because its node did not have enough memory or disk space.                        | Submit the job again. If this occurs often, tell your platform team.                                                                                                                             |
+| `Pod ephemeral local storage usage exceeds the total limit of containers ...`     | Kubernetes evicted the pod, because the job used more disk space than its limit.                              | Increase the `ephemeral-storage` `requests` and `limits`, or write less data to the local disk.                                                                                                  |
+| `Pod is unexpectedly missing in Kubernetes`                                       | The pod is no longer on the cluster. For example, its node was lost.                                          | Submit the job again. If this occurs often, tell your platform team.                                                                                                                             |
+| `Pod was unexpectedly deleted`                                                    | Something other than Armada deleted the pod. For example, a person drained the node or used `kubectl delete`. | Submit the job again. If you do not know who deleted the pod, ask your platform team.                                                                                                            |
+| `Lease expired`                                                                   | Armada lost contact with the cluster that ran the job.                                                        | Tell your platform team, then submit the job again.                                                                                                                                              |
+| `Retry policy: ...` or `Lease expired and not retried by policy: ...`             | A retry policy decided not to run the job again. For example, the job used all its retries.                   | Lookout shows the error of each run in **Result**. See Retry policies. {/* LINK: restore "[Retry policies](/docs/retry-policies#troubleshooting)" when that page merges */}                      |
+| `Preempted by ...`                                                                | Armada or a person stopped the job, usually to give its resources to other work.                              | See [Priority and preemption](/docs/priority-and-preemption).                                                                                                                                    |
+
+### Read the logs
+
+On a laptop install, run this command:
+
+```bash
+kubectl --context kind-armada logs -n <namespace> armada-<job-id>-0
+```
+
+For a failed job, `armadactl watch` can print a similar command with `--context Cluster1`. On a laptop install, replace `Cluster1` with `kind-armada`.
+
+On a team installation, open the job in Lookout and select **Logs**.
+
+**Read the logs soon after the job fails.** With the default settings, Armada deletes a failed pod after about 10 minutes, and Kubernetes then deletes its logs. Some failure categories delete the pod immediately. Lookout keeps the state, the error message and the exit code of the job.
+
+## What Armada retries
+
+| What happened                                                                               | Does Armada retry the job?                                                                                                                                                                                             |
+| ------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The pod did not start, but the cause can be temporary. For example, the image pull is slow. | **Yes.** Armada puts the job back in the queue, and can use a different node. This is a **startup retry**. Armada does not do this for gang jobs, or for jobs with the annotation `armadaproject.io/failFast: "true"`. |
+| The image does not exist.                                                                   | **Not by default.** Another attempt does not help, because the image is still missing. Correct the image name, then submit the job again.                                                                              |
+| The init containers did not finish in time.                                                 | **Not by default.** Make the init containers faster, then submit the job again.                                                                                                                                        |
+| Your program stopped with an error, or used too much memory.                                | **Only if a retry policy {/* LINK: restore "[retry policy](/docs/retry-policies)" when that page merges */} tells it to.**                                                                                             |
+| Armada lost contact with the cluster.                                                       | **Only if a retry policy {/* LINK: restore "[retry policy](/docs/retry-policies)" when that page merges */} tells it to.**                                                                                             |
+| Armada or a person preempted the job.                                                       | **No.**                                                                                                                                                                                                                |
+
+### Automatic retries with retry policies
+
+Your platform team can create retry policies {/* LINK: restore "[retry policies](/docs/retry-policies)" when that page merges */} and attach them to queues. A policy can use the [category](/docs/failure-categories) of a failure to make its decision. For example, a policy can retry `oom` with 50% more memory, and never retry `user_error`.
+
+A retried job keeps its job ID and goes back to the queue. Lookout shows each run in **Result**.
+
+Retry policies are off by default. To see the policies of your queue, run `armadactl get queue <queue>` and look for `retryPolicies`. Your platform team can also set a default policy, which this command does not show.
+
+Retry policies do not apply to gang jobs, or to jobs with the annotation `armadaproject.io/failFast: "true"`.
+
+If your own tools read job events, a failed event with `retryable: true` is not the end of the job. See Retry policies. {/* LINK: restore "[Retry policies](/docs/retry-policies#dont-treat-every-failed-event-as-final)" when that page merges */}
+
+### Submit the job again
+
+If Armada does not retry the job, submit it again. To do this safely:
+
+- **Use the retries of your workflow tool.** For example, the `retries` setting of an Airflow {/* LINK: restore "[Airflow](/docs/airflow)" when that page merges */} task submits a failed job again.
+- **Use a new `clientId` for each new attempt.** If you use the `clientId` of the failed job, Armada can return the failed job and not start a new one. Use the same `clientId` only when you repeat the same request, for example after a network error. See [Submitting jobs](/docs/submitting-jobs#job-file-fields).
+- **Make sure that the job can run two times without problems.** For example, write the output to a new location each time.
