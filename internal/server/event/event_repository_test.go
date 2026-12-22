@@ -7,6 +7,7 @@ import (
 	"github.com/gogo/protobuf/proto"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/armadaproject/armada/internal/common/armadacontext"
 	"github.com/armadaproject/armada/internal/common/compress"
@@ -138,7 +139,7 @@ func TestRead(t *testing.T) {
 	ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 10*time.Second)
 	defer cancel()
 	withRedisEventRepository(ctx, func(r *RedisEventRepository) {
-		err := storeEvents(ctx, r, assigned, running)
+		err := storeEvents(ctx, r, testQueue, assigned, running)
 		assert.NoError(t, err)
 
 		// Fetch from beginning
@@ -163,7 +164,7 @@ func TestRead(t *testing.T) {
 		// JobRunSucceeded doesn't result in an api event, so expect:
 		// - No events
 		// - Last message Id to be non-nil
-		err = storeEvents(ctx, r, runSucceeded)
+		err = storeEvents(ctx, r, testQueue, runSucceeded)
 		assert.NoError(t, err)
 		offSetId, err := sequence.Parse(offset)
 		assert.NoError(t, err)
@@ -172,6 +173,38 @@ func TestRead(t *testing.T) {
 		assert.NotNil(t, lastMessageId)
 		assert.True(t, lastMessageId.IsAfter(offSetId))
 		assert.Equal(t, 0, len(events))
+	})
+}
+
+func TestReadEventsSeparatesQueuesWithSameJobSet(t *testing.T) {
+	ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 10*time.Second)
+	defer cancel()
+	withRedisEventRepository(ctx, func(r *RedisEventRepository) {
+		streams := []struct {
+			queue string
+			jobID string
+		}{
+			{testQueue, jobId},
+			{"other-queue", "01f3j0g1md4qx7z5qb148qnh4s"},
+		}
+		for _, stream := range streams {
+			event := &armadaevents.EventSequence_Event{
+				Created: baseTimeProto,
+				Event: &armadaevents.EventSequence_Event_JobSucceeded{
+					JobSucceeded: &armadaevents.JobSucceeded{JobId: stream.jobID},
+				},
+			}
+			require.NoError(t, storeEvents(ctx, r, stream.queue, event))
+		}
+
+		for _, stream := range streams {
+			t.Run(stream.queue, func(t *testing.T) {
+				events, _, err := r.ReadEvents(ctx, stream.queue, jobSetName, "", 500, time.Second)
+				require.NoError(t, err)
+				require.Len(t, events, 1)
+				assert.Equal(t, stream.jobID, events[0].GetMessage().GetSucceeded().GetJobId())
+			})
+		}
 	})
 }
 
@@ -185,7 +218,7 @@ func TestGetLastId(t *testing.T) {
 		assert.Equal(t, "0", retrievedLastId)
 
 		// Now create the stream and fetch the events to manually determine the last id
-		err = storeEvents(ctx, r, assigned, running)
+		err = storeEvents(ctx, r, testQueue, assigned, running)
 		assert.NoError(t, err)
 		events, _, err := r.ReadEvents(ctx, testQueue, jobSetName, "", 500, 1*time.Second)
 		assert.NoError(t, err)
@@ -206,7 +239,7 @@ func TestStreamExists(t *testing.T) {
 		assert.NoError(t, err)
 		assert.False(t, exists)
 
-		err = storeEvents(ctx, r, assigned, running)
+		err = storeEvents(ctx, r, testQueue, assigned, running)
 		assert.NoError(t, err)
 
 		exists, err = r.CheckStreamExists(ctx, testQueue, jobSetName)
@@ -235,7 +268,7 @@ func assertExpected(t *testing.T, actual []*api.EventStreamMessage, lastMessageI
 	assert.Equal(t, actual[len(actual)-1].Id, lastMessageId.String())
 }
 
-func storeEvents(ctx *armadacontext.Context, r *RedisEventRepository, events ...*armadaevents.EventSequence_Event) error {
+func storeEvents(ctx *armadacontext.Context, r *RedisEventRepository, queue string, events ...*armadaevents.EventSequence_Event) error {
 	// create an eventSequence
 	es := &armadaevents.EventSequence{Events: events}
 
@@ -252,12 +285,10 @@ func storeEvents(ctx *armadacontext.Context, r *RedisEventRepository, events ...
 		return err
 	}
 
-	r.db.XAdd(ctx, &redis.XAddArgs{
-		Stream: constants.EventStreamPrefix + testQueue + ":" + jobSetName,
+	return r.db.XAdd(ctx, &redis.XAddArgs{
+		Stream: constants.EventStreamPrefix + queue + ":" + jobSetName,
 		Values: map[string]interface{}{
 			dataKey: compressed,
 		},
-	})
-
-	return nil
+	}).Err()
 }
