@@ -719,11 +719,12 @@ func TestMarketDrivenPreemptingQueueScheduler(t *testing.T) {
 				)
 				require.NoError(t, err)
 				sctx := context.NewSchedulingContext(
-					testfixtures.TestPool,
+					*tc.SchedulingConfig.GetPoolConfig(testfixtures.TestPool),
 					fairnessCostProvider,
 					limiter,
 					nil,
 					totalResources,
+					tc.SchedulingConfig.PriorityClasses,
 				)
 				sctx.Started = schedulingStarted.Add(time.Duration(i) * schedulingInterval)
 
@@ -736,7 +737,7 @@ func TestMarketDrivenPreemptingQueueScheduler(t *testing.T) {
 						weight,
 						allocatedByQueueAndPriorityClass[queue],
 						queueDemand,
-						queueDemand,
+						demandAtDefaultPriorityClass(queueDemand),
 						internaltypes.ResourceList{},
 						limiterByQueue[queue],
 					)

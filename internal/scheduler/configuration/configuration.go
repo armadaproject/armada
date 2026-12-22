@@ -75,8 +75,9 @@ type Configuration struct {
 	// When exceeded, the scheduler stops considering new jobs and only
 	// attempts to reschedule evicted jobs for the remainder of the cycle.
 	//
-	// This ensures evicted jobs (which were preempted mid-simulation) get
-	// rescheduled before the cycle commits, while still bounding total cycle time.
+	// Evicted jobs are running jobs tentatively removed from their nodes; they
+	// become preempted only if not rescheduled. This timeout lets them be
+	// reconsidered before the cycle commits, while still bounding total cycle time.
 	//
 	// Set to 0 to disable (scheduler will schedule new jobs until hard timeout).
 	// Must be less than MaxSchedulingDuration when non-zero.
@@ -154,17 +155,13 @@ type HistogramConfig struct {
 	Count  int
 }
 
-// AggregateDemandConfig controls the rollout of the JobDb demand aggregates.
-// The Compare/Use pair is deliberately shared by all aggregate types (queued
-// demand now, running demand to follow) rather than split per type. When both
-// are off the JobDb skips aggregate maintenance entirely.
+// AggregateDemandConfig controls the rollout of a single JobDb aggregate.
 type AggregateDemandConfig struct {
-	// Compare derives demand both from the aggregates and by scanning jobs,
-	// and publishes any difference. The scan-derived value remains
-	// authoritative.
+	// Compare derives the aggregate-derived value alongside the scan and
+	// publishes any difference. The scan-derived value remains authoritative.
 	Compare bool
-	// Use sources queued demand from the aggregate instead of scanning jobs.
-	// Running jobs are still derived from the scan.
+	// Use sources the value from the aggregate instead of scanning jobs. When
+	// set (and Compare is off), the corresponding jobs are not fetched at all.
 	Use bool
 }
 
@@ -176,7 +173,7 @@ type AggregateDemandConfig struct {
 // Features:
 // 1. Queuing and fairly dividing resources between users.
 // 2. Fair preemption, including between jobs of equal priority to balance resource allocation.
-// 3. Gang scheduling, optional across clusters, and with lower and upper bounds on the number of jobs scheduled.
+// 3. Gang scheduling, optional across clusters: a gang's jobs are scheduled all together or not at all.
 //
 // Note that Armada still relies on kube-scheduler for binding of pods to nodes.
 // This is achieved by adding to each pod created by Armada a node selector that matches only the intended node.
@@ -205,8 +202,9 @@ type SchedulingConfig struct {
 	// When exceeded, the scheduler stops considering new jobs and only
 	// attempts to reschedule evicted jobs for the remainder of the cycle.
 	//
-	// This ensures evicted jobs (which were preempted mid-simulation) get
-	// rescheduled before the cycle commits, while still bounding total cycle time.
+	// Evicted jobs are running jobs tentatively removed from their nodes; they
+	// become preempted only if not rescheduled. This timeout lets them be
+	// reconsidered before the cycle commits, while still bounding total cycle time.
 	//
 	// Set to 0 to disable (scheduler will schedule new jobs until hard timeout).
 	// Must be less than MaxSchedulingDuration when non-zero.
@@ -215,17 +213,20 @@ type SchedulingConfig struct {
 	// When exceeded, the scheduler stops considering new jobs for that queue and only
 	// attempts to reschedule evicted jobs for the remainder of the cycle.
 	//
-	// This ensures evicted jobs (which were preempted mid-simulation) get
-	// rescheduled before the cycle commits, while still bounding total cycle time.
+	// Evicted jobs are running jobs tentatively removed from their nodes; they
+	// become preempted only if not rescheduled. This timeout lets them be
+	// reconsidered before the cycle commits, while still bounding total cycle time.
 	//
 	// Set to 0 to disable (scheduler will schedule new jobs until hard timeout).
 	// Must be less than MaxSchedulingDuration when non-zero.
 	MaxNewJobSchedulingDurationPerQueue time.Duration `validate:"omitempty,ltfield=MaxSchedulingDuration"`
 	// Set to true to enable scheduler assertions. This results in some performance loss.
 	EnableAssertions bool
-	// Experimental - controls the rollout of the JobDb demand aggregates.
-	// When both flags are off the aggregates are neither maintained nor read.
+	// Experimental - controls the rollout of the JobDb queued-jobs aggregate.
+	// Named AggregateDemand rather than QueuedAggregate for config compatibility.
 	ExperimentalAggregateDemand AggregateDemandConfig
+	// Experimental - controls the rollout of the JobDb running-jobs aggregate.
+	ExperimentalRunningAggregate AggregateDemandConfig
 	// If true, the scheduler tracks per-node pod capacity and refuses to schedule
 	// jobs onto nodes that have exhausted their pod limit.
 	RespectNodePodLimits bool
@@ -241,13 +242,14 @@ type SchedulingConfig struct {
 	//  such as where a job requires a fairshare and urgency preemption to fit
 	EnableUrgencyBeforeFairSharePreemptionOrdering bool
 	// ProtectedFractionOfFairShare sets the threshold for fair-share preemption.
-	// Queues at or below this fraction of their fair share are protected from preemption.
+	// Queues at or below this fraction of their adjusted fair share are protected.
+	// Queues above the threshold can have jobs preempted.
 	//
-	//   1.0 = Fair-share preemption disabled (default)
-	//   0.5 = Queues over 50% of fair share can have jobs preempted
-	//   0.1 = Aggressive - only queues under 10% of fair share are protected
+	//   1.0 = Protect queues at or below their adjusted fair share (the default in config/scheduler/config.yaml)
+	//   0.5 = Protect queues at or below 50% of their adjusted fair share
+	//   0.1 = Protect queues at or below 10% of their adjusted fair share
 	//
-	// This only affects fair-share preemption, not priority-based preemption.
+	// This only affects fair-share preemption, not urgency preemption.
 	// Can be overridden per-pool via Pools[].ProtectedFractionOfFairShare.
 	ProtectedFractionOfFairShare float64 `validate:"gte=0"`
 	// Armada adds a node selector term to every scheduled pod using this label with the node name as value.
@@ -260,14 +262,14 @@ type SchedulingConfig struct {
 	// in its scheduler before pods reach Kubernetes.
 	//
 	// Each class has two key fields:
-	//   - priority: Higher values are scheduled first and can preempt lower-priority jobs
-	//   - preemptible: If true, jobs can be evicted to rebalance resources across queues
+	//   - priority: Higher values are scheduled first and can preempt lower-priority preemptible jobs
+	//   - preemptible: If false, jobs are protected from preemption
 	//
 	// Example:
 	//   priorityClasses:
 	//     low:    { priority: 100,  preemptible: true }   # Can be preempted
 	//     medium: { priority: 500,  preemptible: true }   # Can be preempted, preempts "low"
-	//     high:   { priority: 1000, preemptible: false }  # Protected from fair-share preemption
+	//     high:   { priority: 1000, preemptible: false }  # Protected from preemption
 	PriorityClasses map[string]types.PriorityClass `validate:"dive"`
 	// DefaultPriorityClassName is assigned to jobs submitted without a priority class.
 	// Must match a key in PriorityClasses.
@@ -399,6 +401,12 @@ const (
 	WildCardWellKnownNodeTypeValue                      = "*"
 	InvalidAwayNodeTypeConditionOperatorErrorMessage    = "away node type condition has invalid operator; must be one of >, <, =="
 	PreemptionRateLimitWithMarketSchedulingErrorMessage = "preemption rate limit is not supported with market scheduling enabled on the same pool"
+	AwayPoolsWithCrossPoolSchedulingErrorMessage        = "awayPools is deprecated and cannot be set together with crossPoolScheduling"
+	CrossPoolSchedulingWithoutPoolsErrorMessage         = "crossPoolScheduling must list at least one pool"
+	CrossPoolSchedulingInvalidPoolErrorMessage          = "crossPoolScheduling pool must be listed once, and be a pool listed before this pool in scheduling.pools, so it is scheduled first"
+	CrossPoolSchedulingInvalidTolerationErrorMessage    = "crossPoolScheduling toleration must have a key, operator Exists (without a value) or Equal, effect NoSchedule, and no tolerationSeconds"
+	CrossPoolSchedulingWithoutEligibilityErrorMessage   = "crossPoolScheduling must list at least one eligibility rule"
+	CrossPoolSchedulingUnknownPriorityClassErrorMessage = "crossPoolScheduling eligibility rule refers to an unknown priority class"
 )
 
 // ResourceType represents a resource the scheduler indexes for efficient lookup.
@@ -428,9 +436,17 @@ type WellKnownNodeType struct {
 }
 
 type PoolConfig struct {
-	Name                         string `validate:"required"`
-	AwayPools                    []AwayPoolConfig
+	Name string `validate:"required"`
+	// Deprecated: use CrossPoolScheduling.
+	// Jobs of this pool may be scheduled onto the nodes of these pools, with no eligibility rules and no added tolerations.
+	AwayPools []AwayPoolConfig
+	// If set, eligible jobs of this pool may be scheduled onto the nodes of other pools in this pool's scheduling round.
+	// Unrelated to DisableAwayScheduling and priority class AwayNodeTypes, which control the separate "away" pass
+	// onto well-known node types after home placement fails.
+	CrossPoolScheduling          *CrossPoolSchedulingConfig
 	ProtectedFractionOfFairShare *float64
+	// Optional fair-share hierarchy for this pool.
+	ExperimentalHierarchicalQueues *HierarchicalQueuesConfig
 	// List of resource names, (e.g. "cpu" or "memory"), to consider when computing DominantResourceFairness costs.
 	// Dominant resource fairness is the algorithm used to assign a cost to jobs and queues.
 	DominantResourceFairnessResourcesToConsider  []DominantResourceFairnessResource
@@ -499,8 +515,12 @@ func (a *AwayPoolConfig) UnmarshalConfigString(text string) error {
 	return nil
 }
 
-// AwayPoolNames returns the names of the away pools configured for this pool.
-func (p PoolConfig) AwayPoolNames() []string {
+// GetCrossPoolSchedulingPools returns the pools whose nodes jobs of this pool may be scheduled onto,
+// from CrossPoolScheduling or the deprecated AwayPools.
+func (p PoolConfig) GetCrossPoolSchedulingPools() []string {
+	if p.CrossPoolScheduling != nil {
+		return p.CrossPoolScheduling.Pools
+	}
 	names := make([]string, len(p.AwayPools))
 	for i, ap := range p.AwayPools {
 		names[i] = ap.Name
@@ -508,9 +528,54 @@ func (p PoolConfig) AwayPoolNames() []string {
 	return names
 }
 
+// CrossPoolSchedulingConfig lets eligible jobs of a pool be scheduled onto the nodes of other pools.
+// The other pools' nodes are considered alongside the pool's own nodes, in the same pass of the pool's scheduling round.
+// The other pools are scheduled earlier in the round, and preempt these jobs ahead of their own jobs.
+// Jobs that are not eligible are never placed on the other pools' nodes.
+type CrossPoolSchedulingConfig struct {
+	// Pools whose nodes eligible jobs of this pool may be scheduled onto.
+	Pools []string
+	// Tolerations added to eligible jobs, so they can be scheduled onto the NoSchedule-tainted nodes of the other pools.
+	// They are added wherever the job is placed, including this pool's own nodes, and become part of the job's pod spec.
+	Tolerations []v1.Toleration
+	// A job is eligible if it matches at least one rule.
+	Eligibility []CrossPoolSchedulingEligibilityRule
+}
+
+// CrossPoolSchedulingEligibilityRule matches jobs that may be scheduled onto the nodes of other pools.
+// Non-preemptible jobs may be made eligible, but the other pools cannot preempt them to reclaim their nodes.
+type CrossPoolSchedulingEligibilityRule struct {
+	// Name of the priority class of the matching jobs.
+	PriorityClass string
+}
+
 type AwayPoolConfig struct {
 	// Name of the away pool.
 	Name string `validate:"required"`
+}
+
+type HierarchicalQueuesConfig struct {
+	Enabled bool
+	// DefaultGroup receives queues not named anywhere in the hierarchy. DefaultGroup must reference a child of the
+	// Hierarchy root.
+	DefaultGroup string
+	// Hierarchy is the root allocation group; its shares are fractions of the pool.
+	Hierarchy QueueHierarchyGroup
+}
+
+// QueueHierarchyGroup defines a group and how it divides its allocation.
+type QueueHierarchyGroup struct {
+	// Shares assigns fractions of this group's allocation to named subgroups or exact queues.
+	// All Groups must have an explicit share. Shares can be set for Queues, but this is optional.
+	Shares map[string]float64
+	// Queues lists every queue directly in this group, including those with an explicit share.
+	// Queues without an explicit share split the remaining allocation in proportion to their weights.
+	Queues []string
+	// Groups define subtrees which are allocated a fraction of this group's allocation, according to the share
+	// specified in Shares.
+	// The ",remain" tag decodes each key other than "shares" and "queues" as a subgroup.
+	// For example, a nested "team-a:" block becomes Groups["team-a"] without a "groups:" wrapper.
+	Groups map[string]QueueHierarchyGroup `mapstructure:",remain"`
 }
 
 type MarketSchedulingConfig struct {
@@ -539,6 +604,8 @@ type RunReconciliationConfig struct {
 
 type OptimiserConfig struct {
 	Enabled bool
+	// Allow gang preemption and retain preempted jobs where possible by moving the incoming gang.
+	AllowGangPreemption bool
 	// How often the optimiser should run, likely desirable to not run every scheduling round
 	Interval time.Duration
 	// How long the optimiser can run for before giving up

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -21,7 +22,11 @@ var (
 
 func TestGetPool_WhenNodeHasNodePoolLabel(t *testing.T) {
 	context := fakeContext.NewFakeClusterContext(testAppConfig, "kubernetes.io/hostname", nil)
-	nodeInfoService := NewKubernetesNodeInfoService(context, nodeTypeLabel, nodePoolLabel, reservedNodePoolSuffix, []string{"tolerated1", "tolerated2"})
+	nodeInfoService := NewKubernetesNodeInfoService(context,
+		nodeTypeLabel,
+		nodePoolLabel,
+		reservedNodePoolSuffix,
+		mustWellKnownTaints(t, configuration.WellKnownTaintsConfiguration{Keys: []string{"recognized1", "recognized2"}}))
 	node := createNodeWithTaints("node1")
 	node.Labels = map[string]string{nodePoolLabel: "example-node-pool"}
 
@@ -31,7 +36,11 @@ func TestGetPool_WhenNodeHasNodePoolLabel(t *testing.T) {
 
 func TestGetPool_WhenNodeDoesNotHaveNodePoolLabel(t *testing.T) {
 	context := fakeContext.NewFakeClusterContext(testAppConfig, "kubernetes.io/hostname", nil)
-	nodeInfoService := NewKubernetesNodeInfoService(context, nodeTypeLabel, nodePoolLabel, reservedNodePoolSuffix, []string{"tolerated1", "tolerated2"})
+	nodeInfoService := NewKubernetesNodeInfoService(context,
+		nodeTypeLabel,
+		nodePoolLabel,
+		reservedNodePoolSuffix,
+		mustWellKnownTaints(t, configuration.WellKnownTaintsConfiguration{Keys: []string{"recognized1", "recognized2"}}))
 	node := createNodeWithTaints("node1")
 
 	result := nodeInfoService.GetPool(node)
@@ -41,7 +50,11 @@ func TestGetPool_WhenNodeDoesNotHaveNodePoolLabel(t *testing.T) {
 
 func TestGetPool_WhenReservedNodeHasNodePoolLabel(t *testing.T) {
 	context := fakeContext.NewFakeClusterContext(testAppConfig, "kubernetes.io/hostname", nil)
-	nodeInfoService := NewKubernetesNodeInfoService(context, nodeTypeLabel, nodePoolLabel, reservedNodePoolSuffix, []string{"tolerated1", "tolerated2"})
+	nodeInfoService := NewKubernetesNodeInfoService(context,
+		nodeTypeLabel,
+		nodePoolLabel,
+		reservedNodePoolSuffix,
+		mustWellKnownTaints(t, configuration.WellKnownTaintsConfiguration{Keys: []string{"recognized1", "recognized2"}}))
 	node := createNodeWithTaints("node1", constants.ReservationTaintKey)
 	node.Labels = map[string]string{nodePoolLabel: "example-node-pool"}
 
@@ -51,7 +64,11 @@ func TestGetPool_WhenReservedNodeHasNodePoolLabel(t *testing.T) {
 
 func TestGetPool_WhenReservedNodeHasNodePoolLabel_SuffixDisabled(t *testing.T) {
 	context := fakeContext.NewFakeClusterContext(testAppConfig, "kubernetes.io/hostname", nil)
-	nodeInfoService := NewKubernetesNodeInfoService(context, nodeTypeLabel, nodePoolLabel, "", []string{"tolerated1", "tolerated2"})
+	nodeInfoService := NewKubernetesNodeInfoService(context,
+		nodeTypeLabel,
+		nodePoolLabel,
+		"",
+		mustWellKnownTaints(t, configuration.WellKnownTaintsConfiguration{Keys: []string{"recognized1", "recognized2"}}))
 	node := createNodeWithTaints("node1", constants.ReservationTaintKey)
 	node.Labels = map[string]string{nodePoolLabel: "example-node-pool"}
 
@@ -61,7 +78,11 @@ func TestGetPool_WhenReservedNodeHasNodePoolLabel_SuffixDisabled(t *testing.T) {
 
 func TestGetType_WhenNodeHasNoTaint(t *testing.T) {
 	context := fakeContext.NewFakeClusterContext(testAppConfig, "kubernetes.io/hostname", nil)
-	nodeInfoService := NewKubernetesNodeInfoService(context, nodeTypeLabel, nodePoolLabel, reservedNodePoolSuffix, []string{"tolerated1", "tolerated2"})
+	nodeInfoService := NewKubernetesNodeInfoService(context,
+		nodeTypeLabel,
+		nodePoolLabel,
+		reservedNodePoolSuffix,
+		mustWellKnownTaints(t, configuration.WellKnownTaintsConfiguration{Keys: []string{"recognized1", "recognized2"}}))
 	node := createNodeWithTaints("node1")
 
 	result := nodeInfoService.GetType(node)
@@ -70,63 +91,83 @@ func TestGetType_WhenNodeHasNoTaint(t *testing.T) {
 
 func TestGetType_WhenNodeHasNodeTypeLabel(t *testing.T) {
 	context := fakeContext.NewFakeClusterContext(testAppConfig, "kubernetes.io/hostname", nil)
-	nodeInfoService := NewKubernetesNodeInfoService(context, nodeTypeLabel, nodePoolLabel, reservedNodePoolSuffix, []string{"tolerated1", "tolerated2"})
+	nodeInfoService := NewKubernetesNodeInfoService(context,
+		nodeTypeLabel,
+		nodePoolLabel,
+		reservedNodePoolSuffix,
+		mustWellKnownTaints(t, configuration.WellKnownTaintsConfiguration{Keys: []string{"recognized1", "recognized2"}}))
 
-	node := createNodeWithTaints("node1", "tolerated1")
+	node := createNodeWithTaints("node1", "recognized1")
 	node.Labels = map[string]string{nodeTypeLabel: "example-node-type"}
 
 	result := nodeInfoService.GetType(node)
 	assert.Equal(t, result, "example-node-type")
 }
 
-func TestGetType_WhenNodeHasUntoleratedTaint(t *testing.T) {
+func TestGetType_WhenNodeHasUnknownTaint(t *testing.T) {
 	context := fakeContext.NewFakeClusterContext(testAppConfig, "kubernetes.io/hostname", nil)
-	nodeInfoService := NewKubernetesNodeInfoService(context, nodeTypeLabel, nodePoolLabel, reservedNodePoolSuffix, []string{"tolerated1", "tolerated2"})
-	node := createNodeWithTaints("node1", "untolerated")
+	nodeInfoService := NewKubernetesNodeInfoService(context,
+		nodeTypeLabel,
+		nodePoolLabel,
+		reservedNodePoolSuffix,
+		mustWellKnownTaints(t, configuration.WellKnownTaintsConfiguration{Keys: []string{"recognized1", "recognized2"}}))
+	node := createNodeWithTaints("node1", "unknown")
 
 	result := nodeInfoService.GetType(node)
 	assert.Equal(t, result, defaultNodeType)
 }
 
-func TestGetType_WhenNodeHasToleratedTaint(t *testing.T) {
+func TestGetType_WhenNodeHasOneOrMoreWellKnownTaints(t *testing.T) {
 	context := fakeContext.NewFakeClusterContext(testAppConfig, "kubernetes.io/hostname", nil)
-	nodeInfoService := NewKubernetesNodeInfoService(context, nodeTypeLabel, nodePoolLabel, reservedNodePoolSuffix, []string{"tolerated1", "tolerated2"})
+	nodeInfoService := NewKubernetesNodeInfoService(context,
+		nodeTypeLabel,
+		nodePoolLabel,
+		reservedNodePoolSuffix,
+		mustWellKnownTaints(t, configuration.WellKnownTaintsConfiguration{Keys: []string{"recognized1", "recognized2"}}))
 
-	node := createNodeWithTaints("node1", "tolerated1")
+	node := createNodeWithTaints("node1", "recognized1")
 	result := nodeInfoService.GetType(node)
-	assert.Equal(t, result, "tolerated1")
+	assert.Equal(t, result, "recognized1")
 
-	node = createNodeWithTaints("node1", "tolerated1", "tolerated2")
+	node = createNodeWithTaints("node1", "recognized1", "recognized2")
 	result = nodeInfoService.GetType(node)
-	assert.Equal(t, result, "tolerated1,tolerated2")
+	assert.Equal(t, result, "recognized1,recognized2")
 }
 
-func TestGetType_WhenSomeNodeTaintsTolerated(t *testing.T) {
+func TestGetType_WhenSomeNodeTaintsAreWellKnown(t *testing.T) {
 	context := fakeContext.NewFakeClusterContext(testAppConfig, "kubernetes.io/hostname", nil)
-	nodeInfoService := NewKubernetesNodeInfoService(context, nodeTypeLabel, nodePoolLabel, reservedNodePoolSuffix, []string{"tolerated1", "tolerated2"})
+	nodeInfoService := NewKubernetesNodeInfoService(context,
+		nodeTypeLabel,
+		nodePoolLabel,
+		reservedNodePoolSuffix,
+		mustWellKnownTaints(t, configuration.WellKnownTaintsConfiguration{Keys: []string{"recognized1", "recognized2"}}))
 
-	node := createNodeWithTaints("node1", "tolerated1", "untolerated")
+	node := createNodeWithTaints("node1", "recognized1", "unknown")
 	result := nodeInfoService.GetType(node)
-	assert.Equal(t, result, "tolerated1")
+	assert.Equal(t, result, "recognized1")
 }
 
 func TestGroupNodesByType(t *testing.T) {
 	context := fakeContext.NewFakeClusterContext(testAppConfig, "kubernetes.io/hostname", nil)
-	nodeInfoService := NewKubernetesNodeInfoService(context, nodeTypeLabel, nodePoolLabel, reservedNodePoolSuffix, []string{"tolerated1", "tolerated2"})
+	nodeInfoService := NewKubernetesNodeInfoService(context,
+		nodeTypeLabel,
+		nodePoolLabel,
+		reservedNodePoolSuffix,
+		mustWellKnownTaints(t, configuration.WellKnownTaintsConfiguration{Keys: []string{"recognized1", "recognized2"}}))
 
 	node1 := createNodeWithTaints("node1")
-	node2 := createNodeWithTaints("node2", "untolerated")
-	node3 := createNodeWithTaints("node3", "tolerated1")
-	node4 := createNodeWithTaints("node4", "tolerated1", "untolerated")
-	node5 := createNodeWithTaints("node5", "tolerated1", "tolerated2")
+	node2 := createNodeWithTaints("node2", "unknown")
+	node3 := createNodeWithTaints("node3", "recognized1")
+	node4 := createNodeWithTaints("node4", "recognized1", "unknown")
+	node5 := createNodeWithTaints("node5", "recognized1", "recognized2")
 
 	groupedNodes := nodeInfoService.GroupNodesByType([]*v1.Node{node1, node2, node3, node4, node5})
 	assert.Equal(t, len(groupedNodes), 3)
 
 	expected := map[string][]*v1.Node{
-		defaultNodeType:         {node1, node2},
-		"tolerated1":            {node3, node4},
-		"tolerated1,tolerated2": {node5},
+		defaultNodeType:           {node1, node2},
+		"recognized1":             {node3, node4},
+		"recognized1,recognized2": {node5},
 	}
 
 	for _, nodeGroup := range groupedNodes {
@@ -138,7 +179,11 @@ func TestGroupNodesByType(t *testing.T) {
 
 func TestFilterAvailableProcessingNodes(t *testing.T) {
 	context := fakeContext.NewFakeClusterContext(testAppConfig, "kubernetes.io/hostname", nil)
-	nodeInfoService := NewKubernetesNodeInfoService(context, nodeTypeLabel, nodePoolLabel, reservedNodePoolSuffix, []string{})
+	nodeInfoService := NewKubernetesNodeInfoService(context,
+		nodeTypeLabel,
+		nodePoolLabel,
+		reservedNodePoolSuffix,
+		mustWellKnownTaints(t, configuration.WellKnownTaintsConfiguration{}))
 
 	node := v1.Node{
 		Spec: v1.NodeSpec{
@@ -153,7 +198,11 @@ func TestFilterAvailableProcessingNodes(t *testing.T) {
 
 func TestIsAvailableProcessingNode_IsFalse_UnschedulableNode(t *testing.T) {
 	context := fakeContext.NewFakeClusterContext(testAppConfig, "kubernetes.io/hostname", nil)
-	nodeInfoService := NewKubernetesNodeInfoService(context, nodeTypeLabel, nodePoolLabel, reservedNodePoolSuffix, []string{})
+	nodeInfoService := NewKubernetesNodeInfoService(context,
+		nodeTypeLabel,
+		nodePoolLabel,
+		reservedNodePoolSuffix,
+		mustWellKnownTaints(t, configuration.WellKnownTaintsConfiguration{}))
 
 	node := v1.Node{
 		Spec: v1.NodeSpec{
@@ -168,7 +217,11 @@ func TestIsAvailableProcessingNode_IsFalse_UnschedulableNode(t *testing.T) {
 
 func TestFilterAvailableProcessingNodes_IsFalse_NodeWithNoScheduleTaint(t *testing.T) {
 	context := fakeContext.NewFakeClusterContext(testAppConfig, "kubernetes.io/hostname", nil)
-	nodeInfoService := NewKubernetesNodeInfoService(context, nodeTypeLabel, nodePoolLabel, reservedNodePoolSuffix, []string{})
+	nodeInfoService := NewKubernetesNodeInfoService(context,
+		nodeTypeLabel,
+		nodePoolLabel,
+		reservedNodePoolSuffix,
+		mustWellKnownTaints(t, configuration.WellKnownTaintsConfiguration{}))
 
 	taint := v1.Taint{
 		Key:    "taint",
@@ -185,23 +238,71 @@ func TestFilterAvailableProcessingNodes_IsFalse_NodeWithNoScheduleTaint(t *testi
 	assert.False(t, result)
 }
 
-func TestFilterAvailableProcessingNodes_IsTrue_NodeWithToleratedTaint(t *testing.T) {
+func TestFilterAvailableProcessingNodes_IsTrue_NodeWithWellKnownTaint(t *testing.T) {
 	context := fakeContext.NewFakeClusterContext(testAppConfig, "kubernetes.io/hostname", nil)
-	nodeInfoService := NewKubernetesNodeInfoService(context, nodeTypeLabel, nodePoolLabel, reservedNodePoolSuffix, []string{"taint"})
+	nodeInfoService := NewKubernetesNodeInfoService(context,
+		nodeTypeLabel,
+		nodePoolLabel,
+		reservedNodePoolSuffix,
+		mustWellKnownTaints(t, configuration.WellKnownTaintsConfiguration{Keys: []string{"taint"}}))
 
-	taint := v1.Taint{
-		Key:    "taint",
-		Effect: v1.TaintEffectNoSchedule,
-	}
-	node := v1.Node{
-		Spec: v1.NodeSpec{
-			Unschedulable: false,
-			Taints:        []v1.Taint{taint},
+	node := v1.Node{Spec: v1.NodeSpec{Taints: []v1.Taint{{Key: "taint", Effect: v1.TaintEffectNoSchedule}}}}
+	assert.True(t, nodeInfoService.IsAvailableProcessingNode(&node))
+}
+
+func TestNewWellKnownTaints_RejectsInvalidTaintPattern(t *testing.T) {
+	config := configuration.KubernetesConfiguration{
+		TaintCategorisation: configuration.TaintCategorisationConfiguration{
+			WellKnownTaints: configuration.WellKnownTaintsConfiguration{Keys: []string{"["}},
 		},
 	}
+	_, err := config.NewWellKnownTaints()
+	require.Error(t, err)
+}
 
-	result := nodeInfoService.IsAvailableProcessingNode(&node)
-	assert.True(t, result)
+func TestFilterAvailableProcessingNodes_WellKnownTaintsAreLiteral(t *testing.T) {
+	context := fakeContext.NewFakeClusterContext(testAppConfig, "kubernetes.io/hostname", nil)
+	nodeInfoService := NewKubernetesNodeInfoService(context,
+		nodeTypeLabel,
+		nodePoolLabel,
+		reservedNodePoolSuffix,
+		mustWellKnownTaints(t, configuration.WellKnownTaintsConfiguration{Keys: []string{"example.com/dedicated"}}))
+
+	for key, tc := range map[string]struct {
+		available bool
+	}{
+		"example.com/dedicated":                   {available: true},
+		"exampleXcom/dedicated":                   {},
+		"prefix-example.com/dedicated":            {},
+		"example.com/dedicated-extra":             {},
+		constants.ReservationTaintKey:             {available: true},
+		"prefix-" + constants.ReservationTaintKey: {},
+		constants.ReservationTaintKey + "-extra":  {},
+	} {
+		t.Run(key, func(t *testing.T) {
+			node := v1.Node{Spec: v1.NodeSpec{Taints: []v1.Taint{{Key: key, Effect: v1.TaintEffectNoSchedule}}}}
+			assert.Equal(t, tc.available, nodeInfoService.IsAvailableProcessingNode(&node))
+		})
+	}
+}
+
+func TestGetType_WhenNodeMatchesAdminWellKnownTaintPattern(t *testing.T) {
+	context := fakeContext.NewFakeClusterContext(testAppConfig, "kubernetes.io/hostname", nil)
+	nodeInfoService := NewKubernetesNodeInfoService(context,
+		nodeTypeLabel,
+		nodePoolLabel,
+		reservedNodePoolSuffix,
+		mustWellKnownTaints(t, configuration.WellKnownTaintsConfiguration{
+			Admin: []configuration.WellKnownTaintAdminConfiguration{
+				{
+					Category: "platform",
+					Keys:     []string{`example\.com/.*`},
+				},
+			},
+		}))
+
+	node := createNodeWithTaints("node1", "example.com/dedicated")
+	assert.Equal(t, "example.com/dedicated", nodeInfoService.GetType(node))
 }
 
 func createNodeWithTaints(nodeName string, taintNames ...string) *v1.Node {
@@ -221,4 +322,14 @@ func createNodeWithTaints(nodeName string, taintNames ...string) *v1.Node {
 			Taints: taints,
 		},
 	}
+}
+
+func mustWellKnownTaints(t *testing.T, wellKnownTaints configuration.WellKnownTaintsConfiguration) *configuration.WellKnownTaints {
+	t.Helper()
+	config := configuration.KubernetesConfiguration{
+		TaintCategorisation: configuration.TaintCategorisationConfiguration{WellKnownTaints: wellKnownTaints},
+	}
+	matcher, err := config.NewWellKnownTaints()
+	require.NoError(t, err)
+	return matcher
 }

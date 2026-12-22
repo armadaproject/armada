@@ -17,6 +17,7 @@ import (
 	"github.com/armadaproject/armada/internal/scheduler/adapters"
 	"github.com/armadaproject/armada/internal/scheduler/internaltypes"
 	"github.com/armadaproject/armada/internal/scheduler/pricing"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 	"github.com/armadaproject/armada/pkg/bidstore"
 )
 
@@ -45,8 +46,7 @@ type Job struct {
 	// True if the job has been validated by the scheduler.
 	// Any job that fails validation will be rejected.
 	validated bool
-	// True if the job is currently queued.
-	// If this is set then the job will not be considered for scheduling.
+	// True if the job is currently queued, waiting for the scheduler to give it a run.
 	queued bool
 	// The current version of the queued state.
 	queuedVersion int32
@@ -778,6 +778,18 @@ func (job *Job) ActiveRunTimestamp() int64 {
 
 // The timestamp of the currently active run.
 
+// Stopping reports whether the job waits for the pod of its latest run to stop. The job is not
+// queued, not terminal, and its latest run has a stop request.
+func (job *Job) Stopping() bool {
+	run := job.LatestRun()
+	return run != nil && run.StopRequest() != nil && !job.Queued() && !job.InTerminalState()
+}
+
+// StoppingForPreemption reports whether the job is Stopping because the scheduler preempted it.
+func (job *Job) StoppingForPreemption() bool {
+	return job.Stopping() && job.LatestRun().StopRequest().Cause == armadaevents.StopCause_STOP_CAUSE_PREEMPTION
+}
+
 // InTerminalState returns true if the job  is in a terminal state
 func (job *Job) InTerminalState() bool {
 	return job.succeeded || job.cancelled || job.failed
@@ -880,16 +892,15 @@ func (job *Job) AllRuns() []*JobRun {
 	return maps.Values(job.runsById)
 }
 
-// FailureCount returns the number of runs of this job that genuinely failed.
-// The retry engine charges this count against a policy's retry budgets.
-// Preempted and lease-returned runs are marked failed but never ran to a
-// genuine failure, so they do not count: neither is something the job did.
-// The count derives from run history, which keeps it correct across
-// scheduler restarts.
+// FailureCount returns the number of runs of this job that failed or were preempted. The retry engine charges this
+// count against the retry limits of a policy, so a retried preemption uses the same budget as a retried failure. The
+// scheduler marks a run failed in the cycle that preempts it, and failed or preempted after reconciliation, so the
+// count includes both states. A lease-returned run does not count, even when some containers of the job ran. The
+// count derives from run history, which keeps it correct across scheduler restarts.
 func (job *Job) FailureCount() uint32 {
 	count := uint32(0)
 	for _, run := range job.runsById {
-		if run.failed && !run.everPreempted && !run.returned {
+		if (run.failed || run.preempted) && !run.returned {
 			count++
 		}
 	}

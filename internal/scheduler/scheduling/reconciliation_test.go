@@ -14,6 +14,7 @@ import (
 	"github.com/armadaproject/armada/internal/scheduler/jobdb"
 	"github.com/armadaproject/armada/internal/scheduler/schedulerobjects"
 	"github.com/armadaproject/armada/internal/scheduler/testfixtures"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
 var (
@@ -94,6 +95,12 @@ func TestReconcileJobRuns(t *testing.T) {
 			poolConfig:                  reconciliationEnabledConfig,
 			expectReconciliationFailure: true,
 		},
+		"reconciliation success - pool mismatch - ignores a job in Stopping": {
+			job:                         withStopRequest(createLeasedJob("node-1", defaultPool)),
+			node:                        createNodeWithPool("node-1", "updated"),
+			poolConfig:                  reconciliationEnabledConfig,
+			expectReconciliationFailure: false,
+		},
 		"reservation does not match - ensure reservation match": {
 			job:                         withReservations(createLeasedJob("node-1", defaultPool), []string{"reservation-1"}),
 			node:                        createNodeWithPoolAndReservation("node-1", defaultPool, "reservation-2"),
@@ -164,6 +171,10 @@ func createLeasedGangJob(nodeId string, pool string) *jobdb.Job {
 	return testfixtures.Test1Cpu4GiJob("testQueue", testfixtures.PriorityClass6Preemptible).
 		WithGangInfo(gangInfo).
 		WithNewRun("testExecutor", nodeId, "node", pool, 5)
+}
+
+func withStopRequest(job *jobdb.Job) *jobdb.Job {
+	return job.WithUpdatedRun(job.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION}))
 }
 
 func withReservations(job *jobdb.Job, reservations []string) *jobdb.Job {

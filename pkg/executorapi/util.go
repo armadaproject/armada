@@ -1,9 +1,11 @@
 package executorapi
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/pkg/errors"
+	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/armadaproject/armada/internal/common/armadaerrors"
@@ -56,13 +58,36 @@ func NewNodeFromNodeInfo(nodeInfo *NodeInfo, executor string, allowedPriorities 
 		jobRunsByState[jobId] = api.JobRunStateFromApiJobState(state)
 	}
 
+	var taints []*v1.Taint
+	var nodeTaints []*schedulerobjects.NodeTaint
+	if len(nodeInfo.NodeTaints) > 0 {
+		taints = make([]*v1.Taint, 0, len(nodeInfo.NodeTaints))
+		nodeTaints = make([]*schedulerobjects.NodeTaint, 0, len(nodeInfo.NodeTaints))
+		for i, nodeTaint := range nodeInfo.NodeTaints {
+			if nodeTaint == nil || nodeTaint.Taint == nil {
+				return nil, errors.WithStack(&armadaerrors.ErrInvalidArgument{
+					Name:    fmt.Sprintf("nodeInfo.NodeTaints[%d]", i),
+					Value:   "nil",
+					Message: "node taint or its inner taint is nil",
+				})
+			}
+			taints = append(taints, nodeTaint.Taint)
+			nodeTaints = append(nodeTaints, &schedulerobjects.NodeTaint{
+				Taint:      nodeTaint.Taint,
+				Category:   nodeTaint.Category,
+				UserFacing: nodeTaint.UserFacing,
+			})
+		}
+	}
+
 	return &schedulerobjects.Node{
 		Id:                          api.NodeIdFromExecutorAndNodeName(executor, nodeInfo.Name),
 		Name:                        nodeInfo.Name,
 		Executor:                    executor,
 		Pool:                        nodeInfo.Pool,
 		LastSeen:                    protoutil.ToTimestamp(lastSeen),
-		Taints:                      nodeInfo.GetTaints(),
+		Taints:                      taints,
+		NodeTaints:                  nodeTaints,
 		Labels:                      nodeInfo.GetLabels(),
 		TotalResources:              ResourceListFromProtoResources(nodeInfo.TotalResources),
 		UnallocatableResources:      unallocatableResources,
@@ -70,7 +95,7 @@ func NewNodeFromNodeInfo(nodeInfo *NodeInfo, executor string, allowedPriorities 
 		Unschedulable:               nodeInfo.Unschedulable,
 		ResourceUsageByQueueAndPool: resourceUsageByQueueAndPool,
 		ReportingNodeType:           nodeInfo.NodeType,
-		Reservation:                 util.GetReservationName(pointer.SliceToValues(nodeInfo.Taints)),
+		Reservation:                 util.GetReservationName(pointer.SliceToValues(taints)),
 	}, nil
 }
 

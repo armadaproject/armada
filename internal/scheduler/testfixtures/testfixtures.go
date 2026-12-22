@@ -156,7 +156,8 @@ func NewJobDb(resourceListFactory *internaltypes.ResourceListFactory) *jobdb.Job
 		stringinterner.New(1024),
 		resourceListFactory,
 	)
-	jobDb.SetAggregateEnabled(true)
+	jobDb.SetQueuedAggregateEnabled(true)
+	jobDb.SetRunningAggregateEnabled(true)
 	// Mock out the clock and job run ID provider to ensure consistent IDs and timestamps are generated.
 	jobDb.SetClock(NewMockPassiveClock())
 	jobDb.SetJobRunIDProvider(NewMockIDProvider())
@@ -943,6 +944,7 @@ func TestSimpleNode(id string) *internaltypes.Node {
 		nil,
 		nil,
 		nil,
+		nil,
 		false,
 		internaltypes.ResourceList{},
 		internaltypes.ResourceList{},
@@ -951,15 +953,20 @@ func TestSimpleNode(id string) *internaltypes.Node {
 }
 
 func TestNode(priorities []int32, resources map[string]*resource.Quantity) *internaltypes.Node {
+	return TestNodeInPool(TestPool, resources)
+}
+
+func TestNodeInPool(pool string, resources map[string]*resource.Quantity) *internaltypes.Node {
 	rl := TestNodeFactory.ResourceListFactory().FromNodeProto(resources)
 	id := uuid.NewString()
 	return TestNodeFactory.CreateNodeAndType(id,
 		"executor1",
 		id,
-		TestPool,
+		pool,
 		"type",
 		false,
 		[]v1.Taint{},
+		nil,
 		map[string]string{
 			TestHostnameLabel:                  id,
 			schedulerconfiguration.NodeIdLabel: id,
@@ -981,6 +988,16 @@ func Test16CpuNode(priorities []int32) *internaltypes.Node {
 func Test32CpuNode(priorities []int32) *internaltypes.Node {
 	return TestNode(
 		priorities,
+		map[string]*resource.Quantity{
+			"cpu":    pointer.MustParseResource("32"),
+			"memory": pointer.MustParseResource("256Gi"),
+		},
+	)
+}
+
+func Test32CpuNodeInPool(pool string) *internaltypes.Node {
+	return TestNodeInPool(
+		pool,
 		map[string]*resource.Quantity{
 			"cpu":    pointer.MustParseResource("32"),
 			"memory": pointer.MustParseResource("256Gi"),

@@ -34,6 +34,7 @@ import (
 	"github.com/armadaproject/armada/internal/scheduler/scheduling/fairness"
 	"github.com/armadaproject/armada/internal/scheduler/testfixtures"
 	"github.com/armadaproject/armada/pkg/api"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
 type testQueueContextChecker struct {
@@ -56,7 +57,8 @@ func TestEvict_JobsEvictedInFairshareOrder(t *testing.T) {
 	fairnessCostProvider, err := fairness.NewDominantResourceFairness(totalResources, testfixtures.TestPool, config)
 	require.NoError(t, err)
 	sctx := schedulingcontext.NewSchedulingContext(
-		testfixtures.TestPool, fairnessCostProvider, rate.NewLimiter(rate.Inf, 1000), nil, totalResources,
+		*config.GetPoolConfig(testfixtures.TestPool), fairnessCostProvider, rate.NewLimiter(rate.Inf, 1000), nil, totalResources,
+		config.PriorityClasses,
 	)
 
 	var allJobs []*jobdb.Job
@@ -72,7 +74,7 @@ func TestEvict_JobsEvictedInFairshareOrder(t *testing.T) {
 		}
 		require.NoError(t, sctx.AddQueueSchedulingContext(
 			queue, 1.0, 1.0, map[string]internaltypes.ResourceList{config.DefaultPriorityClassName: demand},
-			demand, demand, internaltypes.ResourceList{},
+			demand, demandAtDefaultPriorityClass(demand), internaltypes.ResourceList{},
 			rate.NewLimiter(rate.Inf, 1000),
 		))
 		queues = append(queues, &api.Queue{Name: queue, PriorityFactor: 1.0})
@@ -190,7 +192,7 @@ func TestEvictOversubscribed_CrossPoolJobsEvicted(t *testing.T) {
 
 	nodeDb, err := NewNodeDb(config, stringInterner)
 	require.NoError(t, err)
-	nodeDb.SetPool("home")
+	nodeDb.ConfigureScheduling(nodedb.SchedulingOptions{CrossPoolScheduling: nodedb.CrossPoolScheduling{Pool: "home", PreemptCrossPoolJobsFirst: true}})
 
 	nodeDbTxn := nodeDb.Txn(true)
 	err = nodeDb.CreateAndInsertWithJobDbJobsWithTxn(nodeDbTxn, allJobs, node)
@@ -221,6 +223,9 @@ func TestEvictOversubscribed_CrossPoolJobsEvicted(t *testing.T) {
 }
 
 func TestPreemptingQueueScheduler(t *testing.T) {
+	gangOptimiserConfig := createOptimiserConfig(10, map[string]float64{}, nil)
+	gangOptimiserConfig.AllowGangPreemption = true
+
 	type SchedulingRound struct {
 		// Map from queue name to pod requirements for that queue.
 		JobsByQueue map[string][]*jobdb.Job
@@ -303,6 +308,46 @@ func TestPreemptingQueueScheduler(t *testing.T) {
 				"B": 1,
 				"C": 1,
 			},
+		},
+		"optimiser preempts a gang scheduled earlier in the round": {
+			SchedulingConfig: testfixtures.WithProtectedFractionOfFairShareConfig(1,
+				testfixtures.WithOptimiserConfig(testfixtures.TestPool, gangOptimiserConfig, testfixtures.TestSchedulingConfig())),
+			Nodes: armadaslices.Concatenate(
+				testfixtures.NTainted32CpuNodes(1, testfixtures.TestPriorities), // Counts towards fairshare, but neither queue can use it.
+				testfixtures.N32CpuNodes(1, testfixtures.TestPriorities),
+			),
+			Rounds: []SchedulingRound{
+				{
+					JobsByQueue: map[string][]*jobdb.Job{
+						"A": testfixtures.WithGangAnnotationsJobs(testfixtures.N1Cpu4GiJobs("A", testfixtures.PriorityClass2, 2)),
+						"B": testfixtures.N32Cpu256GiJobs("B", testfixtures.PriorityClass2, 1),
+					},
+					OptimiserEnabled: true,
+					// A is placed first, then removed to fit B. A has not run, so no preemption is returned.
+					ExpectedScheduledIndices: map[string][]int{"B": {0}},
+				},
+			},
+			// A's higher weight makes its small gang get considered before B's large job.
+			PriorityFactorByQueue: map[string]float64{"A": 1, "B": 32},
+		},
+		"optimiser does not preempt gangs when gang preemption is disabled": {
+			SchedulingConfig: testfixtures.WithProtectedFractionOfFairShareConfig(1,
+				testfixtures.WithOptimiserConfig(testfixtures.TestPool, createOptimiserConfig(10, map[string]float64{}, nil), testfixtures.TestSchedulingConfig())),
+			Nodes: armadaslices.Concatenate(
+				testfixtures.NTainted32CpuNodes(1, testfixtures.TestPriorities),
+				testfixtures.N32CpuNodes(1, testfixtures.TestPriorities),
+			),
+			Rounds: []SchedulingRound{
+				{
+					JobsByQueue: map[string][]*jobdb.Job{
+						"A": testfixtures.WithGangAnnotationsJobs(testfixtures.N1Cpu4GiJobs("A", testfixtures.PriorityClass2, 2)),
+						"B": testfixtures.N32Cpu256GiJobs("B", testfixtures.PriorityClass2, 1),
+					},
+					OptimiserEnabled:         true,
+					ExpectedScheduledIndices: map[string][]int{"A": {0, 1}},
+				},
+			},
+			PriorityFactorByQueue: map[string]float64{"A": 1, "B": 32},
 		},
 		"optimiser": {
 			SchedulingConfig: testfixtures.WithProtectedFractionOfFairShareConfig(1,
@@ -2340,11 +2385,12 @@ func TestPreemptingQueueScheduler(t *testing.T) {
 				)
 				require.NoError(t, err)
 				sctx := schedulingcontext.NewSchedulingContext(
-					testfixtures.TestPool,
+					*tc.SchedulingConfig.GetPoolConfig(testfixtures.TestPool),
 					fairnessCostProvider,
 					limiter,
 					nil,
 					totalResources,
+					tc.SchedulingConfig.PriorityClasses,
 				)
 				sctx.Started = schedulingStarted.Add(time.Duration(i) * schedulingInterval)
 
@@ -2357,7 +2403,7 @@ func TestPreemptingQueueScheduler(t *testing.T) {
 						weight,
 						allocatedByQueueAndPriorityClass[queue],
 						queueDemand,
-						queueDemand,
+						demandAtDefaultPriorityClass(queueDemand),
 						internaltypes.ResourceList{},
 						limiterByQueue[queue],
 					)
@@ -2694,16 +2740,17 @@ func BenchmarkPreemptingQueueScheduler(b *testing.B) {
 			)
 			require.NoError(b, err)
 			sctx := schedulingcontext.NewSchedulingContext(
-				testfixtures.TestPool,
+				*tc.SchedulingConfig.GetPoolConfig(testfixtures.TestPool),
 				fairnessCostProvider,
 				limiter,
 				nil,
 				nodeDb.TotalKubernetesResources(),
+				tc.SchedulingConfig.PriorityClasses,
 			)
 			for queue, priorityFactor := range priorityFactorByQueue {
 				weight := 1 / priorityFactor
 				err := sctx.AddQueueSchedulingContext(queue, weight, weight, make(map[string]internaltypes.ResourceList),
-					internaltypes.ResourceList{}, internaltypes.ResourceList{}, internaltypes.ResourceList{}, limiterByQueue[queue])
+					internaltypes.ResourceList{}, map[string]internaltypes.ResourceList{}, internaltypes.ResourceList{}, limiterByQueue[queue])
 				require.NoError(b, err)
 			}
 			constraints := schedulerconstraints.NewSchedulingConstraints(
@@ -2765,16 +2812,17 @@ func BenchmarkPreemptingQueueScheduler(b *testing.B) {
 			b.ResetTimer()
 			for n := 0; n < b.N; n++ {
 				sctx := schedulingcontext.NewSchedulingContext(
-					"pool",
+					configuration.PoolConfig{Name: "pool"},
 					fairnessCostProvider,
 					limiter,
 					nil,
 					nodeDb.TotalKubernetesResources(),
+					tc.SchedulingConfig.PriorityClasses,
 				)
 				for queue, priorityFactor := range priorityFactorByQueue {
 					weight := 1 / priorityFactor
 					err := sctx.AddQueueSchedulingContext(queue, weight, weight, allocatedByQueueAndPriorityClass[queue],
-						internaltypes.ResourceList{}, internaltypes.ResourceList{}, internaltypes.ResourceList{}, limiterByQueue[queue])
+						internaltypes.ResourceList{}, map[string]internaltypes.ResourceList{}, internaltypes.ResourceList{}, limiterByQueue[queue])
 					require.NoError(b, err)
 				}
 
@@ -2844,11 +2892,12 @@ func TestPreemptingQueueSchedulerTimeouts(t *testing.T) {
 		require.NoError(t, err)
 
 		sctx := schedulingcontext.NewSchedulingContext(
-			testfixtures.TestPool,
+			*config.GetPoolConfig(testfixtures.TestPool),
 			fairnessCostProvider,
 			rate.NewLimiter(rate.Limit(config.MaximumSchedulingRate), config.MaximumSchedulingBurst),
 			nil,
 			totalResources,
+			config.PriorityClasses,
 		)
 
 		demandA := testfixtures.TestResourceListFactory.MakeAllZero()
@@ -2865,11 +2914,11 @@ func TestPreemptingQueueSchedulerTimeouts(t *testing.T) {
 			testfixtures.PriorityClass0: demandA,
 		}
 		require.NoError(t, sctx.AddQueueSchedulingContext(
-			"A", 1.0, 1.0, initialAllocatedA, demandA, demandA, internaltypes.ResourceList{},
+			"A", 1.0, 1.0, initialAllocatedA, demandA, demandAtDefaultPriorityClass(demandA), internaltypes.ResourceList{},
 			rate.NewLimiter(rate.Limit(config.MaximumPerQueueSchedulingRate), config.MaximumPerQueueSchedulingBurst),
 		))
 		require.NoError(t, sctx.AddQueueSchedulingContext(
-			"B", 1.0, 1.0, nil, demandB, demandB, internaltypes.ResourceList{},
+			"B", 1.0, 1.0, nil, demandB, demandAtDefaultPriorityClass(demandB), internaltypes.ResourceList{},
 			rate.NewLimiter(rate.Limit(config.MaximumPerQueueSchedulingRate), config.MaximumPerQueueSchedulingBurst),
 		))
 
@@ -2916,18 +2965,19 @@ func TestPreemptingQueueSchedulerTimeouts(t *testing.T) {
 		require.NoError(t, jobDbTxn.Upsert(jobs))
 
 		sctx := schedulingcontext.NewSchedulingContext(
-			testfixtures.TestPool,
+			*config.GetPoolConfig(testfixtures.TestPool),
 			fairnessCostProvider,
 			rate.NewLimiter(rate.Limit(config.MaximumSchedulingRate), config.MaximumSchedulingBurst),
 			nil,
 			totalResources,
+			config.PriorityClasses,
 		)
 		demand := testfixtures.TestResourceListFactory.MakeAllZero()
 		for _, job := range jobs {
 			demand = demand.Add(job.AllResourceRequirements())
 		}
 		require.NoError(t, sctx.AddQueueSchedulingContext(
-			"A", 1.0, 1.0, nil, demand, demand, internaltypes.ResourceList{},
+			"A", 1.0, 1.0, nil, demand, demandAtDefaultPriorityClass(demand), internaltypes.ResourceList{},
 			rate.NewLimiter(rate.Limit(config.MaximumPerQueueSchedulingRate), config.MaximumPerQueueSchedulingBurst),
 		))
 
@@ -2985,11 +3035,12 @@ func setupGangEvictionTest(t *testing.T, numNodes int) *gangEvictionTestFixture 
 	jobDbTxn := jdb.WriteTxn()
 
 	sctx := schedulingcontext.NewSchedulingContext(
-		testfixtures.TestPool,
+		*config.GetPoolConfig(testfixtures.TestPool),
 		fairnessCostProvider,
 		rate.NewLimiter(rate.Limit(config.MaximumSchedulingRate), config.MaximumSchedulingBurst),
 		nil,
 		totalResources,
+		config.PriorityClasses,
 	)
 
 	return &gangEvictionTestFixture{
@@ -3010,7 +3061,7 @@ func (f *gangEvictionTestFixture) addQueueAndBuildScheduler(t *testing.T, jobs [
 	}
 	totalResources := f.nodeDb.TotalKubernetesResources()
 	require.NoError(t, f.sctx.AddQueueSchedulingContext(
-		"A", 1.0, 1.0, nil, demand, demand, internaltypes.ResourceList{},
+		"A", 1.0, 1.0, nil, demand, demandAtDefaultPriorityClass(demand), internaltypes.ResourceList{},
 		rate.NewLimiter(rate.Limit(f.config.MaximumPerQueueSchedulingRate), f.config.MaximumPerQueueSchedulingBurst),
 	))
 
@@ -3366,12 +3417,12 @@ func TestPreemptingQueueScheduler_RespectNodePodLimits(t *testing.T) {
 				allocatedByPriorityClass[j.PriorityClassName()] = allocatedByPriorityClass[j.PriorityClassName()].Add(j.AllResourceRequirements())
 			}
 
-			sctx := schedulingcontext.NewSchedulingContext(testfixtures.TestPool, fairnessCostProvider, rate.NewLimiter(rate.Inf, 1000), nil, totalResources)
+			sctx := schedulingcontext.NewSchedulingContext(*config.GetPoolConfig(testfixtures.TestPool), fairnessCostProvider, rate.NewLimiter(rate.Inf, 1000), nil, totalResources, config.PriorityClasses)
 			require.NoError(t, sctx.AddQueueSchedulingContext(
 				"A", 1, 1,
 				allocatedByPriorityClass,
 				demand,
-				demand,
+				demandAtDefaultPriorityClass(demand),
 				internaltypes.ResourceList{},
 				rate.NewLimiter(rate.Inf, 1000),
 			))
@@ -3456,12 +3507,12 @@ func TestPreemptingQueueScheduler_NonPreemptibleOverPack(t *testing.T) {
 		allocatedByPriorityClass[j.PriorityClassName()] = allocatedByPriorityClass[j.PriorityClassName()].Add(j.AllResourceRequirements())
 	}
 
-	sctx := schedulingcontext.NewSchedulingContext(testfixtures.TestPool, fairnessCostProvider, rate.NewLimiter(rate.Inf, 1000), nil, totalResources)
+	sctx := schedulingcontext.NewSchedulingContext(*config.GetPoolConfig(testfixtures.TestPool), fairnessCostProvider, rate.NewLimiter(rate.Inf, 1000), nil, totalResources, config.PriorityClasses)
 	require.NoError(t, sctx.AddQueueSchedulingContext(
 		"A", 1, 1,
 		allocatedByPriorityClass,
 		challenger.AllResourceRequirements(),
-		challenger.AllResourceRequirements(),
+		demandAtDefaultPriorityClass(challenger.AllResourceRequirements()),
 		internaltypes.ResourceList{},
 		rate.NewLimiter(rate.Inf, 1000),
 	))
@@ -3539,10 +3590,7 @@ func TestPreemptingQueueScheduler_CrossPoolPreemptedFirst(t *testing.T) {
 				testfixtures.TestResourceListFactory,
 			)
 			require.NoError(t, err)
-			// Setting pool on nodedb causes it to preempt cross-pool jobs > home jobs
-			if tc.crossPoolPreemptedFirstEnabled {
-				nodeDb.SetPool(homePool)
-			}
+			nodeDb.ConfigureScheduling(nodedb.SchedulingOptions{CrossPoolScheduling: nodedb.CrossPoolScheduling{Pool: homePool, PreemptCrossPoolJobsFirst: tc.crossPoolPreemptedFirstEnabled}})
 			nodeDbTxn := nodeDb.Txn(true)
 			require.NoError(t, nodeDb.CreateAndInsertWithJobDbJobsWithTxn(nodeDbTxn, crossPoolJobs, node))
 			nodeDbTxn.Commit()
@@ -3564,13 +3612,13 @@ func TestPreemptingQueueScheduler_CrossPoolPreemptedFirst(t *testing.T) {
 				homeJobDemand = homeJobDemand.Add(j.AllResourceRequirements())
 			}
 
-			sctx := schedulingcontext.NewSchedulingContext(homePool, fairnessCostProvider, rate.NewLimiter(rate.Inf, 1000), nil, totalResources)
+			sctx := schedulingcontext.NewSchedulingContext(*config.GetPoolConfig(homePool), fairnessCostProvider, rate.NewLimiter(rate.Inf, 1000), nil, totalResources, config.PriorityClasses)
 			// Home queue for the challengers.
 			require.NoError(t, sctx.AddQueueSchedulingContext(
 				"A", 1, 1,
 				nil,
 				homeJobDemand,
-				homeJobDemand,
+				demandAtDefaultPriorityClass(homeJobDemand),
 				internaltypes.ResourceList{},
 				rate.NewLimiter(rate.Inf, 1000),
 			))
@@ -3579,7 +3627,7 @@ func TestPreemptingQueueScheduler_CrossPoolPreemptedFirst(t *testing.T) {
 				schedulingcontext.CalculateAwayQueueName("A"), 1, 1,
 				crossPoolJobDemand,
 				internaltypes.ResourceList{},
-				internaltypes.ResourceList{},
+				map[string]internaltypes.ResourceList{},
 				internaltypes.ResourceList{},
 				rate.NewLimiter(rate.Inf, 1000),
 			))
@@ -3608,4 +3656,95 @@ func TestPreemptingQueueScheduler_CrossPoolPreemptedFirst(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPreemptingQueueScheduler_GetActiveGangJobs_ExcludesJobsInStopping(t *testing.T) {
+	gangInfo := jobdb.CreateGangInfo("gang-1", 2, "")
+	newMember := func() *jobdb.Job {
+		return testfixtures.Test1Cpu4GiJob("A", testfixtures.PriorityClass0).
+			WithGangInfo(gangInfo).WithQueued(false).WithNewRun("executor", "node", "node", testfixtures.TestPool, 0)
+	}
+	running, stopping := newMember(), newMember()
+	stopping = stopping.WithUpdatedRun(stopping.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION}))
+	sch := &PreemptingQueueScheduler{jobRepo: testfixtures.NewJobDbWithJobs([]*jobdb.Job{running, stopping}).ReadTxn()}
+
+	activeGangJobs, err := sch.getActiveGangJobs("A", "gang-1")
+	require.NoError(t, err)
+	assert.Equal(t, []string{running.Id()}, armadaslices.Map(activeGangJobs, func(j *jobdb.Job) string { return j.Id() }))
+}
+
+func TestPreemptingQueueScheduler_Schedule_EvictsAGangWithASiblingThatStops(t *testing.T) {
+	config := testfixtures.TestSchedulingConfig()
+	jobDb := jobdb.NewJobDb(config.PriorityClasses, config.DefaultPriorityClassName, stringinterner.New(1024), testfixtures.TestResourceListFactory)
+	node := testfixtures.TestNode(testfixtures.TestPriorities, map[string]*k8sResource.Quantity{
+		"cpu":    pointer.MustParseResource("4"),
+		"memory": pointer.MustParseResource("64Gi"),
+	})
+	onNode := func(job *jobdb.Job) *jobdb.Job {
+		return job.WithQueued(false).WithNewRun(node.GetExecutor(), node.GetId(), node.GetName(), testfixtures.TestPool, job.PriorityClass().Priority)
+	}
+
+	gangInfo := jobdb.CreateGangInfo("gang-1", 2, "")
+	runningJobs := testfixtures.N1Cpu4GiJobs("A", testfixtures.PriorityClass0, 3)
+	for i, job := range runningJobs {
+		if i == 0 {
+			job = job.WithGangInfo(gangInfo)
+		}
+		runningJobs[i] = onNode(job)
+	}
+	stoppingSibling := onNode(testfixtures.Test1Cpu4GiJob("A", testfixtures.PriorityClass0).WithGangInfo(gangInfo))
+	stoppingSibling = stoppingSibling.WithUpdatedRun(stoppingSibling.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION}))
+	queuedJobs := armadaslices.Map(testfixtures.N1Cpu4GiJobs("B", testfixtures.PriorityClass0, 2), func(job *jobdb.Job) *jobdb.Job { return job.WithQueued(true) })
+
+	nodeDb, err := nodedb.NewNodeDb(config.PriorityClasses, config.IndexedResources, config.IndexedTaints, config.IndexedNodeLabels, config.WellKnownNodeTypes, testfixtures.TestResourceListFactory)
+	require.NoError(t, err)
+	nodeDbTxn := nodeDb.Txn(true)
+	require.NoError(t, nodeDb.CreateAndInsertWithJobDbJobsWithTxn(nodeDbTxn, runningJobs, node))
+	nodeDbTxn.Commit()
+
+	jobDbTxn := jobDb.WriteTxn()
+	require.NoError(t, jobDbTxn.Upsert(armadaslices.Concatenate(runningJobs, []*jobdb.Job{stoppingSibling}, queuedJobs)))
+
+	totalResources := nodeDb.TotalKubernetesResources()
+	fairnessCostProvider, err := fairness.NewDominantResourceFairness(totalResources, testfixtures.TestPool, config)
+	require.NoError(t, err)
+	resourcesOf := func(jobs []*jobdb.Job) internaltypes.ResourceList {
+		total := internaltypes.ResourceList{}
+		for _, job := range jobs {
+			total = total.Add(job.AllResourceRequirements())
+		}
+		return total
+	}
+	sctx := schedulingcontext.NewSchedulingContext(*config.GetPoolConfig(testfixtures.TestPool), fairnessCostProvider, rate.NewLimiter(rate.Inf, 1000), nil, totalResources, config.PriorityClasses)
+	require.NoError(t, sctx.AddQueueSchedulingContext(
+		"A", 1, 1,
+		map[string]internaltypes.ResourceList{testfixtures.PriorityClass0: resourcesOf(runningJobs)},
+		resourcesOf(runningJobs),
+		demandAtDefaultPriorityClass(resourcesOf(runningJobs)),
+		internaltypes.ResourceList{},
+		rate.NewLimiter(rate.Inf, 1000),
+	))
+	require.NoError(t, sctx.AddQueueSchedulingContext(
+		"B", 1, 1,
+		nil,
+		resourcesOf(queuedJobs),
+		demandAtDefaultPriorityClass(resourcesOf(queuedJobs)),
+		internaltypes.ResourceList{},
+		rate.NewLimiter(rate.Inf, 1000),
+	))
+	sctx.UpdateFairShares()
+
+	sch := NewPreemptingQueueScheduler(
+		sctx, schedulerconstraints.NewSchedulingConstraints(testfixtures.TestPool, totalResources, config, []*api.Queue{{Name: "A"}, {Name: "B"}}),
+		testfixtures.TestEmptyFloatingResources, config, jobDbTxn, nodeDb, false, clock.RealClock{},
+	)
+	result, err := sch.Schedule(armadacontext.Background())
+	require.NoError(t, err)
+
+	jobIds := func(jctxs []*schedulingcontext.JobSchedulingContext) []string {
+		return armadaslices.Map(jctxs, func(jctx *schedulingcontext.JobSchedulingContext) string { return jctx.Job.Id() })
+	}
+	assert.Len(t, result.PreemptedJobs, 1)
+	assert.Len(t, result.ScheduledJobs, 2)
+	assert.NotContains(t, append(jobIds(result.PreemptedJobs), jobIds(result.ScheduledJobs)...), stoppingSibling.Id())
 }
