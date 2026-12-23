@@ -58,3 +58,51 @@ type WriteTxn interface {
 	Commit()
 	Abort()
 }
+
+// nodeStore is used as the storage part of the nodedb, it stores:
+// - Nodes ordered by the index key the scheduling logic computes
+// - Jobs evicted during the current scheduling round.
+//
+// It is not safe for concurrent use (see NodeRepository): at most one write txn may be open at a time.
+type nodeStore interface {
+	readTxn() storeTxn
+	writeTxn() storeTxn
+}
+
+type storeTxn interface {
+	// GetNode returns the node with the given id, or nil if there is none.
+	GetNode(id string) (*internaltypes.Node, error)
+	GetNodes() ([]*internaltypes.Node, error)
+	// LowerBoundNodes returns the nodes indexed under node.Keys[keyIndex] whose key is greater than or
+	// equal to key, in ascending key order (bytes.Compare).
+	// Caller must not write while nodeCursor is in use.
+	LowerBoundNodes(keyIndex int, key []byte) (nodeCursor, error)
+	// UpsertNode inserts node, replacing any node with the same id. node is indexed under each
+	// node.Keys[i] that is non-nil; a nil key leaves node out of index i.
+	// node.Keys must not be modified once node has been stored.
+	UpsertNode(node *internaltypes.Node) error
+
+	// GetEvicted returns the evicted job with the given id, or nil if there is none.
+	GetEvicted(jobId string) (*EvictedJobSchedulingContext, error)
+	// InsertEvicted stores evicted. Its JobId and Index must not already be stored.
+	InsertEvicted(evicted *EvictedJobSchedulingContext) error
+	// DeleteEvicted removes the evicted job with the given id, if there is one.
+	DeleteEvicted(jobId string) error
+	// ClearEvicted removes all evicted jobs.
+	ClearEvicted() error
+	// DescendEvicted calls fn on each evicted job in descending Index order, until fn returns false.
+	// Caller must not write while nodeCursor is in use.
+	DescendEvicted(fn func(*EvictedJobSchedulingContext) bool) error
+	// EvictedByIndex returns all evicted jobs in ascending Index order.
+	EvictedByIndex() ([]*EvictedJobSchedulingContext, error)
+	// EvictedGangMembers returns the evicted jobs that are members of the given gang.
+	EvictedGangMembers(queue, gangId string) ([]*EvictedJobSchedulingContext, error)
+
+	Commit()
+	Abort()
+}
+
+type nodeCursor interface {
+	// Next returns the next node, or nil once there are none left.
+	Next() *internaltypes.Node
+}

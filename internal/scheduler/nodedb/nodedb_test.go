@@ -27,7 +27,7 @@ import (
 )
 
 func TestNodeDbSchema(t *testing.T) {
-	schema, _, _, _, _ := nodeDbSchema(testfixtures.TestPriorities, testfixtures.TestResourceNames)
+	schema := nodeDbSchema(2 * len(testfixtures.TestPriorities))
 	assert.NoError(t, schema.Validate())
 }
 
@@ -39,10 +39,8 @@ func TestNodeDbIncludesCrossPoolPriority(t *testing.T) {
 	// Priorities must be ascending: EvictedPriority (-2) then CrossPoolPriority (-1) then reals.
 	require.Equal(t, internaltypes.EvictedPriority, nodeDb.nodeDbPriorities[0])
 	require.Equal(t, internaltypes.CrossPoolPriority, nodeDb.nodeDbPriorities[1])
-	// Schema index maps must have entries for the new bucket.
-	_, ok := nodeDb.indexNameByPriority[internaltypes.CrossPoolPriority]
-	require.True(t, ok)
-	_, ok = nodeDb.keyIndexByPriority[internaltypes.CrossPoolPriority]
+	// Index maps must have entries for the new bucket.
+	_, ok := nodeDb.keyIndexByPriority[internaltypes.CrossPoolPriority]
 	require.True(t, ok)
 }
 
@@ -105,17 +103,17 @@ func TestUrgencyIndexMembership(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.expectUrgencyPreemptible, stored.HasUrgencyPreemptibleResources())
 
-			readTxn := nodeDb.db.Txn(false)
+			readTxn := nodeDb.store.readTxn()
 			defer readTxn.Abort()
 
 			// The eviction-aware indexes are always populated, so a missing node below really does
 			// mean it was left out of the urgency index rather than out of the NodeDb entirely.
 			for _, priority := range nodeDb.realPriorities {
-				it, err := readTxn.Get("nodes", nodeDb.indexNameByPriority[priority])
+				it, err := readTxn.LowerBoundNodes(nodeDb.keyIndexByPriority[priority], nil)
 				require.NoError(t, err)
 				require.NotNil(t, it.Next(), "eviction-aware index for priority %d should hold the node", priority)
 
-				urgencyIt, err := readTxn.Get("nodes", nodeDb.urgencyIndexNameByPriority[priority])
+				urgencyIt, err := readTxn.LowerBoundNodes(nodeDb.urgencyKeyIndexByPriority[priority], nil)
 				require.NoError(t, err)
 				if tc.expectIndexed {
 					require.NotNil(t, urgencyIt.Next(), "urgency index for priority %d should hold the node", priority)
@@ -1379,24 +1377,18 @@ func TestUrgencyFitCheckUsesUrgencyView(t *testing.T) {
 		NumExcludedNodesByReason: make(map[string]int),
 	}
 
-	readTxn := nodeDb.db.Txn(false)
-	defer readTxn.Abort()
-
-	it, err := readTxn.Get("nodes", "id", evictedNode.GetId())
-	require.NoError(t, err)
+	it := &singleNodeIterator{node: evictedNode}
 	selected, err := nodeDb.selectNodeForPodWithItAtPriority(it, jctx, p0, false, true)
 	require.NoError(t, err)
 	assert.Nil(t, selected, "at p0 the urgency view still counts the 32 evicted jobs, so the node must not fit")
 
-	it2, err := readTxn.Get("nodes", "id", evictedNode.GetId())
-	require.NoError(t, err)
+	it2 := &singleNodeIterator{node: evictedNode}
 	selected2, err := nodeDb.selectNodeForPodWithItAtPriority(it2, jctx, p1, false, true)
 	require.NoError(t, err)
 	require.NotNil(t, selected2, "at p1 the urgency view frees the evicted p0 jobs, so the node must fit")
 	assert.Equal(t, evictedNode.GetId(), selected2.GetId())
 
-	it3, err := readTxn.Get("nodes", "id", evictedNode.GetId())
-	require.NoError(t, err)
+	it3 := &singleNodeIterator{node: evictedNode}
 	selected3, err := nodeDb.selectNodeForPodWithItAtPriority(it3, jctx, p0, false, false)
 	require.NoError(t, err)
 	require.NotNil(t, selected3, "with urgency=false the fit-check reads AllocatableByPriority, which the give-back already freed at p0")
@@ -2212,10 +2204,10 @@ func TestFairsharePreemption_PreemptGangSiblings(t *testing.T) {
 
 			// Every preempted job must have been removed from the evicted index, so it
 			// cannot be offered for preemption again.
-			readTxn := nodeDb.db.Txn(false)
+			readTxn := nodeDb.store.readTxn()
 			defer readTxn.Abort()
 			for _, jobId := range append(append([]string{}, preemptedJobIds...), preemptedBySiblingJobIds...) {
-				evicted, err := readTxn.First(EvictedJobsTable, IdIndex, jobId)
+				evicted, err := readTxn.GetEvicted(jobId)
 				require.NoError(t, err)
 				assert.Nil(t, evicted, "preempted job %s should no longer be in the evicted index", jobId)
 			}

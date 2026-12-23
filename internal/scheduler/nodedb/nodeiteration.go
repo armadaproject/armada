@@ -4,77 +4,27 @@ import (
 	"bytes"
 	"container/heap"
 
-	"github.com/hashicorp/go-memdb"
 	"github.com/pkg/errors"
 
 	log "github.com/armadaproject/armada/internal/common/logging"
 	"github.com/armadaproject/armada/internal/scheduler/internaltypes"
 )
 
-type NodeIterator interface {
-	NextNode() *internaltypes.Node
+// candidateIterator yields the nodes to consider for a job, in the order they should be considered.
+type candidateIterator interface {
+	// NextNode returns the next node, or nil once there are none left.
+	NextNode() (*internaltypes.Node, error)
 }
 
-// NodesIterator is an iterator over all nodes in the db.
-type NodesIterator struct {
-	it memdb.ResultIterator
+// singleNodeIterator is a candidateIterator yielding just node, or nothing if node is nil.
+type singleNodeIterator struct {
+	node *internaltypes.Node
 }
 
-func NewNodesIterator(txn *memdb.Txn) (*NodesIterator, error) {
-	it, err := txn.LowerBound(NodesTable, IdIndex, "")
-	if err != nil {
-		return nil, errors.WithStack(err)
-	}
-	return &NodesIterator{
-		it: it,
-	}, nil
-}
-
-func (it *NodesIterator) WatchCh() <-chan struct{} {
-	panic("not implemented")
-}
-
-func (it *NodesIterator) NextNode() *internaltypes.Node {
-	obj := it.it.Next()
-	if obj == nil {
-		return nil
-	}
-	return obj.(*internaltypes.Node)
-}
-
-func (it *NodesIterator) Next() interface{} {
-	return it.NextNode()
-}
-
-// NodeIndex is an index for internaltypes.Node that returns node.NodeDbKeys[KeyIndex].
-type NodeIndex struct {
-	KeyIndex int
-	Urgency  bool
-}
-
-// FromArgs computes the index key from a set of arguments.
-// Takes a single argument resourceAmount of type []byte.
-func (index *NodeIndex) FromArgs(args ...interface{}) ([]byte, error) {
-	if len(args) != 1 {
-		return nil, errors.New("must provide exactly one argument")
-	}
-	return args[0].([]byte), nil
-}
-
-// FromObject extracts the index key from a *Node.
-func (index *NodeIndex) FromObject(raw interface{}) (bool, []byte, error) {
-	node := raw.(*internaltypes.Node)
-	if index.Urgency {
-		// No key means urgency-before-fairshare ordering is off and upsert never
-		// computed one, so the urgency indexes are unused and must stay empty.
-		if node.Keys[index.KeyIndex] == nil {
-			return false, nil, nil
-		}
-		if !node.HasUrgencyPreemptibleResources() {
-			return false, nil, nil
-		}
-	}
-	return true, node.Keys[index.KeyIndex], nil
+func (it *singleNodeIterator) NextNode() (*internaltypes.Node, error) {
+	node := it.node
+	it.node = nil
+	return node, nil
 }
 
 // allocatableAtPriority returns the resource view the node's index keys were built from. The urgency
@@ -97,9 +47,8 @@ type NodeTypesIterator struct {
 }
 
 func NewNodeTypesIterator(
-	txn *memdb.Txn,
+	txn storeTxn,
 	nodeTypeIds []uint64,
-	indexName string,
 	priority int32,
 	keyIndex int,
 	indexedResources []string,
@@ -117,7 +66,6 @@ func NewNodeTypesIterator(
 		it, err := NewNodeTypeIterator(
 			txn,
 			nodeTypeId,
-			indexName,
 			priority,
 			keyIndex,
 			indexedResources,
@@ -141,18 +89,6 @@ func NewNodeTypesIterator(
 		})
 	}
 	return &NodeTypesIterator{pq: pq}, nil
-}
-
-func (it *NodeTypesIterator) WatchCh() <-chan struct{} {
-	panic("not implemented")
-}
-
-func (it *NodeTypesIterator) Next() interface{} {
-	v, err := it.NextNode()
-	if err != nil {
-		panic(err)
-	}
-	return v
 }
 
 func (it *NodeTypesIterator) NextNode() (*internaltypes.Node, error) {
@@ -237,18 +173,14 @@ func (pq *nodeTypesIteratorPQ) Pop() any {
 // For example, all nodes of nodeType "foo" with at least 2 cores and 1Gi memory allocatable at priority 2.
 // Nodes are returned in sorted order, from least to most of the specified resource available.
 type NodeTypeIterator struct {
-	txn *memdb.Txn
+	txn storeTxn
 	// Only yield nodes of this nodeType.
 	nodeTypeId uint64
 	// Priority at which to consider allocatable resources on the node.
 	priority int32
-	// Used to index into node.keys to assert that keys are always increasing.
-	// This to detect if the iterator gets stuck.
-	// TODO(albin): With better testing we should be able to remove this.
-	keyIndex int
-	// Name of the memdb index used for node iteration.
+	// The store index to iterate over, which is also the index into node.Keys of its key.
 	// Should correspond to the priority set for this iterator.
-	indexName string
+	keyIndex int
 	// NodeDb indexed resources.
 	indexedResources []string
 	// Pod requests for indexed resources in the same order as indexedResources.
@@ -262,14 +194,14 @@ type NodeTypeIterator struct {
 	lowerBound []int64
 	// Tentative lower-bound.
 	newLowerBound []int64
-	// memdb key computed from nodeTypeId and lowerBound.
+	// Store key computed from nodeTypeId and lowerBound.
 	// Stored here to avoid dynamic allocs.
 	key []byte
 	// Key for newLowerBound.
 	newKey []byte
-	// Current iterator into the underlying memdb.
+	// Current cursor into the store.
 	// Updated in-place whenever lowerBound changes.
-	memdbIterator memdb.ResultIterator
+	cursor nodeCursor
 	// Used to detect if the iterator gets stuck in a loop.
 	previousKey  []byte
 	previousNode *internaltypes.Node
@@ -278,9 +210,8 @@ type NodeTypeIterator struct {
 }
 
 func NewNodeTypeIterator(
-	txn *memdb.Txn,
+	txn storeTxn,
 	nodeTypeId uint64,
-	indexName string,
 	priority int32,
 	keyIndex int,
 	indexedResources []string,
@@ -305,7 +236,6 @@ func NewNodeTypeIterator(
 		nodeTypeId:                nodeTypeId,
 		priority:                  priority,
 		keyIndex:                  keyIndex,
-		indexName:                 indexName,
 		indexedResources:          indexedResources,
 		indexedResourceRequests:   indexedResourceRequests,
 		indexedResourceResolution: indexedResourceResolution,
@@ -313,47 +243,26 @@ func NewNodeTypeIterator(
 		newLowerBound:             bounds[len(indexedResourceRequests):],
 		urgency:                   urgency,
 	}
-	memdbIt, err := it.newNodeTypeIterator()
+	cursor, err := it.newCursor()
 	if err != nil {
 		return nil, err
 	}
-	it.memdbIterator = memdbIt
+	it.cursor = cursor
 	return it, nil
 }
 
-func (it *NodeTypeIterator) newNodeTypeIterator() (memdb.ResultIterator, error) {
+func (it *NodeTypeIterator) newCursor() (nodeCursor, error) {
 	// TODO(albin): We're re-computing the key unnecessarily here.
 	it.key = NodeIndexKey(it.key[0:0], it.nodeTypeId, it.lowerBound)
-	memdbIt, err := it.txn.LowerBound(
-		"nodes",
-		it.indexName,
-		it.key,
-	)
-	if err != nil {
-		return nil, errors.WithStack(err)
-	}
-	return memdbIt, nil
-}
-
-func (it *NodeTypeIterator) WatchCh() <-chan struct{} {
-	panic("not implemented")
-}
-
-func (it *NodeTypeIterator) Next() interface{} {
-	v, err := it.NextNode()
-	if err != nil {
-		panic(err)
-	}
-	return v
+	return it.txn.LowerBoundNodes(it.keyIndex, it.key)
 }
 
 func (it *NodeTypeIterator) NextNode() (*internaltypes.Node, error) {
 	for {
-		v := it.memdbIterator.Next()
-		if v == nil {
+		node := it.cursor.Next()
+		if node == nil {
 			return nil, nil
 		}
-		node := v.(*internaltypes.Node)
 		if it.keyIndex >= len(node.Keys) {
 			return nil, errors.Errorf("keyIndex is %d, but node %s has only %d keys", it.keyIndex, node.GetId(), len(node.Keys))
 		}
@@ -400,11 +309,11 @@ func (it *NodeTypeIterator) NextNode() (*internaltypes.Node, error) {
 					break
 				}
 
-				memdbIterator, err := it.newNodeTypeIterator()
+				cursor, err := it.newCursor()
 				if err != nil {
 					return nil, err
 				}
-				it.memdbIterator = memdbIterator
+				it.cursor = cursor
 				break
 			} else if i == len(it.indexedResources)-1 {
 				return node, nil

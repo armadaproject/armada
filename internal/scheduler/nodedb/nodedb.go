@@ -5,7 +5,6 @@ import (
 	"math"
 	"time"
 
-	"github.com/hashicorp/go-memdb"
 	"github.com/pkg/errors"
 	"golang.org/x/exp/maps"
 	v1 "k8s.io/api/core/v1"
@@ -26,19 +25,6 @@ const disallowedResourceRequested = "job requests disallowed resource and theref
 
 const notEligibleForCrossPoolScheduling = "node belongs to another pool and job is not eligible for cross-pool scheduling"
 
-// Names of the memdb tables and their indexes.
-const (
-	NodesTable       = "nodes"
-	EvictedJobsTable = "evictedJobs"
-
-	// IdIndex is the unique primary index of both tables.
-	IdIndex = "id"
-	// IndexIndex orders evicted jobs by the order in which they were evicted.
-	IndexIndex = "index"
-	// GangKeyIndex is a non-unique index of evicted gang members by (queue, gang id).
-	GangKeyIndex = "gangKey"
-)
-
 var empty struct{}
 
 func (nodeDb *NodeDb) addNodeToStats(node *internaltypes.Node) {
@@ -54,7 +40,7 @@ func (nodeDb *NodeDb) addNodeToStats(node *internaltypes.Node) {
 	nodeDb.nodeTypes[node.GetNodeTypeId()] = nodeType
 }
 
-func (nodeDb *NodeDb) createAndInsertWithJobDbJobs(txn *memdb.Txn, jobs []*jobdb.Job, entry *internaltypes.Node) error {
+func (nodeDb *NodeDb) createAndInsertWithJobDbJobs(txn storeTxn, jobs []*jobdb.Job, entry *internaltypes.Node) error {
 	nodeDb.addNodeToStats(entry)
 
 	for _, job := range jobs {
@@ -94,9 +80,10 @@ type EvictedJobSchedulingContext struct {
 }
 
 // NodeDb is the scheduler-internal system used to efficiently find nodes on which a pod could be scheduled.
+// It stores nodes and evicted jobs in a nodeStore (see interface.go).
 type NodeDb struct {
-	// In-memory database storing *Node.
-	db *memdb.MemDB
+	// Stores *Node, indexed by the keys computed in upsert, and the evicted jobs of the current round.
+	store nodeStore
 	// Allowed priority classes.
 	// Because the number of database indices scales linearly with the number of distinct priorities,
 	// the efficiency of the NodeDb relies on the number of distinct priorities being small.
@@ -120,12 +107,9 @@ type NodeDb struct {
 	//
 	// Lower resolution makes scheduling faster, but may lead to jobs incorrectly being considered unschedulable.
 	indexedResourceResolution []int64
-	// Map from priority class priority to the database index tracking allocatable resources at that priority.
-	indexNameByPriority map[int32]string
-	// Map from priority class priority to the index of node.keys corresponding to that priority.
+	// Map from priority class priority to the index of node.Keys (and so the store index) tracking allocatable
+	// resources at that priority.
 	keyIndexByPriority map[int32]int
-	// Like indexNameByPriority, but for the sparse urgency-preemptible resource view.
-	urgencyIndexNameByPriority map[int32]string
 	// Like keyIndexByPriority, but for the sparse urgency-preemptible resource view.
 	urgencyKeyIndexByPriority map[int32]int
 	// Number of priorities in nodeDbPriorities; also the size of each key block in node.Keys.
@@ -207,10 +191,18 @@ func NewNodeDb(
 	nodeDbPriorities = append(nodeDbPriorities, types.AllowedPriorities(priorityClasses)...)
 
 	indexedResourceNames := slices.Map(indexedResources, func(v configuration.ResourceType) string { return v.Name })
-	schema, indexNameByPriority, keyIndexByPriority, urgencyIndexNameByPriority, urgencyKeyIndexByPriority := nodeDbSchema(nodeDbPriorities, indexedResourceNames)
-	db, err := memdb.NewMemDB(schema)
+	// node.Keys holds one key per priority for the eviction-aware view, followed by one per priority for the
+	// urgency (no-eviction) view.
+	numPriorities := len(nodeDbPriorities)
+	keyIndexByPriority := make(map[int32]int, numPriorities)
+	urgencyKeyIndexByPriority := make(map[int32]int, numPriorities)
+	for i, priority := range nodeDbPriorities {
+		keyIndexByPriority[priority] = i
+		urgencyKeyIndexByPriority[priority] = numPriorities + i
+	}
+	store, err := newMemdbStore(2 * numPriorities)
 	if err != nil {
-		return nil, errors.WithStack(err)
+		return nil, err
 	}
 	if len(priorityClasses) == 0 {
 		return nil, errors.WithStack(&armadaerrors.ErrInvalidArgument{
@@ -238,25 +230,23 @@ func NewNodeDb(
 	}
 
 	nodeDb := NodeDb{
-		priorityClasses:            priorityClasses,
-		nodeDbPriorities:           nodeDbPriorities,
-		indexedResources:           indexedResourceNames,
-		indexedResourcesSet:        util.StringListToSet(indexedResourceNames),
-		indexedResourceResolution:  indexedResourceResolution,
-		indexNameByPriority:        indexNameByPriority,
-		keyIndexByPriority:         keyIndexByPriority,
-		urgencyIndexNameByPriority: urgencyIndexNameByPriority,
-		urgencyKeyIndexByPriority:  urgencyKeyIndexByPriority,
-		numPriorities:              len(nodeDbPriorities),
-		realPriorities:             types.AllowedPriorities(priorityClasses),
-		indexedTaints:              util.StringListToSet(indexedTaints),
-		indexedNodeLabels:          util.StringListToSet(indexedNodeLabels),
-		indexedNodeLabelValues:     indexedNodeLabelValues,
-		nodeTypes:                  make(map[uint64]*internaltypes.NodeType),
-		wellKnownNodeTypes:         make(map[string]*configuration.WellKnownNodeType),
-		numNodesByNodeType:         make(map[uint64]int),
-		totalAllocatableResources:  resourceListFactory.MakeAllZero(),
-		db:                         db,
+		priorityClasses:           priorityClasses,
+		nodeDbPriorities:          nodeDbPriorities,
+		indexedResources:          indexedResourceNames,
+		indexedResourcesSet:       util.StringListToSet(indexedResourceNames),
+		indexedResourceResolution: indexedResourceResolution,
+		keyIndexByPriority:        keyIndexByPriority,
+		urgencyKeyIndexByPriority: urgencyKeyIndexByPriority,
+		numPriorities:             numPriorities,
+		realPriorities:            types.AllowedPriorities(priorityClasses),
+		indexedTaints:             util.StringListToSet(indexedTaints),
+		indexedNodeLabels:         util.StringListToSet(indexedNodeLabels),
+		indexedNodeLabelValues:    indexedNodeLabelValues,
+		nodeTypes:                 make(map[uint64]*internaltypes.NodeType),
+		wellKnownNodeTypes:        make(map[string]*configuration.WellKnownNodeType),
+		numNodesByNodeType:        make(map[uint64]int),
+		totalAllocatableResources: resourceListFactory.MakeAllZero(),
+		store:                     store,
 		// Set the initial capacity (somewhat arbitrarily) to 128 reasons.
 		podRequirementsNotMetReasonStringCache: make(map[uint64]string, 128),
 
@@ -296,17 +286,8 @@ func makeIndexedResourceResolution(indexedResourceTypes []configuration.Resource
 }
 
 // clearEvictedJobs removes all evicted jobs registered for a scheduling round, to prepare for a new one.
-func (nodeDb *NodeDb) clearEvictedJobs(txn *memdb.Txn) error {
-	it, err := txn.LowerBound(EvictedJobsTable, IdIndex, "")
-	if err != nil {
-		return errors.WithStack(err)
-	}
-	for obj := it.Next(); obj != nil; obj = it.Next() {
-		if err := txn.Delete(EvictedJobsTable, obj); err != nil {
-			return errors.WithStack(err)
-		}
-	}
-	return nil
+func (nodeDb *NodeDb) clearEvictedJobs(txn storeTxn) error {
+	return txn.ClearEvicted()
 }
 
 func (nodeDb *NodeDb) getScheduledAtPriority(jobId string) (int32, bool) {
@@ -330,16 +311,8 @@ func (nodeDb *NodeDb) TotalKubernetesResources() internaltypes.ResourceList {
 
 // getNode returns a node in the db with given id,
 // within the provided transactions.
-func (nodeDb *NodeDb) getNode(txn *memdb.Txn, id string) (*internaltypes.Node, error) {
-	it, err := txn.Get(NodesTable, IdIndex, id)
-	if err != nil {
-		return nil, errors.WithStack(err)
-	}
-	obj := it.Next()
-	if obj == nil {
-		return nil, nil
-	}
-	return obj.(*internaltypes.Node), nil
+func (nodeDb *NodeDb) getNode(txn storeTxn, id string) (*internaltypes.Node, error) {
+	return txn.GetNode(id)
 }
 
 type SchedulingOptions struct {
@@ -416,23 +389,11 @@ func (nodeDb *NodeDb) ConfigureScheduling(opts SchedulingOptions) {
 }
 
 // getNodes returns all nodes in the nodeDb
-func (nodeDb *NodeDb) getNodes(txn *memdb.Txn) ([]*internaltypes.Node, error) {
-	it, err := txn.Get(NodesTable, IdIndex)
-	if err != nil {
-		return nil, errors.WithStack(err)
-	}
-	nodes := make([]*internaltypes.Node, 0, nodeDb.numNodes)
-	for obj := it.Next(); obj != nil; obj = it.Next() {
-		node := obj.(*internaltypes.Node)
-		if node == nil {
-			break
-		}
-		nodes = append(nodes, node)
-	}
-	return nodes, nil
+func (nodeDb *NodeDb) getNodes(txn storeTxn) ([]*internaltypes.Node, error) {
+	return txn.GetNodes()
 }
 
-func (nodeDb *NodeDb) scheduleMany(txn *memdb.Txn, gctx *context.GangSchedulingContext) (bool, []*JobPreemptionInfo, error) {
+func (nodeDb *NodeDb) scheduleMany(txn storeTxn, gctx *context.GangSchedulingContext) (bool, []*JobPreemptionInfo, error) {
 	var preemptedJobs []*JobPreemptionInfo
 	// Attempt to schedule pods one by one in a transaction.
 	for _, jctx := range gctx.JobSchedulingContexts {
@@ -483,7 +444,7 @@ func (nodeDb *NodeDb) scheduleMany(txn *memdb.Txn, gctx *context.GangSchedulingC
 // member preempted, as gangs are preempted as a unit. The returned details name the
 // job that preempted the original member as the preemptor, and the original member as
 // the sibling whose preemption pulled this one in.
-func (nodeDb *NodeDb) preemptSiblingGangJobs(txn *memdb.Txn, preemptedJobs []*JobPreemptionInfo) ([]*JobPreemptionInfo, error) {
+func (nodeDb *NodeDb) preemptSiblingGangJobs(txn storeTxn, preemptedJobs []*JobPreemptionInfo) ([]*JobPreemptionInfo, error) {
 	var siblingsPreempted []*JobPreemptionInfo
 
 	for _, originalPreemption := range preemptedJobs {
@@ -493,14 +454,9 @@ func (nodeDb *NodeDb) preemptSiblingGangJobs(txn *memdb.Txn, preemptedJobs []*Jo
 		}
 
 		// Get all other members of the gang that are still in the index
-		it, err := txn.Get(EvictedJobsTable, GangKeyIndex, job.Queue(), job.GetGangInfo().Id())
+		siblings, err := txn.EvictedGangMembers(job.Queue(), job.GetGangInfo().Id())
 		if err != nil {
-			return nil, errors.WithStack(err)
-		}
-
-		var siblings []*EvictedJobSchedulingContext
-		for obj := it.Next(); obj != nil; obj = it.Next() {
-			siblings = append(siblings, obj.(*EvictedJobSchedulingContext))
+			return nil, err
 		}
 
 		for _, sibling := range siblings {
@@ -525,8 +481,8 @@ func (nodeDb *NodeDb) preemptSiblingGangJobs(txn *memdb.Txn, preemptedJobs []*Jo
 			if err := nodeDb.upsert(txn, node); err != nil {
 				return nil, err
 			}
-			if err := txn.Delete(EvictedJobsTable, sibling); err != nil {
-				return nil, errors.WithStack(err)
+			if err := txn.DeleteEvicted(sibling.JobId); err != nil {
+				return nil, err
 			}
 
 			siblingsPreempted = append(siblingsPreempted, &JobPreemptionInfo{
@@ -542,18 +498,12 @@ func (nodeDb *NodeDb) preemptSiblingGangJobs(txn *memdb.Txn, preemptedJobs []*Jo
 	return siblingsPreempted, nil
 }
 
-func deleteEvictedJobSchedulingContextIfExistsWithTxn(txn *memdb.Txn, jobId string) error {
-	if err := txn.Delete(EvictedJobsTable, &EvictedJobSchedulingContext{JobId: jobId}); err == memdb.ErrNotFound {
-		return nil
-	} else if err != nil {
-		return errors.WithStack(err)
-	} else {
-		return nil
-	}
+func deleteEvictedJobSchedulingContextIfExistsWithTxn(txn storeTxn, jobId string) error {
+	return txn.DeleteEvicted(jobId)
 }
 
 // selectNodeForJob selects a node on which the job can be scheduled.
-func (nodeDb *NodeDb) selectNodeForJob(txn *memdb.Txn, jctx *context.JobSchedulingContext) (*internaltypes.Node, []*JobPreemptionInfo, error) {
+func (nodeDb *NodeDb) selectNodeForJob(txn storeTxn, jctx *context.JobSchedulingContext) (*internaltypes.Node, []*JobPreemptionInfo, error) {
 	// A job that has already been preempted should not be rescheduled
 	// TODO This is a failsafe for now - in future either make it into an error OR just remove the check and rely on caller
 	if jctx.GetPreemptingJob() != nil {
@@ -599,10 +549,10 @@ func (nodeDb *NodeDb) selectNodeForJob(txn *memdb.Txn, jctx *context.JobScheduli
 
 	// If the nodeIdLabel selector is set, consider only that node.
 	if nodeId := jctx.GetAssignedNodeId(); nodeId != "" {
-		if it, err := txn.Get(NodesTable, IdIndex, nodeId); err != nil {
-			return nil, nil, errors.WithStack(err)
+		if node, err := nodeDb.getNode(txn, nodeId); err != nil {
+			return nil, nil, err
 		} else {
-			if node, err := nodeDb.selectNodeForPodWithItAtPriority(it, jctx, priority, true, false); err != nil {
+			if node, err := nodeDb.selectNodeForPodWithItAtPriority(&singleNodeIterator{node: node}, jctx, priority, true, false); err != nil {
 				return nil, nil, err
 			} else {
 				jctx.PodSchedulingContext.SchedulingMethod = context.Rescheduled
@@ -703,7 +653,7 @@ func (nodeDb *NodeDb) getEffectiveAwayNodeTaints(awayNodeType types.AwayNodeType
 }
 
 func (nodeDb *NodeDb) selectNodeForJobWithTxnAndAwayNodeType(
-	txn *memdb.Txn,
+	txn storeTxn,
 	jctx *context.JobSchedulingContext,
 	awayNodeType types.AwayNodeType,
 ) (*internaltypes.Node, []*JobPreemptionInfo, error) {
@@ -755,7 +705,7 @@ func (nodeDb *NodeDb) selectNodeForJobWithTxnAndAwayNodeType(
 }
 
 func (nodeDb *NodeDb) selectNodeForJobWithTxnAtPriority(
-	txn *memdb.Txn,
+	txn storeTxn,
 	jctx *context.JobSchedulingContext,
 ) (*internaltypes.Node, []*JobPreemptionInfo, error) {
 	pctx := jctx.PodSchedulingContext
@@ -875,7 +825,7 @@ func assertPodSchedulingContextNode(pctx *context.PodSchedulingContext, node *in
 }
 
 func (nodeDb *NodeDb) selectNodeForJobWithUrgencyPreemption(
-	txn *memdb.Txn,
+	txn storeTxn,
 	jctx *context.JobSchedulingContext,
 	matchingNodeTypeIds []uint64,
 ) (*internaltypes.Node, error) {
@@ -910,7 +860,7 @@ func (nodeDb *NodeDb) selectNodeForJobWithUrgencyPreemption(
 }
 
 func (nodeDb *NodeDb) selectNodeForPodAtPriority(
-	txn *memdb.Txn,
+	txn storeTxn,
 	jctx *context.JobSchedulingContext,
 	matchingNodeTypeIds []uint64,
 	priority int32,
@@ -921,17 +871,11 @@ func (nodeDb *NodeDb) selectNodeForPodAtPriority(
 		indexResourceRequests[i] = jctx.KubernetesResourceRequirements.GetRawByNameZeroIfMissing(t)
 	}
 
-	indexNameByPriority := nodeDb.indexNameByPriority
 	keyIndexByPriority := nodeDb.keyIndexByPriority
 	if urgency {
-		indexNameByPriority = nodeDb.urgencyIndexNameByPriority
 		keyIndexByPriority = nodeDb.urgencyKeyIndexByPriority
 	}
 
-	indexName, ok := indexNameByPriority[priority]
-	if !ok {
-		return nil, errors.Errorf("no index for priority %d; must be in %v", priority, indexNameByPriority)
-	}
 	keyIndex, ok := keyIndexByPriority[priority]
 	if !ok {
 		return nil, errors.Errorf("no key index for priority %d; must be in %v", priority, keyIndexByPriority)
@@ -939,7 +883,6 @@ func (nodeDb *NodeDb) selectNodeForPodAtPriority(
 	it, err := NewNodeTypesIterator(
 		txn,
 		matchingNodeTypeIds,
-		indexName,
 		priority,
 		keyIndex,
 		nodeDb.indexedResources,
@@ -961,17 +904,20 @@ func (nodeDb *NodeDb) selectNodeForPodAtPriority(
 }
 
 func (nodeDb *NodeDb) selectNodeForPodWithItAtPriority(
-	it memdb.ResultIterator,
+	it candidateIterator,
 	jctx *context.JobSchedulingContext,
 	priority int32,
 	onlyCheckDynamicRequirements bool,
 	urgency bool,
 ) (*internaltypes.Node, error) {
 	var selectedNode *internaltypes.Node
-	for obj := it.Next(); obj != nil; obj = it.Next() {
-		node := obj.(*internaltypes.Node)
+	for {
+		node, err := it.NextNode()
+		if err != nil {
+			return nil, err
+		}
 		if node == nil {
-			return nil, nil
+			break
 		}
 
 		// Node types already exclude other pools' nodes for non-eligible jobs; this covers the assigned-node path.
@@ -982,7 +928,6 @@ func (nodeDb *NodeDb) selectNodeForPodWithItAtPriority(
 
 		var matches bool
 		var reason PodRequirementsNotMetReason
-		var err error
 		if onlyCheckDynamicRequirements {
 			// Always reschedule jobs onto overallocated nodes
 			// Otherwise we may preempt jobs because the resources have unexpectedly reduced momentarily
@@ -1025,7 +970,7 @@ func (nodeDb *NodeDb) selectNodeForPodWithItAtPriority(
 //
 // It does this by considering all evicted jobs in the reverse order they would be scheduled in and preventing
 // from being re-scheduled the jobs that would be scheduled last.
-func (nodeDb *NodeDb) selectNodeForJobWithFairPreemption(txn *memdb.Txn, jctx *context.JobSchedulingContext) (*internaltypes.Node, *context.SchedulingType, []*JobPreemptionInfo, error) {
+func (nodeDb *NodeDb) selectNodeForJobWithFairPreemption(txn storeTxn, jctx *context.JobSchedulingContext) (*internaltypes.Node, *context.SchedulingType, []*JobPreemptionInfo, error) {
 	type consideredNode struct {
 		node                     *internaltypes.Node
 		availableResource        internaltypes.ResourceList
@@ -1039,39 +984,37 @@ func (nodeDb *NodeDb) selectNodeForJobWithFairPreemption(txn *memdb.Txn, jctx *c
 	// however we may only use this mix if urgency preemption is enabled
 	allowUrgencyPreemption := nodeDb.urgencyBeforeFairsharePreemption && !nodeDb.disableUrgencyScheduling
 
-	var selectedNode *internaltypes.Node
-	var schedulingType *context.SchedulingType
-	var preemptedJobs []*JobPreemptionInfo
+	// The walk over evicted jobs only reads the store; the winning node's evicted jobs are removed from the
+	// store once it is done, since the store must not be written mid-walk.
+	var chosen *consideredNode
+	var walkErr error
 	nodesById := make(map[string]*consideredNode)
-	it, err := txn.ReverseLowerBound(EvictedJobsTable, IndexIndex, math.MaxInt)
-	if err != nil {
-		return nil, nil, nil, errors.WithStack(err)
-	}
-	maxPriority := internaltypes.MinPriority
-	for obj := it.Next(); obj != nil && selectedNode == nil; obj = it.Next() {
-		evictedJobSchedulingContext := obj.(*EvictedJobSchedulingContext)
+	err := txn.DescendEvicted(func(evictedJobSchedulingContext *EvictedJobSchedulingContext) bool {
 		evictedJctx := evictedJobSchedulingContext.JobSchedulingContext
 
 		evictedJobSchedulingPriority, ok := nodeDb.getScheduledAtPriority(evictedJctx.JobId)
 		if !ok {
-			return nil, nil, nil, errors.Errorf("evicted job %s does not have scheduled at priority set in nodedb", evictedJctx.JobId)
+			walkErr = errors.Errorf("evicted job %s does not have scheduled at priority set in nodedb", evictedJctx.JobId)
+			return false
 		}
 
 		// Jobs should not preempt jobs with a higher priority, even via fairshare
 		if evictedJobSchedulingPriority > jctx.PodSchedulingContext.ScheduledAtPriority {
-			continue
+			return true
 		}
 
 		nodeId := evictedJctx.GetAssignedNodeId()
 		if nodeId == "" {
-			return nil, nil, nil, errors.Errorf("evicted job %s does not have an assigned nodeId", evictedJctx.JobId)
+			walkErr = errors.Errorf("evicted job %s does not have an assigned nodeId", evictedJctx.JobId)
+			return false
 		}
 
 		node, ok := nodesById[nodeId]
 		if !ok {
 			nodeFromDb, err := nodeDb.getNode(txn, nodeId)
 			if err != nil {
-				return nil, nil, nil, errors.WithStack(err)
+				walkErr = err
+				return false
 			}
 			availableResource := nodeFromDb.AllocatableAtPriority(internaltypes.EvictedPriority)
 			if allowUrgencyPreemption {
@@ -1092,7 +1035,7 @@ func (nodeDb *NodeDb) selectNodeForJobWithFairPreemption(txn *memdb.Txn, jctx *c
 		}
 
 		if node.staticRequirementsNotMet {
-			continue
+			return true
 		}
 
 		// Evict job, update available resource
@@ -1109,62 +1052,72 @@ func (nodeDb *NodeDb) selectNodeForJobWithFairPreemption(txn *memdb.Txn, jctx *c
 
 		dynamicRequirementsMet, _ := DynamicJobRequirementsMet(node.availableResource, jctx)
 		if !dynamicRequirementsMet {
-			continue
+			return true
 		}
 
 		staticRequirementsMet, reason, err := StaticJobRequirementsMet(node.node, jctx)
 		if err != nil {
-			return nil, nil, nil, err
+			walkErr = err
+			return false
 		}
 		if !staticRequirementsMet {
 			node.staticRequirementsNotMet = true
 			s := nodeDb.stringFromPodRequirementsNotMetReason(reason)
 			pctx.NumExcludedNodesByReason[s] += 1
-			continue
+			return true
 		}
 
-		nodeCopy := node.node.DeepCopyNilKeys()
-		fairShareResourcePreempted := node.node.AllocatableAtPriority(internaltypes.EvictedPriority)
-		for _, job := range node.evictedJobs {
-			jobId := job.JobSchedulingContext.JobId
-			priority, ok := nodeDb.getScheduledAtPriority(jobId)
-			if !ok {
-				priority = job.JobSchedulingContext.Job.PriorityClass().Priority
-			}
-
-			// Remove preempted job from node
-			if err = nodeCopy.RemoveJob(job.JobSchedulingContext.Job); err != nil {
-				return nil, nil, nil, err
-			}
-			// Remove preempted job from list of evicted jobs
-			if err := txn.Delete(EvictedJobsTable, job); err != nil {
-				return nil, nil, nil, errors.WithStack(err)
-			}
-
-			if priority > maxPriority {
-				maxPriority = priority
-			}
-			preemptedJobs = append(preemptedJobs, &JobPreemptionInfo{
-				PreemptedJob:      job.JobSchedulingContext,
-				PreemptionDetails: &context.PreemptionDetails{PreemptingJob: jctx.Job},
-			})
-			fairShareResourcePreempted = fairShareResourcePreempted.Add(job.JobSchedulingContext.KubernetesResourceRequirements)
-		}
-
-		selectedNode = nodeCopy
-		pctx.NodeId = selectedNode.GetId()
-		pctx.PreemptedAtPriority = maxPriority
-
-		fairShareOnly, _ := DynamicJobRequirementsMet(fairShareResourcePreempted, jctx)
-
-		if fairShareOnly {
-			schedulingType = new(context.ScheduledWithFairSharePreemption)
-		} else {
-			schedulingType = new(context.ScheduledWithFairShareAndUrgencyPreemption)
-		}
+		chosen = node
+		return false
+	})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if walkErr != nil {
+		return nil, nil, nil, walkErr
+	}
+	if chosen == nil {
+		return nil, nil, nil, nil
 	}
 
-	return selectedNode, schedulingType, preemptedJobs, nil
+	var preemptedJobs []*JobPreemptionInfo
+	maxPriority := internaltypes.MinPriority
+	nodeCopy := chosen.node.DeepCopyNilKeys()
+	fairShareResourcePreempted := chosen.node.AllocatableAtPriority(internaltypes.EvictedPriority)
+	for _, job := range chosen.evictedJobs {
+		jobId := job.JobSchedulingContext.JobId
+		priority, ok := nodeDb.getScheduledAtPriority(jobId)
+		if !ok {
+			priority = job.JobSchedulingContext.Job.PriorityClass().Priority
+		}
+
+		// Remove preempted job from node
+		if err := nodeCopy.RemoveJob(job.JobSchedulingContext.Job); err != nil {
+			return nil, nil, nil, err
+		}
+		// Remove preempted job from list of evicted jobs
+		if err := txn.DeleteEvicted(jobId); err != nil {
+			return nil, nil, nil, err
+		}
+
+		if priority > maxPriority {
+			maxPriority = priority
+		}
+		preemptedJobs = append(preemptedJobs, &JobPreemptionInfo{
+			PreemptedJob:      job.JobSchedulingContext,
+			PreemptionDetails: &context.PreemptionDetails{PreemptingJob: jctx.Job},
+		})
+		fairShareResourcePreempted = fairShareResourcePreempted.Add(job.JobSchedulingContext.KubernetesResourceRequirements)
+	}
+
+	pctx.NodeId = nodeCopy.GetId()
+	pctx.PreemptedAtPriority = maxPriority
+
+	schedulingType := new(context.ScheduledWithFairSharePreemption)
+	if fairShareOnly, _ := DynamicJobRequirementsMet(fairShareResourcePreempted, jctx); !fairShareOnly {
+		schedulingType = new(context.ScheduledWithFairShareAndUrgencyPreemption)
+	}
+	return nodeCopy, schedulingType, preemptedJobs, nil
 }
 
 // bindJobToNode returns a copy of node with job bound to it.
@@ -1261,7 +1214,7 @@ func (nodeDb *NodeDb) nodeTypesMatchingJob(jctx *context.JobSchedulingContext) (
 	return matchingNodeTypeIds, numExcludedNodesByReason, nil
 }
 
-func (nodeDb *NodeDb) upsertMany(txn *memdb.Txn, nodes []*internaltypes.Node) error {
+func (nodeDb *NodeDb) upsertMany(txn storeTxn, nodes []*internaltypes.Node) error {
 	for _, node := range nodes {
 		if err := nodeDb.upsert(txn, node); err != nil {
 			return err
@@ -1270,134 +1223,37 @@ func (nodeDb *NodeDb) upsertMany(txn *memdb.Txn, nodes []*internaltypes.Node) er
 	return nil
 }
 
-func (nodeDb *NodeDb) upsert(txn *memdb.Txn, node *internaltypes.Node) error {
+func (nodeDb *NodeDb) upsert(txn storeTxn, node *internaltypes.Node) error {
 	keys := make([][]byte, 2*nodeDb.numPriorities)
 	for i, p := range nodeDb.nodeDbPriorities {
 		keys[i] = nodeDb.nodeDbKey(keys[i], node.GetNodeTypeId(), node.AllocatableAtPriority(p), node.GetIndex())
-		if !nodeDb.urgencyBeforeFairsharePreemption {
-			// Nothing reads the urgency indexes, so leave their keys nil and let
-			// NodeIndex.FromObject omit this node from them entirely.
-			continue
+	}
+	// A nil key leaves the node out of that index. The urgency indexes are left empty when nothing reads them
+	// (urgency-before-fairshare ordering is off), and never hold nodes with nothing urgency-preemptible.
+	if nodeDb.urgencyBeforeFairsharePreemption && node.HasUrgencyPreemptibleResources() {
+		for i, p := range nodeDb.nodeDbPriorities {
+			urgencyKeyIndex := nodeDb.numPriorities + i
+			keys[urgencyKeyIndex] = nodeDb.nodeDbKey(keys[urgencyKeyIndex], node.GetNodeTypeId(), node.AllocatableAtPriorityNoEviction(p), node.GetIndex())
 		}
-		urgencyKeyIndex := nodeDb.numPriorities + i
-		keys[urgencyKeyIndex] = nodeDb.nodeDbKey(keys[urgencyKeyIndex], node.GetNodeTypeId(), node.AllocatableAtPriorityNoEviction(p), node.GetIndex())
 	}
 	node.Keys = keys
 
-	if err := txn.Insert(NodesTable, node); err != nil {
-		return errors.WithStack(err)
-	}
-	return nil
+	return txn.UpsertNode(node)
 }
 
 // EvictedJobSchedulingContextsByIndex returns the registered evicted jobs, in index order.
 // It is not part of NodeRepository; it exists so tests can inspect NodeDb's state.
 func (nodeDb *NodeDb) EvictedJobSchedulingContextsByIndex() ([]*EvictedJobSchedulingContext, error) {
-	txn := nodeDb.db.Txn(false)
-	defer txn.Abort()
-	it, err := txn.Get(EvictedJobsTable, IndexIndex)
-	if err != nil {
-		return nil, errors.WithStack(err)
-	}
-	var evicted []*EvictedJobSchedulingContext
-	for obj := it.Next(); obj != nil; obj = it.Next() {
-		evicted = append(evicted, obj.(*EvictedJobSchedulingContext))
-	}
-	return evicted, nil
+	return nodeDb.store.readTxn().EvictedByIndex()
 }
 
-func (nodeDb *NodeDb) addEvictedJobSchedulingContext(txn *memdb.Txn, index int, jctx *context.JobSchedulingContext) error {
-	if it, err := txn.Get(EvictedJobsTable, IdIndex, jctx.JobId); err != nil {
-		return errors.WithStack(err)
-	} else if obj := it.Next(); obj != nil {
+func (nodeDb *NodeDb) addEvictedJobSchedulingContext(txn storeTxn, index int, jctx *context.JobSchedulingContext) error {
+	if existing, err := txn.GetEvicted(jctx.JobId); err != nil {
+		return err
+	} else if existing != nil {
 		return errors.Errorf("tried to insert evicted job %s with duplicate index %d", jctx.JobId, index)
 	}
-	if err := txn.Insert(EvictedJobsTable, &EvictedJobSchedulingContext{JobId: jctx.JobId, Index: index, JobSchedulingContext: jctx}); err != nil {
-		return errors.WithStack(err)
-	}
-	return nil
-}
-
-func nodeDbSchema(priorities []int32, resources []string) (*memdb.DBSchema, map[int32]string, map[int32]int, map[int32]string, map[int32]int) {
-	nodesTable, indexNameByPriority, keyIndexByPriority, urgencyIndexNameByPriority, urgencyKeyIndexByPriority := nodesTableSchema(priorities)
-	evictionsTable := evictionsTableSchema()
-	return &memdb.DBSchema{
-		Tables: map[string]*memdb.TableSchema{
-			nodesTable.Name:     nodesTable,
-			evictionsTable.Name: evictionsTable,
-		},
-	}, indexNameByPriority, keyIndexByPriority, urgencyIndexNameByPriority, urgencyKeyIndexByPriority
-}
-
-func nodesTableSchema(priorities []int32) (*memdb.TableSchema, map[int32]string, map[int32]int, map[int32]string, map[int32]int) {
-	n := len(priorities)
-	indexes := make(map[string]*memdb.IndexSchema, 2*n+1)
-	indexes[IdIndex] = &memdb.IndexSchema{
-		Name:    IdIndex,
-		Unique:  true,
-		Indexer: createNodeIdIndex(),
-	}
-
-	indexNameByPriority := make(map[int32]string, n)
-	keyIndexByPriority := make(map[int32]int, n)
-	urgencyIndexNameByPriority := make(map[int32]string, n)
-	urgencyKeyIndexByPriority := make(map[int32]int, n)
-
-	for i, priority := range priorities {
-		name := nodeIndexName(i)
-		indexNameByPriority[priority] = name
-		keyIndexByPriority[priority] = i
-		indexes[name] = &memdb.IndexSchema{
-			Name:    name,
-			Unique:  true,
-			Indexer: &NodeIndex{KeyIndex: i},
-		}
-
-		urgencyKeyIndex := n + i
-		urgencyName := nodeIndexName(urgencyKeyIndex)
-		urgencyIndexNameByPriority[priority] = urgencyName
-		urgencyKeyIndexByPriority[priority] = urgencyKeyIndex
-		indexes[urgencyName] = &memdb.IndexSchema{
-			Name:         urgencyName,
-			Unique:       true,
-			AllowMissing: true,
-			Indexer:      &NodeIndex{KeyIndex: urgencyKeyIndex, Urgency: true},
-		}
-	}
-	return &memdb.TableSchema{
-		Name:    NodesTable,
-		Indexes: indexes,
-	}, indexNameByPriority, keyIndexByPriority, urgencyIndexNameByPriority, urgencyKeyIndexByPriority
-}
-
-func evictionsTableSchema() *memdb.TableSchema {
-	return &memdb.TableSchema{
-		Name: EvictedJobsTable,
-		Indexes: map[string]*memdb.IndexSchema{
-			IdIndex: {
-				Name:    IdIndex,
-				Unique:  true,
-				Indexer: &memdb.StringFieldIndex{Field: "JobId"},
-			},
-			IndexIndex: {
-				Name:    IndexIndex,
-				Unique:  true,
-				Indexer: &memdb.IntFieldIndex{Field: "Index"},
-			},
-			// Non-unique index of gang members by gang key (queue, gang id).
-			// Used to find active members of a gang
-			GangKeyIndex: {
-				Name:         GangKeyIndex,
-				Unique:       false,
-				AllowMissing: true,
-				Indexer:      createGangKeyIndex(),
-			},
-		},
-	}
-}
-
-func nodeIndexName(keyIndex int) string {
-	return fmt.Sprintf("%d", keyIndex)
+	return txn.InsertEvicted(&EvictedJobSchedulingContext{JobId: jctx.JobId, Index: index, JobSchedulingContext: jctx})
 }
 
 // stringFromPodRequirementsNotMetReason returns the string representation of reason,

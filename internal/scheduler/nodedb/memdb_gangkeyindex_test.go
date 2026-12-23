@@ -95,13 +95,13 @@ func TestGangKeyIndex_ReturnsSiblingsAndSkipsNonGang(t *testing.T) {
 	nonGangJobs := testfixtures.N1Cpu4GiJobs("A", testfixtures.PriorityClass0, 1)
 	allJobs := append(append([]*jobdb.Job{}, gangJobs...), nonGangJobs...)
 
-	txn := nodeDb.db.Txn(true)
+	txn := nodeDb.testMemdbTxn(true)
 	require.NoError(t, nodeDb.createAndInsertWithJobDbJobs(txn, allJobs, node))
 	txn.Commit()
 
 	evictJobs(t, nodeDb, allJobs, node.GetId(), 0)
 
-	txn = nodeDb.db.Txn(false)
+	txn = nodeDb.testMemdbTxn(false)
 	defer txn.Abort()
 
 	// Gang key returns both gang members.
@@ -118,4 +118,9 @@ func TestGangKeyIndex_ReturnsSiblingsAndSkipsNonGang(t *testing.T) {
 	it, err = txn.Get(EvictedJobsTable, GangKeyIndex, "A", "")
 	require.NoError(t, err)
 	assert.Nil(t, it.Next())
+}
+
+// testMemdbTxn opens a txn directly on nodeDb's memdb store, for tests of the memdb indexers.
+func (nodeDb *NodeDb) testMemdbTxn(write bool) *memdbStoreTxn {
+	return &memdbStoreTxn{Txn: nodeDb.store.(*memdbStore).db.Txn(write)}
 }
