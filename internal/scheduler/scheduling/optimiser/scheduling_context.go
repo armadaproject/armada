@@ -1,16 +1,15 @@
 package optimiser
 
 import (
-	"github.com/hashicorp/go-memdb"
-
 	"github.com/armadaproject/armada/internal/scheduler/internaltypes"
+	"github.com/armadaproject/armada/internal/scheduler/nodedb"
 	"github.com/armadaproject/armada/internal/scheduler/scheduling/context"
 )
 
 type SchedulingContext struct {
 	Sctx      *context.SchedulingContext
 	Queues    map[string]*QueueContext
-	NodeDbTxn *memdb.Txn
+	NodeDbTxn nodedb.ReadTxn
 }
 
 func FromSchedulingContext(sctx *context.SchedulingContext) *SchedulingContext {

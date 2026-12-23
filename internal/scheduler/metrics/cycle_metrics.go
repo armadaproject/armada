@@ -691,7 +691,7 @@ func (m *cycleMetrics) ReportSchedulerResult(ctx *armadacontext.Context, result 
 					}
 				}
 
-				nodes, err := schedulingStats.NodeDb.GetNodes()
+				nodes, err := schedulingStats.NodeDb.ReadTxn().GetNodes()
 				if err != nil {
 					log.Errorf("unable to generate node stats as failed to get nodes from nodeDb %s", err)
 				} else {
