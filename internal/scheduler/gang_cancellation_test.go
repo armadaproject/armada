@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -205,6 +206,85 @@ func TestPropagateGangCancellation(t *testing.T) {
 			require.Equal(t, ptr.To(tc.expectedReason), updated[2].CancelReason())
 			require.Equal(t, sibling.Jobset(), updated[2].Jobset())
 			require.False(t, members[2].CancelRequested())
+		})
+	}
+}
+
+func TestExpandGangCancellationRequests(t *testing.T) {
+	gang := createNQueuedGangJob(3, "gang-1", 3)
+	direct := gang[0].WithCancelRequested(true).WithCancelUser(ptr.To("alice"))
+	sibling := gang[1].WithJobset("other-job-set").WithRequestedPriority(42)
+	byJobSet := gang[2].WithCancelByJobsetRequested(true).WithCancelUser(ptr.To("bob"))
+	standalone := testfixtures.Test1Cpu4GiJob("queue", testfixtures.PriorityClass1).WithQueued(true)
+	otherQueue := createNQueuedGangJob(1, "gang-1", 3)[0].WithQueue("other")
+	otherGang := createNQueuedGangJob(1, "gang-2", 3)[0]
+
+	tests := map[string]struct {
+		updatedJobs  []*jobdb.Job
+		existingJobs []*jobdb.Job
+		expectedIDs  []string
+		propagated   bool
+	}{
+		"append missing sibling without crossing queue or gang boundaries": {
+			updatedJobs:  []*jobdb.Job{direct, standalone},
+			existingJobs: []*jobdb.Job{sibling, otherQueue, otherGang},
+			expectedIDs:  []string{direct.Id(), standalone.Id(), sibling.Id()},
+			propagated:   true,
+		},
+		"replace an updated sibling in place and deduplicate repeated targets": {
+			updatedJobs: []*jobdb.Job{sibling, byJobSet, standalone, direct, byJobSet},
+			expectedIDs: []string{sibling.Id(), byJobSet.Id(), standalone.Id(), direct.Id()},
+			propagated:  true,
+		},
+		"reverse order preserves existing updates and their metadata": {
+			updatedJobs: []*jobdb.Job{direct, standalone, byJobSet, sibling},
+			expectedIDs: []string{direct.Id(), standalone.Id(), byJobSet.Id(), sibling.Id()},
+			propagated:  true,
+		},
+		"preserve an existing request absent from the update list": {
+			updatedJobs:  []*jobdb.Job{byJobSet, sibling},
+			existingJobs: []*jobdb.Job{direct},
+			expectedIDs:  []string{byJobSet.Id(), sibling.Id(), direct.Id()},
+			propagated:   true,
+		},
+		"ignore a terminal sibling": {
+			updatedJobs:  []*jobdb.Job{byJobSet},
+			existingJobs: []*jobdb.Job{sibling, gang[0].WithQueued(false).WithSucceeded(true)},
+			expectedIDs:  []string{byJobSet.Id(), sibling.Id()},
+			propagated:   true,
+		},
+		"nonqueued member absent from updates prevents cancellation propagation": {
+			updatedJobs:  []*jobdb.Job{direct, sibling},
+			existingJobs: []*jobdb.Job{gang[2].WithQueued(false)},
+			expectedIDs:  []string{direct.Id(), sibling.Id()},
+		},
+		"terminal gang member with a cancellation request does not cancel active siblings": {
+			updatedJobs:  []*jobdb.Job{direct.WithQueued(false).WithCancelled(true)},
+			existingJobs: []*jobdb.Job{sibling},
+			expectedIDs:  []string{direct.Id()},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			original := slices.Clone(tc.updatedJobs)
+			txn := testfixtures.NewJobDbWithJobs(append(tc.existingJobs, tc.updatedJobs...)).ReadTxn()
+			expanded, err := expandGangCancellationRequests(txn, tc.updatedJobs)
+			require.NoError(t, err)
+			var ids []string
+			for _, job := range expanded {
+				ids = append(ids, job.Id())
+				if job.Id() == sibling.Id() && tc.propagated {
+					require.True(t, job.CancelRequested())
+					require.Equal(t, sibling.RequestedPriority(), job.RequestedPriority())
+				} else {
+					require.Same(t, txn.GetById(job.Id()), job)
+				}
+			}
+			require.Equal(t, tc.expectedIDs, ids)
+			require.False(t, txn.GetById(sibling.Id()).CancelRequested())
+			for i, job := range original {
+				require.Same(t, job, tc.updatedJobs[i])
+			}
 		})
 	}
 }

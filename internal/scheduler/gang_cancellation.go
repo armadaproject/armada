@@ -8,6 +8,43 @@ import (
 	"github.com/armadaproject/armada/internal/scheduler/jobdb"
 )
 
+// expandGangCancellationRequests prepares one update per job without writing to JobDB.
+func expandGangCancellationRequests(txn *jobdb.Txn, updatedJobs []*jobdb.Job) ([]*jobdb.Job, error) {
+	candidates := gangCancellationCandidates(updatedJobs)
+	if len(candidates) == 0 {
+		return updatedJobs, nil
+	}
+
+	// Keep each job's original position so a propagated cancellation replaces
+	// its pending update rather than being processed a second time.
+	expanded := make([]*jobdb.Job, 0, len(updatedJobs))
+	indexByID := make(map[string]int, len(updatedJobs))
+	addOrReplace := func(job *jobdb.Job) {
+		if i, exists := indexByID[job.Id()]; exists {
+			expanded[i] = job
+			return
+		}
+		indexByID[job.Id()] = len(expanded)
+		expanded = append(expanded, job)
+	}
+	for _, job := range updatedJobs {
+		addOrReplace(job)
+	}
+	for _, key := range candidates {
+		members, trigger, err := gangMembersForCancellation(txn, key)
+		if err != nil {
+			return nil, err
+		}
+		if trigger == nil {
+			continue
+		}
+		for _, member := range propagateGangCancellation(members, trigger) {
+			addOrReplace(member)
+		}
+	}
+	return expanded, nil
+}
+
 // gangCancellationCandidates identifies gangs to check against the full JobDB
 // membership. The incremental updates may contain only the targeted member.
 func gangCancellationCandidates(updatedJobs []*jobdb.Job) []gangKey {
