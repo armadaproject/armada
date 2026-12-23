@@ -18,7 +18,7 @@ import (
 type NodeType struct {
 	// Unique identifier. Used for map lookup.
 	id uint64
-	// Human-readable name, built from the pool, taints and labels. Used for reporting.
+	// Human-readable name. Used for reporting.
 	name string
 	// Pool of the nodes of this node type.
 	// Part of the node type so that jobs not eligible for cross-pool scheduling can exclude other pools' nodes up front.
