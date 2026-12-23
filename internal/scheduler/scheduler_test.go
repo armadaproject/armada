@@ -2618,6 +2618,50 @@ func TestScheduler_QueuedGangCancellationEvents(t *testing.T) {
 	}
 }
 
+func TestScheduler_RequeuedGangCancellationPreservesRunHistory(t *testing.T) {
+	gang := createNQueuedGangJob(2, "gang", 2)
+	for i, job := range gang {
+		// The previous lease was returned before the job was requeued.
+		job = job.WithNewRun("executor", "node", "node", "pool", 0)
+		previousRun := job.LatestRun().WithFailed(true).WithReturned(true)
+		gang[i] = job.WithUpdatedRun(previousRun).WithQueuedVersion(2).WithValidated(true)
+	}
+	gang[1] = gang[1].WithJobset("other-job-set")
+
+	tests := map[string]*jobdb.Job{
+		"individual cancellation": gang[0].WithCancelRequested(true),
+		"job-set cancellation":    gang[0].WithCancelByJobsetRequested(true),
+	}
+	for name, target := range tests {
+		t.Run(name, func(t *testing.T) {
+			s := &Scheduler{
+				clock:           clock.NewFakeClock(time.Now()),
+				shortJobPenalty: scheduling.NewShortJobPenalty(nil),
+			}
+			txn := testfixtures.NewJobDbWithJobs([]*jobdb.Job{target, gang[1]}).WriteTxn()
+			defer txn.Abort()
+
+			events, err := s.generateUpdateMessages(armadacontext.Background(), txn, []*jobdb.Job{target}, nil)
+			require.NoError(t, err)
+			for _, member := range gang {
+				updated := txn.GetById(member.Id())
+				require.True(t, updated.Cancelled())
+				assert.Equal(t, member.LatestRun(), updated.LatestRun())
+			}
+			var cancelledIDs []string
+			for _, seq := range events {
+				for _, event := range seq.Events {
+					assert.Nil(t, event.GetJobRunCancelled())
+					if cancelled := event.GetCancelledJob(); cancelled != nil {
+						cancelledIDs = append(cancelledIDs, cancelled.JobId)
+					}
+				}
+			}
+			require.ElementsMatch(t, []string{target.Id(), gang[1].Id()}, cancelledIDs)
+		})
+	}
+}
+
 func TestSubmitCheck_InvalidGangResource(t *testing.T) {
 	testClock := clock.NewFakeClock(time.Now())
 	s := &Scheduler{

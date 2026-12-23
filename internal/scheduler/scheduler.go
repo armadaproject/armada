@@ -1226,14 +1226,16 @@ func (s *Scheduler) generateUpdateMessagesFromJob(ctx *armadacontext.Context, jo
 		gangCancellationReason = ptr.Deref(job.CancelReason(), "")
 	}
 
-	// Has the job been requested cancelled. If so, cancel the job
+	// A requeued gang member's last run may already be terminal. Cancel the
+	// queued job without changing that run's outcome or emitting a run cancellation.
+	cancelRun := job.HasRuns() && !(gangCancellation && job.LatestRun().InTerminalState())
 	if job.CancelRequested() {
 		requestor := ptr.Deref(job.CancelUser(), "")
 		var cancelReason string
 		if cancelReasonPtr := job.CancelReason(); cancelReasonPtr != nil {
 			cancelReason = *cancelReasonPtr
 		}
-		if job.HasRuns() {
+		if cancelRun {
 			lastRun := job.LatestRun()
 			job = job.WithUpdatedRun(lastRun.WithoutTerminal().WithRunning(false).WithCancelled(true))
 
@@ -1279,7 +1281,7 @@ func (s *Scheduler) generateUpdateMessagesFromJob(ctx *armadacontext.Context, jo
 		}
 		events = append(events, cancelRequest)
 
-		if job.HasRuns() {
+		if cancelRun {
 			lastRun := job.LatestRun()
 			job = job.WithUpdatedRun(lastRun.WithoutTerminal().WithRunning(false).WithCancelled(true))
 
