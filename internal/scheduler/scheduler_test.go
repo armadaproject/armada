@@ -2673,6 +2673,70 @@ func TestScheduler_RequeuedGangCancellationPreservesRunHistory(t *testing.T) {
 	}
 }
 
+func TestScheduler_GangCancellationAtTimeout(t *testing.T) {
+	const timeout = 10 * time.Minute
+	start := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	// The shared fixture sets gang ID "id" and a required cardinality of four.
+	gangSchedulingInfo := protoutil.MustMarshall(preemptibleGangSchedulingInfo)
+	tests := map[string]struct {
+		cancelRequested bool
+	}{
+		"incomplete gang expires without cancellation":  {},
+		"cancellation takes precedence over expiration": {cancelRequested: true},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			testClock := clock.NewFakeClock(start.Add(timeout))
+			checker := &testSubmitChecker{checkSuccess: true}
+			publisher := &testPublisher{}
+			s := newGangTimeoutScheduler(timeout, testClock, checker)
+			s.leaderController = leaderelection.NewStandaloneLeaderController()
+			s.executorRepository = &testExecutorRepository{}
+			s.publisher = publisher
+
+			// Submit three distinct jobs to the same queue and gang, leaving it one member short.
+			ids := []string{util.NewULID(), util.NewULID(), util.NewULID()}
+			repo := &testJobRepository{}
+			for _, id := range ids {
+				repo.updatedJobs = append(repo.updatedJobs, database.Job{
+					JobID:          id,
+					Queue:          "queue",
+					Queued:         true,
+					Submitted:      start.UnixNano(),
+					SchedulingInfo: gangSchedulingInfo,
+				})
+			}
+			repo.updatedJobs[0].CancelRequested = tc.cancelRequested
+			s.jobRepository = repo
+
+			_, err := s.cycle(armadacontext.Background(), false, s.leaderController.GetToken(), false, 1)
+			require.NoError(t, err)
+			require.Empty(t, checker.checkedIDs)
+			if !tc.cancelRequested {
+				requireGangTimeoutRejections(t, publisher.eventSequences, ids, "gang id is incomplete after 10m0s: received 3 of 4 members")
+				return
+			}
+
+			// Each member gets only a cancellation, never a timeout rejection.
+			var cancelledIDs []string
+			for _, seq := range publisher.eventSequences {
+				require.Len(t, seq.Events, 1)
+				cancelled := seq.Events[0].GetCancelledJob()
+				require.NotNil(t, cancelled)
+				cancelledIDs = append(cancelledIDs, cancelled.JobId)
+			}
+			require.ElementsMatch(t, ids, cancelledIDs)
+			txn := s.jobDb.ReadTxn()
+			for _, id := range ids {
+				job := txn.GetById(id)
+				require.True(t, job.Cancelled())
+				require.False(t, job.Failed())
+				require.False(t, job.Queued())
+			}
+		})
+	}
+}
+
 func TestSubmitCheck_InvalidGangResource(t *testing.T) {
 	testClock := clock.NewFakeClock(time.Now())
 	s := &Scheduler{
