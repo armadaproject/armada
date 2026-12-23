@@ -2737,6 +2737,72 @@ func TestScheduler_GangCancellationAtTimeout(t *testing.T) {
 	}
 }
 
+func TestScheduler_GangCancellationLateArrival(t *testing.T) {
+	const timeout = 10 * time.Minute
+	ctx := armadacontext.Background()
+	testClock := clock.NewFakeClock(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC))
+	checker := &testSubmitChecker{checkSuccess: true, pools: []string{"pool"}}
+	publisher := &testPublisher{}
+	repo := &testJobRepository{}
+	s := newGangTimeoutScheduler(timeout, testClock, checker)
+	s.leaderController = leaderelection.NewStandaloneLeaderController()
+	s.executorRepository = &testExecutorRepository{}
+	s.publisher = publisher
+	s.jobRepository = repo
+
+	// Cancel the three known members before the fourth member arrives.
+	gangInfo := proto.Clone(preemptibleGangSchedulingInfo).(*schedulerobjects.JobSchedulingInfo)
+	gangInfo.ObjectRequirements[0].GetPodRequirements().ResourceRequirements = &v1.ResourceRequirements{
+		Requests: v1.ResourceList{"nvidia.com/gpu": resource.MustParse("8")},
+	}
+	info := protoutil.MustMarshall(gangInfo)
+	newMember := func() database.Job {
+		return database.Job{
+			JobID:          util.NewULID(),
+			Queue:          "queue",
+			Queued:         true,
+			Submitted:      testClock.Now().UnixNano(),
+			SchedulingInfo: info,
+		}
+	}
+	repo.updatedJobs = []database.Job{newMember(), newMember(), newMember()}
+	repo.updatedJobs[0].CancelRequested = true
+	_, err := s.cycle(ctx, false, s.leaderController.GetToken(), false, 1)
+	require.NoError(t, err)
+	require.Len(t, publisher.ReadAll(), 3)
+	txn := s.jobDb.ReadTxn()
+	for _, member := range repo.updatedJobs {
+		require.True(t, txn.GetById(member.JobID).Cancelled())
+	}
+
+	// The same gang ID must not carry over the cancellation or the original deadline.
+	testClock.Step(timeout + time.Minute)
+	late := newMember()
+	repo.updatedJobs = []database.Job{late}
+	_, err = s.cycle(ctx, false, s.leaderController.GetToken(), false, 2)
+	require.NoError(t, err)
+	require.Empty(t, publisher.ReadAll())
+	txn = s.jobDb.ReadTxn()
+	job := txn.GetById(late.JobID)
+	require.True(t, job.Queued())
+	require.False(t, job.CancelRequested())
+	require.False(t, job.Validated())
+	require.Empty(t, job.Pools())
+	require.Empty(t, txn.GetQueueDemand("pool", "queue"))
+
+	// With no further submissions, only the late member expires at its own deadline.
+	repo.updatedJobs = nil
+	testClock.Step(timeout - time.Nanosecond)
+	_, err = s.cycle(ctx, false, s.leaderController.GetToken(), false, 3)
+	require.NoError(t, err)
+	require.Empty(t, publisher.ReadAll())
+	testClock.Step(time.Nanosecond)
+	_, err = s.cycle(ctx, false, s.leaderController.GetToken(), false, 4)
+	require.NoError(t, err)
+	requireGangTimeoutRejections(t, publisher.ReadAll(), []string{late.JobID}, "gang id is incomplete after 10m0s: received 1 of 4 members")
+	require.Empty(t, checker.checkedIDs)
+}
+
 func TestSubmitCheck_InvalidGangResource(t *testing.T) {
 	testClock := clock.NewFakeClock(time.Now())
 	s := &Scheduler{
