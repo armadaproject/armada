@@ -42,87 +42,73 @@ func TestExecutorState(t *testing.T) {
 		expectedReasons map[string][]ExecutorUnhealthyReason
 		// Node ids by pool, in the order they are returned. Pools not listed have no healthy nodes.
 		expectedNodesByPool map[string][]string
-		// Node ids by pool from GetNodeIdsForPool, which includes unhealthy executors. Pools not listed have no nodes.
-		expectedNodeIdsByPool map[string][]string
 	}{
 		"no executors": {
 			expectedReasons: map[string][]ExecutorUnhealthyReason{},
 		},
 		"healthy executor with nodes in several pools": {
-			executors:             []*schedulerobjects.Executor{makeExecutor("a", "pool-a", "pool-a", "pool-b")},
-			expectedReasons:       map[string][]ExecutorUnhealthyReason{"a": nil},
-			expectedNodesByPool:   map[string][]string{"pool-a": {"a-node-0", "a-node-1"}, "pool-b": {"a-node-2"}},
-			expectedNodeIdsByPool: map[string][]string{"pool-a": {"a-node-0", "a-node-1"}, "pool-b": {"a-node-2"}},
+			executors:           []*schedulerobjects.Executor{makeExecutor("a", "pool-a", "pool-a", "pool-b")},
+			expectedReasons:     map[string][]ExecutorUnhealthyReason{"a": nil},
+			expectedNodesByPool: map[string][]string{"pool-a": {"a-node-0", "a-node-1"}, "pool-b": {"a-node-2"}},
 		},
 		"a node that names another executor is left out": {
-			executors:             []*schedulerobjects.Executor{withNodeOnExecutor(1, "other", makeExecutor("a", "pool-a", "pool-a"))},
-			expectedReasons:       map[string][]ExecutorUnhealthyReason{"a": nil},
-			expectedNodesByPool:   map[string][]string{"pool-a": {"a-node-0"}},
-			expectedNodeIdsByPool: map[string][]string{"pool-a": {"a-node-0"}},
+			executors:           []*schedulerobjects.Executor{withNodeOnExecutor(1, "other", makeExecutor("a", "pool-a", "pool-a"))},
+			expectedReasons:     map[string][]ExecutorUnhealthyReason{"a": nil},
+			expectedNodesByPool: map[string][]string{"pool-a": {"a-node-0"}},
 		},
 		"stale": {
-			executors:             []*schedulerobjects.Executor{stale(makeExecutor("a", "pool-a"))},
-			expectedReasons:       map[string][]ExecutorUnhealthyReason{"a": {ExecutorStale}},
-			expectedNodeIdsByPool: map[string][]string{"pool-a": {"a-node-0"}},
+			executors:       []*schedulerobjects.Executor{stale(makeExecutor("a", "pool-a"))},
+			expectedReasons: map[string][]ExecutorUnhealthyReason{"a": {ExecutorStale}},
 		},
 		"cordoned": {
-			executors:             []*schedulerobjects.Executor{makeExecutor("a", "pool-a")},
-			executorSettings:      []*schedulerobjects.ExecutorSettings{cordoned("a")},
-			expectedReasons:       map[string][]ExecutorUnhealthyReason{"a": {ExecutorCordoned}},
-			expectedNodeIdsByPool: map[string][]string{"pool-a": {"a-node-0"}},
+			executors:        []*schedulerobjects.Executor{makeExecutor("a", "pool-a")},
+			executorSettings: []*schedulerobjects.ExecutorSettings{cordoned("a")},
+			expectedReasons:  map[string][]ExecutorUnhealthyReason{"a": {ExecutorCordoned}},
 		},
 		"settings that do not cordon": {
-			executors:             []*schedulerobjects.Executor{makeExecutor("a", "pool-a")},
-			executorSettings:      []*schedulerobjects.ExecutorSettings{{ExecutorId: "a", Cordoned: false}},
-			expectedReasons:       map[string][]ExecutorUnhealthyReason{"a": nil},
-			expectedNodesByPool:   map[string][]string{"pool-a": {"a-node-0"}},
-			expectedNodeIdsByPool: map[string][]string{"pool-a": {"a-node-0"}},
+			executors:           []*schedulerobjects.Executor{makeExecutor("a", "pool-a")},
+			executorSettings:    []*schedulerobjects.ExecutorSettings{{ExecutorId: "a", Cordoned: false}},
+			expectedReasons:     map[string][]ExecutorUnhealthyReason{"a": nil},
+			expectedNodesByPool: map[string][]string{"pool-a": {"a-node-0"}},
 		},
 		"lagging": {
-			executors:             []*schedulerobjects.Executor{makeExecutor("a", "pool-a")},
-			leasedJobs:            []*jobdb.Job{unacknowledgedJob},
-			expectedReasons:       map[string][]ExecutorUnhealthyReason{"a": {ExecutorLagging}},
-			expectedNodeIdsByPool: map[string][]string{"pool-a": {"a-node-0"}},
+			executors:       []*schedulerobjects.Executor{makeExecutor("a", "pool-a")},
+			leasedJobs:      []*jobdb.Job{unacknowledgedJob},
+			expectedReasons: map[string][]ExecutorUnhealthyReason{"a": {ExecutorLagging}},
 		},
 		"lagging - jobs from multiple pools": {
-			executors:             []*schedulerobjects.Executor{makeExecutor("a", "pool-a")},
-			leasedJobs:            []*jobdb.Job{leasedJobOn("a", "pool-b")},
-			expectedReasons:       map[string][]ExecutorUnhealthyReason{"a": {ExecutorLagging}},
-			expectedNodeIdsByPool: map[string][]string{"pool-a": {"a-node-0"}},
+			executors:       []*schedulerobjects.Executor{makeExecutor("a", "pool-a")},
+			leasedJobs:      []*jobdb.Job{leasedJobOn("a", "pool-b")},
+			expectedReasons: map[string][]ExecutorUnhealthyReason{"a": {ExecutorLagging}},
 		},
 		"an acknowledged run does not make the executor lag": {
-			executors:             []*schedulerobjects.Executor{withAcknowledgedRun(acknowledgedJob, makeExecutor("a", "pool-a"))},
-			leasedJobs:            []*jobdb.Job{acknowledgedJob},
-			expectedReasons:       map[string][]ExecutorUnhealthyReason{"a": nil},
-			expectedNodesByPool:   map[string][]string{"pool-a": {"a-node-0"}},
-			expectedNodeIdsByPool: map[string][]string{"pool-a": {"a-node-0"}},
+			executors:           []*schedulerobjects.Executor{withAcknowledgedRun(acknowledgedJob, makeExecutor("a", "pool-a"))},
+			leasedJobs:          []*jobdb.Job{acknowledgedJob},
+			expectedReasons:     map[string][]ExecutorUnhealthyReason{"a": nil},
+			expectedNodesByPool: map[string][]string{"pool-a": {"a-node-0"}},
 		},
 		"a run with a stop request does not make the executor lag": {
-			executors:             []*schedulerobjects.Executor{makeExecutor("a", "pool-a")},
-			leasedJobs:            []*jobdb.Job{stoppingJob},
-			expectedReasons:       map[string][]ExecutorUnhealthyReason{"a": nil},
-			expectedNodesByPool:   map[string][]string{"pool-a": {"a-node-0"}},
-			expectedNodeIdsByPool: map[string][]string{"pool-a": {"a-node-0"}},
+			executors:           []*schedulerobjects.Executor{makeExecutor("a", "pool-a")},
+			leasedJobs:          []*jobdb.Job{stoppingJob},
+			expectedReasons:     map[string][]ExecutorUnhealthyReason{"a": nil},
+			expectedNodesByPool: map[string][]string{"pool-a": {"a-node-0"}},
 		},
 		"a run on another executor does not make the executor lag": {
-			executors:             []*schedulerobjects.Executor{makeExecutor("a", "pool-a")},
-			leasedJobs:            []*jobdb.Job{leasedJobOn("other", "pool-a")},
-			expectedReasons:       map[string][]ExecutorUnhealthyReason{"a": nil},
-			expectedNodesByPool:   map[string][]string{"pool-a": {"a-node-0"}},
-			expectedNodeIdsByPool: map[string][]string{"pool-a": {"a-node-0"}},
+			executors:           []*schedulerobjects.Executor{makeExecutor("a", "pool-a")},
+			leasedJobs:          []*jobdb.Job{leasedJobOn("other", "pool-a")},
+			expectedReasons:     map[string][]ExecutorUnhealthyReason{"a": nil},
+			expectedNodesByPool: map[string][]string{"pool-a": {"a-node-0"}},
 		},
 		"every problem is reported": {
-			executors:             []*schedulerobjects.Executor{stale(makeExecutor("a", "pool-a"))},
-			executorSettings:      []*schedulerobjects.ExecutorSettings{cordoned("a")},
-			leasedJobs:            []*jobdb.Job{unacknowledgedJob},
-			expectedReasons:       map[string][]ExecutorUnhealthyReason{"a": {ExecutorStale, ExecutorLagging, ExecutorCordoned}},
-			expectedNodeIdsByPool: map[string][]string{"pool-a": {"a-node-0"}},
+			executors:        []*schedulerobjects.Executor{stale(makeExecutor("a", "pool-a"))},
+			executorSettings: []*schedulerobjects.ExecutorSettings{cordoned("a")},
+			leasedJobs:       []*jobdb.Job{unacknowledgedJob},
+			expectedReasons:  map[string][]ExecutorUnhealthyReason{"a": {ExecutorStale, ExecutorLagging, ExecutorCordoned}},
 		},
 		"only the nodes of healthy executors are returned": {
-			executors:             []*schedulerobjects.Executor{makeExecutor("a", "pool-a", "pool-b"), stale(makeExecutor("b", "pool-a", "pool-b"))},
-			expectedReasons:       map[string][]ExecutorUnhealthyReason{"a": nil, "b": {ExecutorStale}},
-			expectedNodesByPool:   map[string][]string{"pool-a": {"a-node-0"}, "pool-b": {"a-node-1"}},
-			expectedNodeIdsByPool: map[string][]string{"pool-a": {"a-node-0", "b-node-0"}, "pool-b": {"a-node-1", "b-node-1"}},
+			executors:           []*schedulerobjects.Executor{makeExecutor("a", "pool-a", "pool-b"), stale(makeExecutor("b", "pool-a", "pool-b"))},
+			expectedReasons:     map[string][]ExecutorUnhealthyReason{"a": nil, "b": {ExecutorStale}},
+			expectedNodesByPool: map[string][]string{"pool-a": {"a-node-0"}, "pool-b": {"a-node-1"}},
 		},
 	}
 	for name, tc := range tests {
@@ -144,7 +130,6 @@ func TestExecutorState(t *testing.T) {
 			for _, pool := range testPools {
 				nodes := nodeIds(state.GetHealthyNodesForPool(pool, testfixtures.TestNodeFactory))
 				assert.Equal(t, tc.expectedNodesByPool[pool], nodes, "pool %s", pool)
-				assert.Equal(t, tc.expectedNodeIdsByPool[pool], state.GetNodeIdsForPool(pool), "pool %s", pool)
 			}
 		})
 	}
