@@ -110,12 +110,11 @@ func TestValidateConfig_WhenWellKnownTaintPatternIsInvalid_Fails(t *testing.T) {
 
 func TestKubernetesConfigurationNewWellKnownTaints(t *testing.T) {
 	kubernetesConfig := configuration.KubernetesConfiguration{
-		ToleratedTaints: []string{"legacy.example.com/dedicated"},
 		TaintCategorisation: configuration.TaintCategorisationConfiguration{
 			WellKnownTaints: configuration.WellKnownTaintsConfiguration{
 				Keys: []string{"user.example.com/dedicated"},
 				Admin: []configuration.WellKnownTaintAdminConfiguration{
-					{Category: "platform", Keys: []string{"platform.example.com/.*", "legacy\\.example\\.com/.*"}},
+					{Category: "platform", Keys: []string{"platform.example.com/.*"}},
 				},
 			},
 		},
@@ -128,17 +127,6 @@ func TestKubernetesConfigurationNewWellKnownTaints(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, configuration.UserWellKnownTaintCategory, taint.Category)
 	assert.True(t, taint.UserFacing)
-
-	taint, ok = wellKnownTaints.MatchWellKnownTaint("legacy.example.com/dedicated")
-	assert.True(t, ok)
-	assert.Empty(t, taint.Category)
-	assert.True(t, taint.UserFacing)
-
-	// A longer key must use the configured admin regex, not the legacy literal.
-	taint, ok = wellKnownTaints.MatchWellKnownTaint("legacy.example.com/dedicated-extra")
-	assert.True(t, ok)
-	assert.Equal(t, "platform", taint.Category)
-	assert.False(t, taint.UserFacing)
 
 	taint, ok = wellKnownTaints.MatchWellKnownTaint(constants.ReservationTaintKey)
 	assert.True(t, ok)

@@ -156,7 +156,8 @@ func NewJobDb(resourceListFactory *internaltypes.ResourceListFactory) *jobdb.Job
 		stringinterner.New(1024),
 		resourceListFactory,
 	)
-	jobDb.SetAggregateEnabled(true)
+	jobDb.SetQueuedAggregateEnabled(true)
+	jobDb.SetRunningAggregateEnabled(true)
 	// Mock out the clock and job run ID provider to ensure consistent IDs and timestamps are generated.
 	jobDb.SetClock(NewMockPassiveClock())
 	jobDb.SetJobRunIDProvider(NewMockIDProvider())
@@ -941,7 +942,6 @@ func TestSimpleNode(id string) *internaltypes.Node {
 		"",
 		nil,
 		nil,
-		false,
 		nil,
 		nil,
 		nil,
@@ -967,7 +967,6 @@ func TestNodeInPool(pool string, resources map[string]*resource.Quantity) *inter
 		false,
 		[]v1.Taint{},
 		nil,
-		false,
 		map[string]string{
 			TestHostnameLabel:                  id,
 			schedulerconfiguration.NodeIdLabel: id,
