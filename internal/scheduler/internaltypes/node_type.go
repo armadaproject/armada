@@ -1,6 +1,8 @@
 package internaltypes
 
 import (
+	"strings"
+
 	"github.com/segmentio/fasthash/fnv1a"
 	"golang.org/x/exp/maps"
 	"golang.org/x/exp/slices"
@@ -16,6 +18,8 @@ import (
 type NodeType struct {
 	// Unique identifier. Used for map lookup.
 	id uint64
+	// Human-readable name, built from the pool, taints and labels. Used for reporting.
+	name string
 	// Pool of the nodes of this node type.
 	// Part of the node type so that jobs not eligible for cross-pool scheduling can exclude other pools' nodes up front.
 	pool string
@@ -35,6 +39,11 @@ type NodeType struct {
 
 func (m *NodeType) GetId() uint64 {
 	return m.id
+}
+
+// GetName returns a human-readable name for the node type, e.g. "pool=gpu;taints=gpu=true:NoSchedule;labels=accelerator=a100".
+func (m *NodeType) GetName() string {
+	return m.name
 }
 
 func (m *NodeType) GetPool() string {
@@ -124,6 +133,7 @@ func NewNodeType(pool string, taints []v1.Taint, labels map[string]string, index
 
 	return &NodeType{
 		id:                 nodeTypeIdFromPoolTaintsAndLabels(pool, taints, labels, unsetIndexedLabels),
+		name:               nodeTypeName(pool, taints, labels),
 		pool:               pool,
 		taints:             taints,
 		labels:             labels,
@@ -171,6 +181,22 @@ func nodeTypeIdFromPoolTaintsAndLabels(pool string, taints []v1.Taint, labels, u
 		h = fnv1a.AddString64(h, "$")
 	}
 	return h
+}
+
+func nodeTypeName(pool string, taints []v1.Taint, labels map[string]string) string {
+	taintStrings := make([]string, len(taints))
+	for i, taint := range taints {
+		taintStrings[i] = taint.Key + "=" + taint.Value + ":" + string(taint.Effect)
+	}
+	slices.Sort(taintStrings)
+
+	labelStrings := make([]string, 0, len(labels))
+	for key, value := range labels {
+		labelStrings = append(labelStrings, key+"="+value)
+	}
+	slices.Sort(labelStrings)
+
+	return "pool=" + pool + ";taints=" + strings.Join(taintStrings, ",") + ";labels=" + strings.Join(labelStrings, ",")
 }
 
 // getFilteredTaints returns a list of taints satisfying the filter predicate.

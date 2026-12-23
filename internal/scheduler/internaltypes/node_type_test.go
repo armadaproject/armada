@@ -103,3 +103,38 @@ func makeSut() *NodeType {
 		map[string]bool{"label1": true, "label2": true, "label3": true},
 	)
 }
+
+func TestNodeType_GetName(t *testing.T) {
+	gpuTaint := v1.Taint{Key: "gpu", Value: "true", Effect: v1.TaintEffectNoSchedule}
+	gpuExecuteTaint := v1.Taint{Key: "gpu", Value: "true", Effect: v1.TaintEffectNoExecute}
+	spotTaint := v1.Taint{Key: "spot", Value: "", Effect: v1.TaintEffectNoSchedule}
+	labels := map[string]string{"zone": "a", "accelerator": "a100", "not-indexed": "x"}
+	indexedLabels := map[string]bool{"zone": true, "accelerator": true, "unset": true}
+
+	tests := map[string]struct {
+		nodeType *NodeType
+		expected string
+	}{
+		"no taints or labels": {
+			nodeType: NewNodeType("cpu", nil, nil, nil, nil),
+			expected: "pool=cpu;taints=;labels=",
+		},
+		"only indexed taints and labels are included, sorted": {
+			nodeType: makeSut(),
+			expected: "pool=pool;taints=taint1=value1:NoSchedule,taint2=value2:NoSchedule;labels=label1=value1,label2=value2",
+		},
+		"taints with the same key are sorted by effect": {
+			nodeType: NewNodeType("gpu", []v1.Taint{gpuTaint, spotTaint, gpuExecuteTaint}, labels, nil, indexedLabels),
+			expected: "pool=gpu;taints=gpu=true:NoExecute,gpu=true:NoSchedule,spot=:NoSchedule;labels=accelerator=a100,zone=a",
+		},
+		"taint order does not change the name": {
+			nodeType: NewNodeType("gpu", []v1.Taint{gpuExecuteTaint, spotTaint, gpuTaint}, labels, nil, indexedLabels),
+			expected: "pool=gpu;taints=gpu=true:NoExecute,gpu=true:NoSchedule,spot=:NoSchedule;labels=accelerator=a100,zone=a",
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, tc.nodeType.GetName())
+		})
+	}
+}
