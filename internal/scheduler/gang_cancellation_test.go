@@ -1,9 +1,11 @@
 package scheduler
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"k8s.io/utils/ptr"
 
 	"github.com/armadaproject/armada/internal/scheduler/jobdb"
 	"github.com/armadaproject/armada/internal/scheduler/testfixtures"
@@ -151,6 +153,58 @@ func TestGangCancellationTrigger(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, trigger)
 			require.Equal(t, tc.expectedTriggerID, trigger.Id())
+		})
+	}
+}
+
+func TestPropagateGangCancellation(t *testing.T) {
+	gang := createNQueuedGangJob(3, "gang-1", 3)
+	target := gang[0].WithCancelUser(ptr.To("alice"))
+	other := gang[1].WithCancelUser(ptr.To("bob")).WithCancelReason(ptr.To("original reason"))
+	sibling := gang[2].WithJobset("other-job-set")
+	prefix := "Gang member " + target.Id() + " cancelled"
+	// Leave one byte for a three-byte character at the API's 512-byte limit.
+	padding := strings.Repeat("a", 511-len(prefix+": "))
+
+	tests := map[string]struct {
+		trigger        *jobdb.Job
+		otherTarget    *jobdb.Job
+		expectedReason string
+	}{
+		"individual cancellation preserves an existing job-set request": {
+			trigger:        target.WithCancelRequested(true).WithCancelReason(ptr.To("incorrect configuration")),
+			otherTarget:    other.WithCancelByJobsetRequested(true),
+			expectedReason: prefix + ": incorrect configuration",
+		},
+		"job-set cancellation preserves an existing individual request": {
+			trigger:        target.WithCancelByJobsetRequested(true),
+			otherTarget:    other.WithCancelRequested(true),
+			expectedReason: prefix,
+		},
+		"empty reason omits the separator": {
+			trigger:        target.WithCancelRequested(true).WithCancelReason(ptr.To("")),
+			otherTarget:    other.WithCancelRequested(true),
+			expectedReason: prefix,
+		},
+		"long reason is truncated at a UTF-8 boundary": {
+			trigger:        target.WithCancelRequested(true).WithCancelReason(ptr.To(padding + "€")),
+			otherTarget:    other.WithCancelRequested(true),
+			expectedReason: prefix + ": " + padding,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			members := []*jobdb.Job{tc.trigger, tc.otherTarget, sibling}
+			updated := propagateGangCancellation(members, tc.trigger)
+			require.Len(t, updated, 3)
+			require.Same(t, tc.trigger, updated[0])
+			require.Same(t, tc.otherTarget, updated[1])
+			require.True(t, updated[2].CancelRequested())
+			require.False(t, updated[2].CancelByJobsetRequested())
+			require.Equal(t, ptr.To("alice"), updated[2].CancelUser())
+			require.Equal(t, ptr.To(tc.expectedReason), updated[2].CancelReason())
+			require.Equal(t, sibling.Jobset(), updated[2].Jobset())
+			require.False(t, members[2].CancelRequested())
 		})
 	}
 }

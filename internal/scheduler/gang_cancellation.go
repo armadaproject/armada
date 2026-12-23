@@ -1,6 +1,12 @@
 package scheduler
 
-import "github.com/armadaproject/armada/internal/scheduler/jobdb"
+import (
+	"slices"
+	"strings"
+
+	"github.com/armadaproject/armada/internal/common/util"
+	"github.com/armadaproject/armada/internal/scheduler/jobdb"
+)
 
 // gangCancellationCandidates identifies gangs to check against the full JobDB
 // membership. The incremental updates may contain only the targeted member.
@@ -51,4 +57,29 @@ func gangMembersForCancellation(txn *jobdb.Txn, key gangKey) ([]*jobdb.Job, *job
 		}
 	}
 	return active, trigger, nil
+}
+
+// propagateGangCancellation preserves the original request on each targeted member.
+func propagateGangCancellation(members []*jobdb.Job, trigger *jobdb.Job) []*jobdb.Job {
+	if trigger == nil {
+		return members
+	}
+
+	reason := "Gang member " + trigger.Id() + " cancelled"
+	if original := trigger.CancelReason(); original != nil && *original != "" {
+		reason += ": " + *original
+	}
+	// Match the API's 512-byte limit without leaving a partial UTF-8 character.
+	reason = strings.ToValidUTF8(util.Truncate(reason, 512), "")
+
+	updated := slices.Clone(members)
+	for i, member := range members {
+		if member.CancelRequested() || member.CancelByJobsetRequested() {
+			continue
+		}
+		updated[i] = member.WithCancelRequested(true).
+			WithCancelUser(trigger.CancelUser()).
+			WithCancelReason(&reason)
+	}
+	return updated
 }
