@@ -24,23 +24,31 @@ func gangCancellationCandidates(updatedJobs []*jobdb.Job) []gangKey {
 	return candidates
 }
 
-// gangMembersForCancellation returns the active members only if all are queued.
+// gangMembersForCancellation returns the active members and the cancellation
+// request to use for propagation only if all active members are queued.
 // A nonqueued member leaves cancellation scoped to the original request.
-func gangMembersForCancellation(txn *jobdb.Txn, key gangKey) ([]*jobdb.Job, error) {
+func gangMembersForCancellation(txn *jobdb.Txn, key gangKey) ([]*jobdb.Job, *jobdb.Job, error) {
 	members, err := txn.GetGangJobsByGangId(key.queue, key.gangId)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	active := members[:0]
+	var trigger *jobdb.Job
 	for _, member := range members {
 		if member.InTerminalState() {
 			continue
 		}
 		if !member.Queued() {
-			return nil, nil
+			return nil, nil, nil
 		}
 		active = append(active, member)
+		// JobDB iteration order must not determine the propagated requestor and reason.
+		if member.CancelRequested() || member.CancelByJobsetRequested() {
+			if trigger == nil || member.Id() < trigger.Id() {
+				trigger = member
+			}
+		}
 	}
-	return active, nil
+	return active, trigger, nil
 }

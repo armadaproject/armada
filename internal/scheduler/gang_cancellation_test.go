@@ -91,13 +91,66 @@ func TestGangMembersForCancellation(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			txn := testfixtures.NewJobDbWithJobs(tc.jobs).ReadTxn()
-			members, err := gangMembersForCancellation(txn, gangKeyForJob(target))
+			members, trigger, err := gangMembersForCancellation(txn, gangKeyForJob(target))
 			require.NoError(t, err)
+			if len(tc.expectedIDs) == 0 {
+				require.Nil(t, trigger)
+			} else {
+				require.NotNil(t, trigger)
+				require.Equal(t, target.Id(), trigger.Id())
+			}
 			var ids []string
 			for _, member := range members {
 				ids = append(ids, member.Id())
 			}
 			require.ElementsMatch(t, tc.expectedIDs, ids)
+		})
+	}
+}
+
+func TestGangCancellationTrigger(t *testing.T) {
+	gang := createNQueuedGangJob(3, "gang-1", 3)
+	low, high := gang[0], gang[1]
+	if low.Id() > high.Id() {
+		low, high = high, low
+	}
+	key := gangKeyForJob(low)
+
+	tests := map[string]struct {
+		jobs              []*jobdb.Job
+		expectedTriggerID string
+	}{
+		"individual cancellation has the smaller job ID": {
+			jobs:              []*jobdb.Job{low.WithCancelRequested(true), high.WithCancelByJobsetRequested(true), gang[2]},
+			expectedTriggerID: low.Id(),
+		},
+		"reversing insertion order preserves the trigger": {
+			jobs:              []*jobdb.Job{gang[2], high.WithCancelByJobsetRequested(true), low.WithCancelRequested(true)},
+			expectedTriggerID: low.Id(),
+		},
+		"job-set cancellation has the smaller job ID": {
+			jobs:              []*jobdb.Job{high.WithCancelRequested(true), low.WithCancelByJobsetRequested(true), gang[2]},
+			expectedTriggerID: low.Id(),
+		},
+		"smaller job ID has no cancellation request": {
+			jobs:              []*jobdb.Job{low, high.WithCancelRequested(true)},
+			expectedTriggerID: high.Id(),
+		},
+		"smaller job ID is already cancelled": {
+			jobs: []*jobdb.Job{
+				low.WithCancelRequested(true).WithCancelled(true).WithQueued(false),
+				high.WithCancelRequested(true),
+			},
+			expectedTriggerID: high.Id(),
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			txn := testfixtures.NewJobDbWithJobs(tc.jobs).ReadTxn()
+			_, trigger, err := gangMembersForCancellation(txn, key)
+			require.NoError(t, err)
+			require.NotNil(t, trigger)
+			require.Equal(t, tc.expectedTriggerID, trigger.Id())
 		})
 	}
 }
