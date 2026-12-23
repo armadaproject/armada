@@ -125,7 +125,7 @@ func Serve(ctx *armadacontext.Context, config *configuration.ArmadaConfig, healt
 	services = append(services, func() error {
 		return queueCache.Run(ctx)
 	})
-	eventRepository := event.NewEventRepository(eventDb)
+	eventRepository := event.NewEventRepository(eventDb, config.ExperimentalEmitJobFailedEventOnPreemption)
 
 	authorizer := auth.NewAuthorizer(
 		auth.NewPrincipalPermissionChecker(
