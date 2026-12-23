@@ -2541,6 +2541,83 @@ func TestGenerateUpdateMessages_QueuedGangCancellation(t *testing.T) {
 	require.ElementsMatch(t, []string{gang[0].Id(), gang[1].Id(), gang[2].Id()}, cancelledIDs)
 }
 
+func TestScheduler_QueuedGangCancellationEvents(t *testing.T) {
+	gang := createNQueuedGangJob(3, "gang", 3)
+	// Give the individual target the smaller ID so it wins attribution in the mixed case.
+	if gang[0].Id() > gang[1].Id() {
+		gang[0], gang[1] = gang[1], gang[0]
+	}
+	gang[1] = gang[1].WithJobset("other-job-set")
+	direct := gang[0].WithCancelRequested(true).WithCancelUser(pointer.String("alice")).WithCancelReason(pointer.String("bad input"))
+	byJobSet := gang[1].WithCancelByJobsetRequested(true).WithCancelUser(pointer.String("bob")).WithCancelReason(pointer.String("stop batch"))
+
+	tests := map[string]struct {
+		updatedJobs []*jobdb.Job
+		trigger     *jobdb.Job
+	}{
+		"individual request propagates across job sets": {
+			updatedJobs: []*jobdb.Job{direct},
+			trigger:     direct,
+		},
+		"job-set request propagates outside the targeted job set": {
+			updatedJobs: []*jobdb.Job{byJobSet},
+			trigger:     byJobSet,
+		},
+		"mixed requests retain their own metadata regardless of update order": {
+			updatedJobs: []*jobdb.Job{byJobSet, direct},
+			trigger:     direct,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			s := &Scheduler{
+				clock:           clock.NewFakeClock(time.Now()),
+				shortJobPenalty: scheduling.NewShortJobPenalty(nil),
+			}
+			txn := testfixtures.NewJobDbWithJobs(gang).WriteTxn()
+			defer txn.Abort()
+			require.NoError(t, txn.Upsert(tc.updatedJobs))
+
+			events, err := s.generateUpdateMessages(armadacontext.Background(), txn, tc.updatedJobs, nil)
+			require.NoError(t, err)
+			var cancelledIDs []string
+			for _, seq := range events {
+				require.NotEmpty(t, seq.Events)
+				cancelled := seq.Events[len(seq.Events)-1].GetCancelledJob()
+				require.NotNil(t, cancelled)
+				cancelledIDs = append(cancelledIDs, cancelled.JobId)
+				job := txn.GetById(cancelled.JobId)
+				require.NotNil(t, job)
+				require.Equal(t, job.Queue(), seq.Queue)
+				require.Equal(t, job.Jobset(), seq.JobSetName)
+
+				// Only the original job-set target needs a CancelJob before CancelledJob.
+				if cancelled.JobId == byJobSet.Id() && slices.Contains(tc.updatedJobs, byJobSet) {
+					require.Len(t, seq.Events, 2)
+					request := seq.Events[0].GetCancelJob()
+					require.NotNil(t, request)
+					require.Equal(t, byJobSet.Id(), request.JobId)
+					require.Equal(t, "bob", request.Requestor)
+				} else {
+					require.Len(t, seq.Events, 1)
+				}
+
+				wantUser := *tc.trigger.CancelUser()
+				wantReason := "Gang member " + tc.trigger.Id() + " cancelled: " + *tc.trigger.CancelReason()
+				for _, target := range tc.updatedJobs {
+					if cancelled.JobId == target.Id() {
+						wantUser = *target.CancelUser()
+						wantReason = *target.CancelReason()
+					}
+				}
+				assert.Equal(t, wantUser, cancelled.Requestor)
+				assert.Equal(t, wantReason, cancelled.Reason)
+			}
+			require.ElementsMatch(t, []string{gang[0].Id(), gang[1].Id(), gang[2].Id()}, cancelledIDs)
+		})
+	}
+}
+
 func TestSubmitCheck_InvalidGangResource(t *testing.T) {
 	testClock := clock.NewFakeClock(time.Now())
 	s := &Scheduler{
