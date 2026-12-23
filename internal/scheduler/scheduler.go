@@ -1142,7 +1142,7 @@ func runErrorDetail(runError *armadaevents.Error) string {
 // If there are no state changes then an empty slice will be returned.
 func (s *Scheduler) generateUpdateMessages(ctx *armadacontext.Context, txn *jobdb.Txn, updatedJobs []*jobdb.Job, jobRunErrors map[string]*armadaevents.Error) ([]*armadaevents.EventSequence, error) {
 	// Evaluate gang eligibility before processing any individual job transitions.
-	updatedJobs, err := expandGangCancellationRequests(txn, updatedJobs)
+	updatedJobs, cancelledGangs, err := expandGangCancellationRequests(txn, updatedJobs)
 	if err != nil {
 		return nil, err
 	}
@@ -1152,7 +1152,8 @@ func (s *Scheduler) generateUpdateMessages(ctx *armadacontext.Context, txn *jobd
 	// Generate any eventSequences that came out of synchronising the db state.
 	var events []*armadaevents.EventSequence
 	for _, job := range updatedJobs {
-		jobEvents, err := s.generateUpdateMessagesFromJob(ctx, job, jobRunErrors, queueRetryPolicies, txn)
+		gangCancellation := len(cancelledGangs) > 0 && cancelledGangs[gangKeyForJob(job)]
+		jobEvents, err := s.generateUpdateMessagesFromJob(ctx, job, jobRunErrors, queueRetryPolicies, txn, gangCancellation)
 		if err != nil {
 			return nil, err
 		}
@@ -1193,7 +1194,7 @@ func (s *Scheduler) buildQueueRetryPolicyMap(ctx *armadacontext.Context) map[str
 
 // generateUpdateMessages generates an EventSequence representing the state changes for a single job.
 // If there are no state changes it returns nil.
-func (s *Scheduler) generateUpdateMessagesFromJob(ctx *armadacontext.Context, job *jobdb.Job, jobRunErrors map[string]*armadaevents.Error, queueRetryPolicies map[string]string, txn *jobdb.Txn) (*armadaevents.EventSequence, error) {
+func (s *Scheduler) generateUpdateMessagesFromJob(ctx *armadacontext.Context, job *jobdb.Job, jobRunErrors map[string]*armadaevents.Error, queueRetryPolicies map[string]string, txn *jobdb.Txn, gangCancellation bool) (*armadaevents.EventSequence, error) {
 	var events []*armadaevents.EventSequence_Event
 
 	// Is the job already in a terminal state? If so then don't send any more messages
@@ -1217,6 +1218,12 @@ func (s *Scheduler) generateUpdateMessagesFromJob(ctx *armadacontext.Context, jo
 			},
 		}
 		events = append(events, jobReprioritised)
+	}
+
+	// Queued gang members may have no run event to carry the cancellation reason.
+	var gangCancellationReason string
+	if gangCancellation {
+		gangCancellationReason = ptr.Deref(job.CancelReason(), "")
 	}
 
 	// Has the job been requested cancelled. If so, cancel the job
@@ -1249,6 +1256,7 @@ func (s *Scheduler) generateUpdateMessagesFromJob(ctx *armadacontext.Context, jo
 				CancelledJob: &armadaevents.CancelledJob{
 					JobId:     job.Id(),
 					Requestor: requestor,
+					Reason:    gangCancellationReason,
 				},
 			},
 		}
@@ -1294,6 +1302,7 @@ func (s *Scheduler) generateUpdateMessagesFromJob(ctx *armadacontext.Context, jo
 				CancelledJob: &armadaevents.CancelledJob{
 					JobId:     job.Id(),
 					Requestor: requestor,
+					Reason:    gangCancellationReason,
 				},
 			},
 		}

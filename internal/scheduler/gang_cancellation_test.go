@@ -268,8 +268,9 @@ func TestExpandGangCancellationRequests(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			original := slices.Clone(tc.updatedJobs)
 			txn := testfixtures.NewJobDbWithJobs(append(tc.existingJobs, tc.updatedJobs...)).ReadTxn()
-			expanded, err := expandGangCancellationRequests(txn, tc.updatedJobs)
+			expanded, cancelledGangs, err := expandGangCancellationRequests(txn, tc.updatedJobs)
 			require.NoError(t, err)
+			require.Equal(t, tc.propagated, cancelledGangs[gangKeyForJob(sibling)])
 			var ids []string
 			for _, job := range expanded {
 				ids = append(ids, job.Id())

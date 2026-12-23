@@ -165,7 +165,7 @@ func runFailurePath(t *testing.T, sched *Scheduler, job *jobdb.Job, runErr *arma
 	require.NoError(t, txn.Upsert([]*jobdb.Job{job}))
 	jobErrors := map[string]*armadaevents.Error{job.LatestRun().Id(): runErr}
 	queueRetryPolicies := map[string]string{"testQueue": "test-policy"}
-	events, err := sched.generateUpdateMessagesFromJob(armadacontext.Background(), job, jobErrors, queueRetryPolicies, txn)
+	events, err := sched.generateUpdateMessagesFromJob(armadacontext.Background(), job, jobErrors, queueRetryPolicies, txn, false)
 	require.NoError(t, err)
 	require.NotNil(t, events)
 	return events, txn
@@ -785,7 +785,7 @@ func TestRetryPolicy_FFOff_FailedRunIdentity(t *testing.T) {
 	runError := containerErrorWithExitCode(42)
 	jobErrors := map[string]*armadaevents.Error{job.LatestRun().Id(): runError}
 
-	events, err := sched.generateUpdateMessagesFromJob(armadacontext.Background(), job, jobErrors, nil, txn)
+	events, err := sched.generateUpdateMessagesFromJob(armadacontext.Background(), job, jobErrors, nil, txn, false)
 	require.NoError(t, err)
 	require.NotNil(t, events)
 
@@ -825,7 +825,7 @@ func TestRetryPolicy_FFOff_ApiPreemptionIdentity(t *testing.T) {
 	defer txn.Abort()
 	require.NoError(t, txn.Upsert([]*jobdb.Job{job}))
 
-	events, err := sched.generateUpdateMessagesFromJob(armadacontext.Background(), job, nil, nil, txn)
+	events, err := sched.generateUpdateMessagesFromJob(armadacontext.Background(), job, nil, nil, txn, false)
 	require.NoError(t, err)
 	require.NotNil(t, events)
 
