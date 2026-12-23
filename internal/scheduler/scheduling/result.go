@@ -13,9 +13,7 @@ import (
 )
 
 type QueueStats struct {
-	GangsConsidered                  int
 	JobsConsidered                   int
-	GangsScheduled                   int
 	FirstGangConsideredSampleJobId   string
 	FirstGangConsideredResult        string
 	FirstGangConsideredQueuePosition int
@@ -24,7 +22,71 @@ type QueueStats struct {
 	LastGangScheduledQueueCost       float64
 	LastGangScheduledResources       internaltypes.ResourceList
 	LastGangScheduledQueueResources  internaltypes.ResourceList
-	Time                             time.Duration
+	NewGangs                         GangAttemptStats
+	ExistingGangs                    GangAttemptStats
+}
+
+// RecordNewJobScheduling records an attempt to schedule a gang of new jobs.
+// The scheduling type is how the gang was scheduled, or schedulercontext.None if it could not be scheduled.
+func (s *QueueStats) RecordNewJobScheduling(duration time.Duration, schedulingType schedulercontext.SchedulingType) {
+	s.NewGangs.record(duration, schedulingType)
+}
+
+// RecordExistingJobScheduling records an attempt to reschedule a gang of existing jobs after eviction.
+// The scheduling type is how the gang was scheduled, or schedulercontext.None if it could not be scheduled.
+func (s *QueueStats) RecordExistingJobScheduling(duration time.Duration, schedulingType schedulercontext.SchedulingType) {
+	s.ExistingGangs.record(duration, schedulingType)
+}
+
+func (s *QueueStats) GangsConsidered() int {
+	return s.NewGangs.Attempts() + s.ExistingGangs.Attempts()
+}
+
+func (s *QueueStats) GangsScheduled() int {
+	return s.NewGangs.Scheduled() + s.ExistingGangs.Scheduled()
+}
+
+func (s *QueueStats) TotalTime() time.Duration {
+	return s.NewGangs.Time() + s.ExistingGangs.Time()
+}
+
+type GangAttemptStats struct {
+	BySchedulingType map[schedulercontext.SchedulingType]AttemptStats
+}
+
+type AttemptStats struct {
+	Count int
+	Time  time.Duration
+}
+
+func (g *GangAttemptStats) record(duration time.Duration, schedulingType schedulercontext.SchedulingType) {
+	if g.BySchedulingType == nil {
+		g.BySchedulingType = map[schedulercontext.SchedulingType]AttemptStats{}
+	}
+	stats := g.BySchedulingType[schedulingType]
+	stats.Count++
+	stats.Time += duration
+	g.BySchedulingType[schedulingType] = stats
+}
+
+func (g *GangAttemptStats) Attempts() int {
+	attempts := 0
+	for _, stats := range g.BySchedulingType {
+		attempts += stats.Count
+	}
+	return attempts
+}
+
+func (g *GangAttemptStats) Scheduled() int {
+	return g.Attempts() - g.BySchedulingType[schedulercontext.None].Count
+}
+
+func (g *GangAttemptStats) Time() time.Duration {
+	var total time.Duration
+	for _, stats := range g.BySchedulingType {
+		total += stats.Time
+	}
+	return total
 }
 
 type PoolSchedulingTerminationReason string

@@ -26,6 +26,7 @@ var (
 	poolLabels                             = []string{poolLabel}
 	poolAndPriorityLabels                  = []string{poolLabel, priorityLabel}
 	poolAndQueueLabels                     = []string{poolLabel, queueLabel}
+	perQueueGangLabels                     = []string{poolLabel, queueLabel, jobTypeLabel, schedulingTypeLabel}
 	poolAndQueueAndPriorityClassTypeLabels = []string{poolLabel, queueLabel, priorityClassLabel, typeLabel}
 	poolAndShapeLabels                     = []string{poolLabel, jobShapeLabel}
 	poolAndShapeAndReasonLabels            = []string{poolLabel, jobShapeLabel, unschedulableReasonLabel}
@@ -178,7 +179,7 @@ func newPerCycleMetrics() *perCycleMetrics {
 			Name: ArmadaSchedulerMetricsPrefix + "gangs_considered",
 			Help: "Number of gangs considered in this scheduling cycle",
 		},
-		poolAndQueueLabels,
+		perQueueGangLabels,
 	)
 
 	gangsScheduled := prometheus.NewGaugeVec(
@@ -210,7 +211,7 @@ func newPerCycleMetrics() *perCycleMetrics {
 			Name: ArmadaSchedulerMetricsPrefix + "per_queue_schedule_cycle_times",
 			Help: "Per queue cycle time when in a scheduling round.",
 		},
-		poolAndQueueLabels,
+		perQueueGangLabels,
 	)
 
 	loopNumber := prometheus.NewGaugeVec(
@@ -662,11 +663,15 @@ func (m *cycleMetrics) ReportSchedulerResult(ctx *armadacontext.Context, result 
 
 			if schedulingStats != nil {
 				for queue, s := range schedulingStats.StatsPerQueue {
-					currentCycle.gangsConsidered.WithLabelValues(pool, queue).Set(float64(s.GangsConsidered))
-					currentCycle.gangsScheduled.WithLabelValues(pool, queue).Set(float64(s.GangsScheduled))
+					currentCycle.gangsScheduled.WithLabelValues(pool, queue).Set(float64(s.GangsScheduled()))
 					currentCycle.firstGangQueuePosition.WithLabelValues(pool, queue).Set(float64(s.FirstGangConsideredQueuePosition))
 					currentCycle.lastGangQueuePosition.WithLabelValues(pool, queue).Set(float64(s.LastGangScheduledQueuePosition))
-					currentCycle.perQueueCycleTime.WithLabelValues(pool, queue).Set(float64(s.Time.Milliseconds()))
+					for jobType, attempts := range map[string]scheduling.GangAttemptStats{newJobType: s.NewGangs, existingJobType: s.ExistingGangs} {
+						for schedulingType, typeStats := range attempts.BySchedulingType {
+							currentCycle.perQueueCycleTime.WithLabelValues(pool, queue, jobType, string(schedulingType)).Set(float64(typeStats.Time.Milliseconds()))
+							currentCycle.gangsConsidered.WithLabelValues(pool, queue, jobType, string(schedulingType)).Set(float64(typeStats.Count))
+						}
+					}
 				}
 
 				currentCycle.loopNumber.WithLabelValues(pool).Set(float64(schedulingStats.LoopNumber))
