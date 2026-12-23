@@ -2513,13 +2513,19 @@ func TestGenerateUpdateMessages_QueuedGangCancellation(t *testing.T) {
 		clock:           clock.NewFakeClock(time.Now()),
 		shortJobPenalty: scheduling.NewShortJobPenalty(nil),
 	}
-	gang := createNQueuedGangJob(3, "gang", 3)
+	pc := testfixtures.PriorityClass1
+	gang := testfixtures.WithGangAnnotationsJobs(testfixtures.N1GpuJobs("queue", pc, 3))
 	for i, job := range gang {
-		gang[i] = job.WithValidated(true)
+		gang[i] = job.WithQueued(true).WithValidated(true).WithPools([]string{"pool"})
 	}
 	gang[0] = gang[0].WithCancelRequested(true)
-	txn := testfixtures.NewJobDbWithJobs(gang).WriteTxn()
+	standalone := testfixtures.Test1GpuJob("queue", pc).WithQueued(true).WithValidated(true).WithPools([]string{"pool"})
+	txn := testfixtures.NewJobDbWithJobs(append(gang, standalone)).WriteTxn()
 	defer txn.Abort()
+
+	// Three gang members and one standalone job each request one GPU.
+	before := txn.GetQueueDemand("pool", "queue")[pc].GetByNameZeroIfMissing("nvidia.com/gpu")
+	require.Equal(t, int64(4), before.Value())
 
 	// Only the targeted member appears in the incremental database update.
 	updatedJobs := []*jobdb.Job{gang[0]}
@@ -2531,6 +2537,11 @@ func TestGenerateUpdateMessages_QueuedGangCancellation(t *testing.T) {
 		assert.True(t, updated.Cancelled(), "job %s should be cancelled", job.Id())
 		assert.False(t, updated.Queued(), "job %s should no longer be queued", job.Id())
 	}
+	// Only the standalone job should still contribute to queued demand.
+	require.True(t, txn.GetById(standalone.Id()).Queued())
+	after := txn.GetQueueDemand("pool", "queue")[pc].GetByNameZeroIfMissing("nvidia.com/gpu")
+	require.Equal(t, int64(1), after.Value())
+
 	var cancelledIDs []string
 	for _, seq := range events {
 		require.Len(t, seq.Events, 1)
