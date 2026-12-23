@@ -311,42 +311,56 @@ func reportPulsarEvent(ctx *armadacontext.Context, es *armadaevents.EventSequenc
 }
 
 func TestEventServer_GetJobSetEvents_StopsAtTheEndOfTheStreamWithoutAWatch(t *testing.T) {
+	seqNo := func(id string) *sequence.ExternalSeqNo {
+		parsed, err := sequence.Parse(id)
+		require.NoError(t, err)
+		return parsed
+	}
 	message := func(id string) *api.EventStreamMessage {
 		return &api.EventStreamMessage{Id: id, Message: &api.EventMessage{}}
 	}
 	tests := map[string]struct {
-		lastId        string
-		reads         []scriptedRead
-		expectedSent  []string
-		expectedReads int
+		lastId            *sequence.ExternalSeqNo
+		reads             []scriptedRead
+		expectedSent      []string
+		expectedReadsFrom []string
 	}{
 		"a stream whose last event the conversion drops stops after the read that reaches it": {
-			lastId:        "100:0:1:1",
-			reads:         []scriptedRead{{messages: []*api.EventStreamMessage{message("100:0:0:0")}, cursor: "100:0:1:1"}},
-			expectedSent:  []string{"100:0:0:0"},
-			expectedReads: 1,
+			lastId:            seqNo("100:0:1:1"),
+			reads:             []scriptedRead{{messages: []*api.EventStreamMessage{message("100:0:0:0")}, lastReadId: seqNo("100:0:1:1")}},
+			expectedSent:      []string{"100:0:0:0"},
+			expectedReadsFrom: []string{""},
 		},
-		"an event written after the start is not sent": {
-			lastId:        "100:0:1:1",
-			reads:         []scriptedRead{{messages: []*api.EventStreamMessage{message("100:0:0:0"), message("200:0:0:1")}, cursor: "200:0:0:1"}},
-			expectedSent:  []string{"100:0:0:0"},
-			expectedReads: 1,
-		},
-		"a stream reads again until it reaches the end": {
-			lastId: "200:0:0:1",
+		"a stream reads again from the last position until it reaches the end": {
+			lastId: seqNo("200:0:0:1"),
 			reads: []scriptedRead{
-				{messages: []*api.EventStreamMessage{message("100:0:0:1")}, cursor: "100:0:0:1"},
-				{messages: []*api.EventStreamMessage{message("200:0:0:1")}, cursor: "200:0:0:1"},
+				{messages: []*api.EventStreamMessage{message("100:0:0:0")}, lastReadId: seqNo("100:0:1:1")},
+				{messages: []*api.EventStreamMessage{message("200:0:0:1")}, lastReadId: seqNo("200:0:0:1")},
 			},
-			expectedSent:  []string{"100:0:0:1", "200:0:0:1"},
-			expectedReads: 2,
+			expectedSent:      []string{"100:0:0:0", "200:0:0:1"},
+			expectedReadsFrom: []string{"", "100:0:1:1"},
 		},
-		"a stream without events sends nothing": {
-			lastId:        "0",
-			reads:         []scriptedRead{{}},
-			expectedSent:  []string{},
-			expectedReads: 1,
+		"a read without API events does not end the stream before its end": {
+			lastId: seqNo("200:0:0:1"),
+			reads: []scriptedRead{
+				{lastReadId: seqNo("100:0:0:1")},
+				{messages: []*api.EventStreamMessage{message("200:0:0:1")}, lastReadId: seqNo("200:0:0:1")},
+			},
+			expectedSent:      []string{"200:0:0:1"},
+			expectedReadsFrom: []string{"", "100:0:0:1"},
 		},
+		"a read that passes the end sends its events and stops the stream": {
+			lastId:            seqNo("100:0:1:1"),
+			reads:             []scriptedRead{{messages: []*api.EventStreamMessage{message("100:0:0:0"), message("200:0:0:1")}, lastReadId: seqNo("200:0:0:1")}},
+			expectedSent:      []string{"100:0:0:0", "200:0:0:1"},
+			expectedReadsFrom: []string{""},
+		},
+		"a stream that expires during the read stops": {
+			lastId:            seqNo("100:0:0:1"),
+			reads:             []scriptedRead{{}},
+			expectedReadsFrom: []string{""},
+		},
+		"a stream without events sends nothing": {},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -356,47 +370,68 @@ func TestEventServer_GetJobSetEvents_StopsAtTheEndOfTheStreamWithoutAWatch(t *te
 			err := (&EventServer{}).serveEventsFromRepository(&api.JobSetRequest{Id: "job-set", Queue: "queue"}, repository, stream)
 
 			require.NoError(t, err)
-			sent := []string{}
+			var sent []string
 			for _, msg := range stream.sendMessages {
 				sent = append(sent, msg.Id)
 			}
 			assert.Equal(t, tc.expectedSent, sent)
-			assert.Equal(t, tc.expectedReads, repository.readCount)
+			assert.Equal(t, tc.expectedReadsFrom, repository.readsFrom)
 		})
 	}
 }
 
-// scriptedRead is one answer of scriptedEventRepository.ReadEvents.
-type scriptedRead struct {
-	messages []*api.EventStreamMessage
-	cursor   string
+func TestEventServer_GetJobSetEvents_WatchContinuesAfterAReadWithoutEvents(t *testing.T) {
+	ctx, cancel := armadacontext.WithCancel(armadacontext.Background())
+	t.Cleanup(cancel)
+	repository := &scriptedEventRepository{
+		reads: []scriptedRead{
+			{messages: []*api.EventStreamMessage{{Id: "100:0:0:0"}}, lastReadId: &sequence.ExternalSeqNo{Time: 100, SubSeq: 1, Last: true}},
+			{},
+			{messages: []*api.EventStreamMessage{{Id: "200:0:0:1"}}, lastReadId: &sequence.ExternalSeqNo{Time: 200, Last: true}},
+		},
+		onScriptEnd: cancel,
+	}
+	stream := &eventStreamMock{ctx: ctx}
+
+	err := (&EventServer{}).serveEventsFromRepository(&api.JobSetRequest{Id: "job-set", Queue: "queue", Watch: true}, repository, stream)
+
+	require.NoError(t, err)
+	assert.Equal(t, []*api.EventStreamMessage{{Id: "100:0:0:0"}, {Id: "200:0:0:1"}}, stream.sendMessages)
+	assert.Equal(t, []string{"", "100:0:1:1", "100:0:1:1", "200:0:0:1"}, repository.readsFrom)
 }
 
-// scriptedEventRepository gives the scripted reads in order, and then reads without events.
+// scriptedRead is one answer of scriptedEventRepository.ReadEvents.
+type scriptedRead struct {
+	messages   []*api.EventStreamMessage
+	lastReadId *sequence.ExternalSeqNo
+}
+
+// scriptedEventRepository gives the scripted reads in order, and then reads without events. It calls onScriptEnd at the
+// first read after the script.
 type scriptedEventRepository struct {
-	lastId    string
-	reads     []scriptedRead
-	readCount int
+	lastId      *sequence.ExternalSeqNo
+	reads       []scriptedRead
+	readsFrom   []string
+	onScriptEnd func()
 }
 
 func (r *scriptedEventRepository) CheckStreamExists(_ *armadacontext.Context, _ string, _ string) (bool, error) {
 	return true, nil
 }
 
-func (r *scriptedEventRepository) ReadEvents(_ *armadacontext.Context, _, _ string, _ string, _ int64, _ time.Duration) ([]*api.EventStreamMessage, *sequence.ExternalSeqNo, error) {
-	r.readCount++
-	if r.readCount > len(r.reads) {
+func (r *scriptedEventRepository) ReadEvents(_ *armadacontext.Context, _, _ string, lastId string, _ int64, _ time.Duration) ([]*api.EventStreamMessage, *sequence.ExternalSeqNo, error) {
+	r.readsFrom = append(r.readsFrom, lastId)
+	if len(r.readsFrom) > len(r.reads) {
+		if r.onScriptEnd != nil {
+			r.onScriptEnd()
+		}
 		return nil, nil, nil
 	}
-	read := r.reads[r.readCount-1]
-	if read.cursor == "" {
-		return read.messages, nil, nil
-	}
-	cursor, err := sequence.Parse(read.cursor)
-	return read.messages, cursor, err
+	read := r.reads[len(r.readsFrom)-1]
+	return read.messages, read.lastReadId, nil
 }
 
-func (r *scriptedEventRepository) GetLastMessageId(_ *armadacontext.Context, _, _ string) (string, error) {
+func (r *scriptedEventRepository) GetLastMessageId(_ *armadacontext.Context, _, _ string) (*sequence.ExternalSeqNo, error) {
 	return r.lastId, nil
 }
 
