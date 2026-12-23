@@ -37,6 +37,7 @@ const (
 	TriggerUndeletable            DebugTrigger = "undeletable"
 	TriggerExternallyDeleted      DebugTrigger = "externallyDeleted"
 	TriggerActiveDeadlineExceeded DebugTrigger = "activeDeadlineExceeded"
+	TriggerStopRequested          DebugTrigger = "stopRequested"
 )
 
 // Implemented by executor context.ClusterContext.
@@ -135,7 +136,26 @@ func (r *DebugMessageRenderer) Render(pod *v1.Pod, podEvents []*v1.Event, trigge
 	if !r.config.Enabled {
 		return ""
 	}
-	info := r.describe(pod, podEvents, trigger)
+	return r.serialize(pod, r.describe(pod, podEvents, trigger))
+}
+
+// RenderStopped returns the payload of a pod that the executor deleted for a cancel request. The pod
+// state of the delete notice holds the deletion fields of the final delete, which always has a grace
+// period of 0. So the payload takes the deletion timestamp from deadline, the deadline that an earlier
+// pod update gave, and omits it when deadline is zero.
+func (r *DebugMessageRenderer) RenderStopped(pod *v1.Pod, podEvents []*v1.Event, deadline time.Time) string {
+	if !r.config.Enabled {
+		return ""
+	}
+	info := r.describe(pod, podEvents, TriggerStopRequested)
+	info.Pod.DeletionTimestamp = ""
+	if !deadline.IsZero() {
+		info.Pod.DeletionTimestamp = deadline.UTC().Format(time.RFC3339)
+	}
+	return r.serialize(pod, info)
+}
+
+func (r *DebugMessageRenderer) serialize(pod *v1.Pod, info *PodDebugInfo) string {
 	// A pod that reported no state at all and was never scheduled leaves nothing to diagnose, so say
 	// nothing rather than record the trigger alone.
 	if info.Node == nil && info.Pod.isEmpty() {
@@ -160,8 +180,6 @@ func (r *DebugMessageRenderer) describe(pod *v1.Pod, podEvents []*v1.Event, trig
 
 // DeletionTimestamp is the deadline the API server computed as request time + grace period, not the
 // request time, so the time past it is how long the pod survived its own SIGKILL deadline.
-// DeletionGracePeriodSeconds is the in-API force-delete marker: it may only be shortened, so a force
-// delete of an already-terminating pod drops it to zero.
 func (r *DebugMessageRenderer) describePod(pod *v1.Pod, podEvents []*v1.Event) PodInfo {
 	info := PodInfo{
 		Phase:          string(pod.Status.Phase),
@@ -176,9 +194,24 @@ func (r *DebugMessageRenderer) describePod(pod *v1.Pod, podEvents []*v1.Event) P
 	}
 
 	info.DeletionTimestamp = pod.DeletionTimestamp.UTC().Format(time.RFC3339)
-	info.ForceTerminated = pointer.Bool(pod.DeletionGracePeriodSeconds != nil && *pod.DeletionGracePeriodSeconds == 0)
+	info.ForceTerminated = pointer.Bool(isForceTerminated(pod))
 	info.Finalizers = limitEntries(pod.Finalizers)
 	return info
+}
+
+// isForceTerminated returns true when the pod was deleted with a grace period of 0 while an app container
+// still ran. The kubelet ends every graceful stop with a delete with a grace period of 0, so the grace
+// period alone does not show a force delete.
+func isForceTerminated(pod *v1.Pod) bool {
+	if pod.DeletionGracePeriodSeconds == nil || *pod.DeletionGracePeriodSeconds != 0 {
+		return false
+	}
+	for _, container := range pod.Status.ContainerStatuses {
+		if container.State.Terminated == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // A node that no longer resolves is itself the diagnosis for a pod that will not terminate, so it is

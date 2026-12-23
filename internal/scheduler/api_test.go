@@ -1,11 +1,15 @@
 package scheduler
 
 import (
+	"bytes"
+	"context"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/gogo/protobuf/proto"
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -21,6 +25,7 @@ import (
 	"github.com/armadaproject/armada/internal/common/auth/permission"
 	"github.com/armadaproject/armada/internal/common/compress"
 	"github.com/armadaproject/armada/internal/common/constants"
+	"github.com/armadaproject/armada/internal/common/logging"
 	"github.com/armadaproject/armada/internal/common/mocks"
 	protoutil "github.com/armadaproject/armada/internal/common/proto"
 	"github.com/armadaproject/armada/internal/common/slices"
@@ -69,7 +74,7 @@ func TestExecutorApi_LeaseJobRuns(t *testing.T) {
 					runId2: api.JobState_RUNNING,
 				},
 				NodeType:                    "node-type-1",
-				Taints:                      []*v1.Taint{{Key: constants.ReservationTaintKey, Value: "test-reservation", Effect: v1.TaintEffectNoSchedule}},
+				NodeTaints:                  []*executorapi.NodeTaint{{Taint: &v1.Taint{Key: constants.ReservationTaintKey, Value: "test-reservation", Effect: v1.TaintEffectNoSchedule}, UserFacing: true}},
 				ResourceUsageByQueueAndPool: []*executorapi.PoolQueueResource{},
 			},
 		},
@@ -90,6 +95,7 @@ func TestExecutorApi_LeaseJobRuns(t *testing.T) {
 				ResourceUsageByQueueAndPool: []*schedulerobjects.PoolQueueResource{},
 				LastSeen:                    protoutil.ToTimestamp(testClock.Now().UTC()),
 				Taints:                      []*v1.Taint{{Key: constants.ReservationTaintKey, Value: "test-reservation", Effect: v1.TaintEffectNoSchedule}},
+				NodeTaints:                  []*schedulerobjects.NodeTaint{{Taint: &v1.Taint{Key: constants.ReservationTaintKey, Value: "test-reservation", Effect: v1.TaintEffectNoSchedule}, UserFacing: true}},
 				ReportingNodeType:           "node-type-1",
 				Reservation:                 "test-reservation",
 			},
@@ -351,6 +357,71 @@ func TestExecutorApi_LeaseJobRuns(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.expectedMsgs, capturedEvents)
 			cancel()
+		})
+	}
+}
+
+func TestExecutorFromLeaseRequestSkipsNodesWithMalformedTaints(t *testing.T) {
+	valid := &v1.Taint{Key: "example.com/dedicated", Value: "gpu", Effect: v1.TaintEffectNoSchedule}
+	tests := map[string]struct {
+		nodeTaints         []*executorapi.NodeTaint
+		expectSkipped      bool
+		expectedTaints     []*v1.Taint
+		expectedNodeTaints []*schedulerobjects.NodeTaint
+	}{
+		"node-missing-entry": {
+			nodeTaints:    []*executorapi.NodeTaint{{Taint: valid}, nil},
+			expectSkipped: true,
+		},
+		"node-missing-taint": {
+			nodeTaints:    []*executorapi.NodeTaint{{}},
+			expectSkipped: true,
+		},
+		"valid-node": {
+			nodeTaints:         []*executorapi.NodeTaint{{Taint: valid, Category: "user", UserFacing: true}},
+			expectedTaints:     []*v1.Taint{valid},
+			expectedNodeTaints: []*schedulerobjects.NodeTaint{{Taint: valid, Category: "user", UserFacing: true}},
+		},
+		"node-without-taints": {},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			logger := logging.FromZerolog(zerolog.New(&logs))
+			ctx := armadacontext.New(context.Background(), logger)
+			server := &ExecutorApi{clock: clock.NewFakeClock(time.Now()), nodeIdLabel: nodeIdName}
+			req := &executorapi.LeaseRequest{
+				ExecutorId: "executor-1",
+				Nodes: []*executorapi.NodeInfo{
+					{
+						Name:       name,
+						Labels:     map[string]string{nodeIdName: name},
+						NodeTaints: tc.nodeTaints,
+					},
+					{Name: "untainted-node", Labels: map[string]string{nodeIdName: "untainted-node"}},
+				},
+			}
+
+			executor := server.executorFromLeaseRequest(ctx, req)
+
+			if tc.expectSkipped {
+				require.Len(t, executor.Nodes, 1)
+				assert.Equal(t, 1, strings.Count(logs.String(), `"level":"warn"`))
+				assert.Contains(t, logs.String(), "executor-1")
+				assert.Contains(t, logs.String(), name)
+			} else {
+				require.Len(t, executor.Nodes, 2)
+				assert.Equal(t, name, executor.Nodes[0].Name)
+				assert.Equal(t, tc.expectedTaints, executor.Nodes[0].Taints)
+				assert.Equal(t, tc.expectedNodeTaints, executor.Nodes[0].NodeTaints)
+				assert.Empty(t, logs.String())
+			}
+			untainted := executor.Nodes[len(executor.Nodes)-1]
+			assert.Equal(t, "untainted-node", untainted.Name)
+			assert.Empty(t, untainted.Taints)
+			assert.Empty(t, untainted.NodeTaints)
+			assert.NotContains(t, logs.String(), "untainted-node")
 		})
 	}
 }

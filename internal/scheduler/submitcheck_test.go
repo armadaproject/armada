@@ -602,6 +602,7 @@ func GpuNode(pool string) *schedulerobjects.Node {
 			Effect: v1.TaintEffectNoSchedule,
 		},
 	}
+	node.NodeTaints = []*schedulerobjects.NodeTaint{{Taint: node.Taints[0]}}
 	node.Pool = pool
 	return node
 }
@@ -612,10 +613,12 @@ func GpuNode(pool string) *schedulerobjects.Node {
 // does not read executor settings.
 func cordon(node *schedulerobjects.Node) *schedulerobjects.Node {
 	node.Unschedulable = true
-	node.Taints = append(node.Taints, &v1.Taint{
+	taint := &v1.Taint{
 		Key:    v1.TaintNodeUnschedulable,
 		Effect: v1.TaintEffectNoSchedule,
-	})
+	}
+	node.Taints = append(node.Taints, taint)
+	node.NodeTaints = append(node.NodeTaints, &schedulerobjects.NodeTaint{Taint: taint})
 	return node
 }
 
