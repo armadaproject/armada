@@ -3623,13 +3623,9 @@ func TestPreemptingQueueScheduler_CrossPoolPreemptedFirst(t *testing.T) {
 				rate.NewLimiter(rate.Inf, 1000),
 			))
 			// Away queue for the cross-pool jobs (resolveQueueName maps them to "A-away").
-			require.NoError(t, sctx.AddQueueSchedulingContext(
+			require.NoError(t, sctx.AddAwayQueueSchedulingContext(
 				schedulingcontext.CalculateAwayQueueName("A"), 1, 1,
 				crossPoolJobDemand,
-				internaltypes.ResourceList{},
-				map[string]internaltypes.ResourceList{},
-				internaltypes.ResourceList{},
-				rate.NewLimiter(rate.Inf, 1000),
 			))
 			sctx.UpdateFairShares()
 
