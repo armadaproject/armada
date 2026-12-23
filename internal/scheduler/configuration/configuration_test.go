@@ -265,3 +265,32 @@ pools:
 		Eligibility: []CrossPoolSchedulingEligibilityRule{{PriorityClass: "armada-preemptible"}, {PriorityClass: "armada-resilient"}},
 	}, pool.CrossPoolScheduling)
 }
+
+func TestGetNodePools(t *testing.T) {
+	tests := map[string]struct {
+		pool     PoolConfig
+		expected []string
+	}{
+		"no cross-pool scheduling": {
+			pool:     PoolConfig{Name: "a"},
+			expected: []string{"a"},
+		},
+		"cross-pool scheduling": {
+			pool:     PoolConfig{Name: "a", CrossPoolScheduling: &CrossPoolSchedulingConfig{Pools: []string{"b", "c"}}},
+			expected: []string{"a", "b", "c"},
+		},
+		"deprecated away pools": {
+			pool:     PoolConfig{Name: "a", AwayPools: []AwayPoolConfig{{Name: "b"}}},
+			expected: []string{"a", "b"},
+		},
+		"duplicates are removed": {
+			pool:     PoolConfig{Name: "a", CrossPoolScheduling: &CrossPoolSchedulingConfig{Pools: []string{"b", "a", "b"}}},
+			expected: []string{"a", "b"},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, tc.pool.GetNodePools())
+		})
+	}
+}
