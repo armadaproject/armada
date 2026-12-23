@@ -1141,6 +1141,12 @@ func runErrorDetail(runError *armadaevents.Error) string {
 // generateUpdateMessages generates EventSequences representing the state changes on updated jobs.
 // If there are no state changes then an empty slice will be returned.
 func (s *Scheduler) generateUpdateMessages(ctx *armadacontext.Context, txn *jobdb.Txn, updatedJobs []*jobdb.Job, jobRunErrors map[string]*armadaevents.Error) ([]*armadaevents.EventSequence, error) {
+	// Evaluate gang eligibility before processing any individual job transitions.
+	updatedJobs, err := expandGangCancellationRequests(txn, updatedJobs)
+	if err != nil {
+		return nil, err
+	}
+
 	queueRetryPolicies := s.buildQueueRetryPolicyMap(ctx)
 
 	// Generate any eventSequences that came out of synchronising the db state.
