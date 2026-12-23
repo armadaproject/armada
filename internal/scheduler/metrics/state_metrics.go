@@ -108,7 +108,7 @@ func newJobStateMetrics(
 			Name: ArmadaSchedulerMetricsPrefix + "job_resource_seconds_lost_to_preemption",
 			Help: "Resource seconds lost to preemption",
 		},
-		[]string{queueLabel, poolLabel, checkpointLabel, resourceLabel, typeLabel},
+		[]string{queueLabel, poolLabel, checkpointLabel, resourceLabel, typeLabel, preemptingPoolLabel},
 	)
 	retryPolicyDecisionsByQueue := prometheus.NewCounterVec(
 		prometheus.CounterOpts{
@@ -180,14 +180,15 @@ func (m *jobStateMetrics) ReportJobLeasedStateTransition(job *jobdb.Job) {
 
 // ReportJobPreemptedStateTransition reports the job as being preempted. This has to be reported separately because the state transition
 // logic does not work for job preempted!
-func (m *jobStateMetrics) ReportJobPreemptedStateTransition(job *jobdb.Job, preemptionType context.PreemptionType) {
+// preemptingPool is the pool whose scheduling caused the preemption, or "" if the preemption was not caused by a pool (e.g. via the API).
+func (m *jobStateMetrics) ReportJobPreemptedStateTransition(job *jobdb.Job, preemptionType context.PreemptionType, preemptingPool string) {
 	run := job.LatestRun()
 	duration, priorState := stateDuration(job, run, run.PreemptedTime())
 	m.updateStateDuration(job, preempted, priorState, duration)
-	m.recordPreemptedSecondsLost(job, duration, preemptionType, noCheckpointLabelValue)
+	m.recordPreemptedSecondsLost(job, duration, preemptionType, preemptingPool, noCheckpointLabelValue)
 	for _, checkpointDuration := range m.jobCheckpointIntervals {
 		timeSinceCheckpoint := math.Min(duration, checkpointDuration.Seconds())
-		m.recordPreemptedSecondsLost(job, timeSinceCheckpoint, preemptionType, durationToShortString(checkpointDuration))
+		m.recordPreemptedSecondsLost(job, timeSinceCheckpoint, preemptionType, preemptingPool, durationToShortString(checkpointDuration))
 	}
 }
 
@@ -199,7 +200,7 @@ func (m *jobStateMetrics) ReportRetryPolicyDecision(job *jobdb.Job, policyName s
 	m.retryPolicyDecisionsByQueue.WithLabelValues(job.Queue(), run.Pool(), policyName, decision).Inc()
 }
 
-func (m *jobStateMetrics) recordPreemptedSecondsLost(job *jobdb.Job, duration float64, preemptionType context.PreemptionType, checkpointLabel string) {
+func (m *jobStateMetrics) recordPreemptedSecondsLost(job *jobdb.Job, duration float64, preemptionType context.PreemptionType, preemptingPool string, checkpointLabel string) {
 	run := job.LatestRun()
 	requests := job.AllResourceRequirements()
 
@@ -207,7 +208,7 @@ func (m *jobStateMetrics) recordPreemptedSecondsLost(job *jobdb.Job, duration fl
 		resQty := requests.GetByNameZeroIfMissing(string(res))
 		resSeconds := duration * float64(resQty.MilliValue()) / 1000
 		m.jobResourceSecondsLostToPreemptionByQueue.
-			WithLabelValues(job.Queue(), run.Pool(), checkpointLabel, res.String(), string(preemptionType)).Add(resSeconds)
+			WithLabelValues(job.Queue(), run.Pool(), checkpointLabel, res.String(), string(preemptionType), preemptingPool).Add(resSeconds)
 	}
 }
 
