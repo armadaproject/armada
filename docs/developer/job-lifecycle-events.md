@@ -319,14 +319,14 @@ The scheduler publisher also emits `PartitionMarker`. When an instance becomes t
 - `failure_category` and `failure_subcategory`: the classification of the failure.
 - `retry_policy_name`: the retry policy that decided the retry or the terminal failure.
 
-Preemption errors use the category `preemption`. The subcategory is the preemption type: `fairshare`, `urgency`, `optimiser`, `api`, `reconciler`, `unknown`, or `unknown-gang`.
+Preemption errors use the category `preemption`. The subcategory is the preemption type: `fairshare`, `urgency`, `optimiser`, `api`, `reconciler`, `fairshare-floating-resource`, `unknown`, or `unknown-gang`.
 
 ### Events that watchers receive
 
 Watchers receive external API events. The event ingester writes a filtered copy of the internal events to Redis, and the server converts them when a watcher reads them. The event ingester removes these items:
 
 - the `Groups` field of each event sequence
-- `JobRunSucceeded`, `JobValidated`, and `JobRunTerminatedDebugInfo`
+- `JobRunSucceeded`, `JobValidated`, `JobRunTerminatedDebugInfo`, `JobRunStopRequested`, and `JobRunStopped`
 - `JobRunErrors`, except for the `LeaseExpired` and `PodLeaseReturned` reasons
 - cancel reasons, start-up info, and debug messages
 
@@ -337,11 +337,11 @@ Watchers receive external API events. The event ingester writes a filtered copy 
 | `JobRunAssigned`            | `JobPendingEvent`                                 |                                                                          |
 | `JobRunRunning`             | `JobRunningEvent`                                 |                                                                          |
 | `JobSucceeded`              | `JobSucceededEvent`                               |                                                                          |
-| `JobErrors`                 | `JobFailedEvent`                                  | Carries the reason and the category. `Retryable` is true for a non-terminal error. |
+| `JobErrors`                 | `JobFailedEvent`                                  | Carries the reason and the category. `Retryable` is true for a non-terminal error. A `JobRunPreemptedError` gives no event, unless the server setting `experimentalEmitJobFailedEventOnPreemption` is true. |
 | `CancelJob`                 | `JobCancellingEvent`                              |                                                                          |
 | `CancelledJob`              | `JobCancelledEvent`                               |                                                                          |
 | `JobPreemptionRequested`    | `JobPreemptingEvent`                              |                                                                          |
-| `JobRunPreempted`           | `JobPreemptedEvent`                               |                                                                          |
+| `JobRunPreempted`           | `JobPreemptedEvent`                               | The terminal event of a preempted job.                                   |
 | `ReprioritiseJob`           | `JobReprioritizingEvent`                          |                                                                          |
 | `ReprioritisedJob`          | `JobReprioritizedEvent`                           |                                                                          |
 | `ResourceUtilisation`       | `JobUtilisationEvent`                             |                                                                          |
@@ -353,9 +353,11 @@ Watchers receive external API events. The event ingester writes a filtered copy 
 | `CancelJobSet`              | (none)                                            | Watchers see one `JobCancellingEvent` for each job.                      |
 | `JobRunTerminatedDebugInfo` | (none)                                            | Only Lookout stores this event.                                          |
 | `JobValidated`              | (none)                                            |                                                                          |
+| `JobRunStopRequested`       | (none)                                            |                                                                          |
+| `JobRunStopped`             | (none)                                            |                                                                          |
 | `ReprioritiseJobSet`        | (none)                                            |                                                                          |
 
-Watchers see the outcome of a job only when the scheduler emits the job-level event. Lookout updates the run state from the run-level events. It sets the job state to `Leased`, `Pending`, or `Running` from `JobRunLeased`, `JobRunAssigned`, and `JobRunRunning`, and sets `Queued` and the terminal job states from the job-level events.
+Watchers see the outcome of a job only when the scheduler emits the job-level event. A preemption is the exception: `JobPreemptedEvent` comes from the run-level `JobRunPreempted`, which the scheduler emits together with `JobErrors`. Lookout updates the run state from the run-level events. It sets the job state to `Leased`, `Pending`, or `Running` from `JobRunLeased`, `JobRunAssigned`, and `JobRunRunning`, and sets `Queued` and the terminal job states from the job-level events.
 
 ## Job failed
 
@@ -512,7 +514,7 @@ Three mechanisms preempt a job: a scheduling round, a request through the API or
 
 - **Run state:** `Preempted`.
 - **Job state:** `Preempted`.
-- **Watchers:** `JobPreemptedEvent` and `JobFailedEvent`.
+- **Watchers:** `JobPreemptedEvent`. When the server setting `experimentalEmitJobFailedEventOnPreemption` is true, a `JobFailedEvent` follows it, for clients that wait for `JobFailedEvent`. The setting is temporary.
 
 ### Preemption by the scheduler
 

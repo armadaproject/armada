@@ -11,6 +11,7 @@ import (
 	"github.com/armadaproject/armada/internal/common/stringinterner"
 	"github.com/armadaproject/armada/internal/common/types"
 	"github.com/armadaproject/armada/internal/scheduler/internaltypes"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
 const (
@@ -118,6 +119,10 @@ func TestJobRun_TestReturned(t *testing.T) {
 	assert.True(t, returnedRun.Returned())
 }
 
+func TestJobRun_Equal_Preempted(t *testing.T) {
+	assert.False(t, baseJobRun.Equal(baseJobRun.WithPreempted(true)))
+}
+
 func TestJobRun_TestRunAttempted(t *testing.T) {
 	attemptedRun := baseJobRun.WithAttempted(true)
 	assert.False(t, baseJobRun.RunAttempted())
@@ -181,4 +186,42 @@ func TestDeepCopy(t *testing.T) {
 	run.nodeId = "new nodeId"
 	run.executor = "new executor"
 	assert.Equal(t, expected, actual)
+}
+
+func TestStopRequestFromProto(t *testing.T) {
+	stopRequest := &armadaevents.JobRunStopRequested{
+		JobId:           "job-1",
+		RunId:           "run-1",
+		Cause:           armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+		Reason:          "reason",
+		Requestor:       "requestor",
+		PreemptionType:  "fairshare",
+		PreemptingJobId: "preempting-job",
+	}
+	assert.Equal(t, &StopRequest{
+		Cause:           armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+		Reason:          "reason",
+		Requestor:       "requestor",
+		PreemptionType:  "fairshare",
+		PreemptingJobId: "preempting-job",
+	}, stopRequestFromProto(stopRequest))
+}
+
+func TestJobRun_Equal_StopRequest(t *testing.T) {
+	preemption := &StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION}
+	tests := []struct {
+		name     string
+		a, b     *StopRequest
+		expected bool
+	}{
+		{name: "two runs without a stop request are equal", expected: true},
+		{name: "a stop request makes a run different", a: preemption, expected: false},
+		{name: "equal stop requests are equal", a: preemption, b: &StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION}, expected: true},
+		{name: "a different cause makes a run different", a: preemption, b: &StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION}, expected: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, baseJobRun.WithStopRequest(tc.a).Equal(baseJobRun.WithStopRequest(tc.b)))
+		})
+	}
 }

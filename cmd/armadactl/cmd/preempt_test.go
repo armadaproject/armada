@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"bytes"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -39,6 +41,17 @@ type queueCall struct {
 // not narrowed by queue expand to all of them.
 func testQueues() []*api.Queue {
 	return []*api.Queue{{Name: "queue-a"}, {Name: "queue-b"}}
+}
+
+// Compare the action and queue on each line independently of the filter details.
+func requireQueueMessages(t *testing.T, output, prefix string) {
+	t.Helper()
+	var messages []string
+	for line := range strings.SplitSeq(strings.TrimSpace(output), "\n") {
+		message, _, _ := strings.Cut(line, ",")
+		messages = append(messages, message)
+	}
+	require.ElementsMatch(t, []string{prefix + "queue-a", prefix + "queue-b"}, messages)
 }
 
 // withFakeAPIs runs the command's real PreRunE and then replaces the API
@@ -202,9 +215,10 @@ func TestPreemptNode(t *testing.T) {
 
 func TestPreemptQueues(t *testing.T) {
 	tests := map[string]struct {
-		args  []string
-		flags []flag
-		want  []queueCall
+		args             []string
+		flags            []flag
+		want             []queueCall
+		wantOutputPrefix string
 	}{
 		// Omitting priority-classes means all priority classes, which the
 		// queue API represents as an empty slice.
@@ -237,8 +251,9 @@ func TestPreemptQueues(t *testing.T) {
 			},
 		},
 		"preempts each selected queue": {
-			args:  []string{"queue-a", "queue-b"},
-			flags: nil,
+			wantOutputPrefix: "Requesting preemption of jobs matching queue: ",
+			args:             []string{"queue-a", "queue-b"},
+			flags:            nil,
 			want: []queueCall{
 				{queue: "queue-a", priorityClasses: []string{}, pools: []string{}},
 				{queue: "queue-b", priorityClasses: []string{}, pools: []string{}},
@@ -246,9 +261,10 @@ func TestPreemptQueues(t *testing.T) {
 		},
 		// dry-run reports what would happen without calling the API.
 		"dry-run calls nothing": {
-			args:  []string{"queue-a"},
-			flags: []flag{{"dry-run", "true"}},
-			want:  nil,
+			wantOutputPrefix: "(DRY RUN) Would preempt jobs matching queue: ",
+			args:             []string{"queue-a", "queue-b"},
+			flags:            []flag{{"dry-run", "true"}},
+			want:             nil,
 		},
 	}
 	for name, tc := range tests {
@@ -258,13 +274,15 @@ func TestPreemptQueues(t *testing.T) {
 
 			var got []queueCall
 			withFakeAPIs(t, a, cmd, func() {
-				a.Params.QueueAPI.GetAll = func() ([]*api.Queue, error) { return testQueues(), nil }
+				a.Params.QueueAPI.GetAll = func() ([]*api.Queue, error) { return append(testQueues(), &api.Queue{Name: "queue-other"}), nil }
 				a.Params.QueueAPI.Preempt = func(queue string, priorityClasses, pools []string) error {
 					got = append(got, queueCall{queue: queue, priorityClasses: priorityClasses, pools: pools})
 					return nil
 				}
 			})
 
+			var output bytes.Buffer
+			a.Out = &output
 			cmd.SetArgs(tc.args)
 			for _, f := range tc.flags {
 				require.NoError(t, cmd.Flags().Set(f.name, f.value))
@@ -272,6 +290,9 @@ func TestPreemptQueues(t *testing.T) {
 
 			require.NoError(t, cmd.Execute())
 			require.Equal(t, tc.want, got)
+			if tc.wantOutputPrefix != "" {
+				requireQueueMessages(t, output.String(), tc.wantOutputPrefix)
+			}
 		})
 	}
 }

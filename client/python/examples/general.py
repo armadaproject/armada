@@ -63,6 +63,7 @@ def wait_for_job_event(client, event_stream, job_id: str, event_state: EventType
         EventType.duplicate_found,
         EventType.failed,
         EventType.cancelled,
+        EventType.preempted,
     ]
 
     # Contains all the possible message types

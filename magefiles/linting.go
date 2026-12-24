@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
+	"io"
+	"os"
 	"strings"
 
 	semver "github.com/Masterminds/semver/v3"
@@ -12,20 +15,29 @@ import (
 
 const golangciLintModule = "github.com/golangci/golangci-lint/v2/cmd/golangci-lint"
 
-const golangciLintInstallHint = "run `mage BootstrapTools` and put Go's tool folder ($(go env GOPATH)/bin, or GOBIN if set) first on your PATH"
+const golangciLintInstallHint = "from the repository root, run `mage reinstallGolangciLint` and put Go's tool folder (GOBIN if set, otherwise the bin directory under the first GOPATH entry) first on your PATH"
 
-// Extract the golangci-lint version pinned in tools.yaml. The Go lint workflow pins the same version separately.
-func golangciLintPinnedVersion() (*semver.Version, error) {
+// Return the golangci-lint entry pinned in tools.yaml. The Go lint workflow pins the same version separately.
+func golangciLintPinnedTool() (string, error) {
 	tools := &ToolsList{}
 	if err := readYaml("tools.yaml", tools); err != nil {
-		return nil, err
+		return "", err
 	}
 	for _, tool := range tools.Tools {
-		if version, found := strings.CutPrefix(tool, golangciLintModule+"@"); found {
-			return semver.NewVersion(version)
+		if strings.HasPrefix(tool, golangciLintModule+"@") {
+			return tool, nil
 		}
 	}
-	return nil, errors.Errorf("%s not found in tools.yaml", golangciLintModule)
+	return "", errors.Errorf("%s not found in tools.yaml", golangciLintModule)
+}
+
+// Extract the golangci-lint version pinned in tools.yaml.
+func golangciLintPinnedVersion() (*semver.Version, error) {
+	tool, err := golangciLintPinnedTool()
+	if err != nil {
+		return nil, err
+	}
+	return semver.NewVersion(strings.TrimPrefix(tool, golangciLintModule+"@"))
 }
 
 // Extract the version of golangci-lint
@@ -61,6 +73,20 @@ func golangciLintCheck() error {
 	return nil
 }
 
+// ReinstallGolangciLint replaces the native linter with the release pinned in tools.yaml.
+func ReinstallGolangciLint() error {
+	pinned, err := golangciLintPinnedTool()
+	if err != nil {
+		return err
+	}
+	goTool, installEnv, err := armadaGoToolchain()
+	if err != nil {
+		return err
+	}
+	// Install the exact tools.yaml entry, as BootstrapTools does.
+	return sh.RunWith(installEnv, goTool, "install", pinned)
+}
+
 // Fixing Linting
 func LintFix() error {
 	return runGolangciLint("--fix")
@@ -80,9 +106,15 @@ func runGolangciLint(args ...string) error {
 	lintArgs = append(lintArgs, "--timeout", "10m")
 	if len(cmd) == 0 {
 		mg.Deps(golangciLintCheck)
-		output, err := golangcilintOutput(lintArgs...)
+		// Keep a copy of stderr, where golangci-lint reports errors, while still showing it.
+		var stdout, stderr bytes.Buffer
+		_, err := sh.Exec(nil, &stdout, io.MultiWriter(os.Stderr, &stderr), golangcilintBinary(), lintArgs...)
 		if err != nil {
-			fmt.Println(output)
+			fmt.Println(stdout.String())
+			// golangci-lint refuses to run when it was built with an older Go than go.mod targets.
+			if strings.Contains(stderr.String(), "used to build golangci-lint") {
+				return errors.Wrapf(err, "golangci-lint was built with an older Go than Armada targets; %s", golangciLintInstallHint)
+			}
 		}
 		return err
 	}

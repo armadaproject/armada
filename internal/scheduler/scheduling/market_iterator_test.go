@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/time/rate"
 
+	"github.com/armadaproject/armada/internal/scheduler/configuration"
 	"github.com/armadaproject/armada/internal/scheduler/pricing"
 	"github.com/armadaproject/armada/internal/scheduler/scheduling/context"
 	"github.com/armadaproject/armada/internal/scheduler/scheduling/fairness"
@@ -127,7 +128,7 @@ func createSchedulingContext(t *testing.T) *context.SchedulingContext {
 	)
 	require.NoError(t, err)
 	return context.NewSchedulingContext(
-		"pool",
+		configuration.PoolConfig{Name: "pool"},
 		fairnessCostProvider,
 		rate.NewLimiter(
 			rate.Limit(testfixtures.TestSchedulingConfig().MaximumSchedulingRate),

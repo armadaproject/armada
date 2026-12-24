@@ -149,7 +149,8 @@ func NewSimulator(
 		resourceListFactory,
 	)
 	jobDb.SetRespectNodePodLimits(schedulingConfig.RespectNodePodLimits)
-	jobDb.SetAggregateEnabled(schedulingConfig.ExperimentalAggregateDemand.Compare || schedulingConfig.ExperimentalAggregateDemand.Use)
+	jobDb.SetQueuedAggregateEnabled(schedulingConfig.ExperimentalAggregateDemand.Compare || schedulingConfig.ExperimentalAggregateDemand.Use)
+	jobDb.SetRunningAggregateEnabled(schedulingConfig.ExperimentalRunningAggregate.Compare || schedulingConfig.ExperimentalRunningAggregate.Use)
 	randomSeed := workloadSpec.RandomSeed
 	if randomSeed == 0 {
 		// Seed the RNG using the local time if no explicit random seed is provided.
@@ -562,8 +563,13 @@ func (s *Simulator) handleScheduleEvent(ctx *armadacontext.Context) error {
 		if err != nil {
 			return err
 		}
+		poolConfig := s.schedulingConfig.GetPoolConfig(pool)
+		if poolConfig == nil {
+			// A pool in the cluster spec need not have a scheduling config entry.
+			poolConfig = &configuration.PoolConfig{Name: pool}
+		}
 		sctx := schedulercontext.NewSchedulingContextAt(
-			pool,
+			*poolConfig,
 			fairnessCostProvider,
 			s.limiter,
 			nil, // no fairshare preemption rate limit in the simulator

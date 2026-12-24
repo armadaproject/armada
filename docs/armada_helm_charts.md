@@ -13,7 +13,7 @@
         - [`failedPodExpiry`](#failedpodexpiry)
         - [`stuckPodExpiry`](#stuckpodexpiry)
         - [`trackedNodeLabels`](#trackednodelabels)
-        - [`toleratedTaints`](#toleratedtaints)
+        - [`taintCategorisation`](#taintcategorisation)
         - [`minimumJobSize`](#minimumjobsize)
       - [Metrics](#metrics)
         - [`port`](#port)
@@ -205,9 +205,15 @@ applicationConfig:
     trackedNodeLabels:
     - label1
     - label2
-    toleratedTaints:
-    - taintName1
-    - taintName2
+    taintCategorisation:
+      wellKnownTaints:
+        keys:
+        - taintName1
+        - taintName2
+        admin:
+        - category: platform
+          keys:
+          - example.com/maintenance
     minimumJobSize:
       memory: 0.25
       cpu: 0.25
@@ -219,15 +225,30 @@ This is a list of node labels that `armada-executor` pays attention to, while ig
 
 `armada-executor` reports these labels back to `armada-server` to enable jobs setting `labelSelector`s to be matched to these nodes for scheduling purposes. 
 
-##### `toleratedTaints`
+##### `taintCategorisation`
 
-This is a list of node taints that `armada-executor` considers usable by jobs. 
+`wellKnownTaints.keys` lists user-facing taint keys, and `wellKnownTaints.admin` groups
+operator-managed keys under named categories. The executor recognizes these keys and reports the
+taints and their categories to the scheduler. Jobs must still tolerate a node's taints to be
+scheduled onto it. A node with an unrecognized `NoSchedule` taint is considered unavailable by
+the executor. The reservation taint is recognized automatically.
 
-By default, tainted nodes are ignored by `armada-executor`, and armada does not try to schedule jobs on them.
+```yaml
+taintCategorisation:
+  categoriseUnknownTaints: false
+  wellKnownTaints:
+    keys:
+      - example.com/dedicated
+    admin:
+      - category: platform
+        keys:
+          - example.com/maintenance
+```
 
-This is an opt-in for tainted nodes that you want Armada to use and schedule jobs on.
-
-It reports these taints back to `armada-server`, so it uses them when schedule jobs onto clusters. In other words, only jobs that tolerate these taints are scheduled onto these nodes.
+Keys are matched literally unless they contain regex syntax other than dots (`*+?[](){}|^$`
+or a backslash). Regex patterns must match the entire key. `categoriseUnknownTaints` controls
+whether unrecognized taints receive the `unknown` category for submit checks; it does not make
+nodes with unrecognized `NoSchedule` taints available to the executor.
 
 ##### `minimumJobSize`
 

@@ -244,6 +244,8 @@ var preemptibleLeasedJob = testfixtures.NewJob(
 	true,
 ).WithNewRun("testExecutor", "test-node", "node", "pool", 5)
 
+var preemptibleRunningJob = preemptibleLeasedJob.WithUpdatedRun(preemptibleLeasedJob.LatestRun().WithRunning(true))
+
 var cancelledJob = testfixtures.NewJob(
 	util.NewULID(),
 	"testJobset",
@@ -769,6 +771,25 @@ func TestScheduler_TestCycle(t *testing.T) {
 			expectedJobRunErrors:    []jobRunId{{jobId: preemptibleLeasedJob.Id(), runId: preemptibleLeasedJob.LatestRun().Id()}},
 			expectedTerminal:        []string{preemptibleLeasedJob.Id()},
 			expectedQueuedVersion:   preemptibleLeasedJob.QueuedVersion(),
+		},
+		"Job Run preemption requested for a running job": {
+			initialJobs: []*jobdb.Job{preemptibleRunningJob},
+			runUpdates: []database.Run{
+				{
+					RunID:            preemptibleRunningJob.LatestRun().Id(),
+					JobID:            preemptibleRunningJob.Id(),
+					JobSet:           "testJobSet",
+					Executor:         "testExecutor",
+					Running:          true,
+					PreemptRequested: true,
+					Serial:           1,
+				},
+			},
+			expectedJobRunPreempted: []jobRunId{{jobId: preemptibleRunningJob.Id(), runId: preemptibleRunningJob.LatestRun().Id()}},
+			expectedJobErrors:       []string{preemptibleRunningJob.Id()},
+			expectedJobRunErrors:    []jobRunId{{jobId: preemptibleRunningJob.Id(), runId: preemptibleRunningJob.LatestRun().Id()}},
+			expectedTerminal:        []string{preemptibleRunningJob.Id()},
+			expectedQueuedVersion:   preemptibleRunningJob.QueuedVersion(),
 		},
 		"Gang Job Run preemption requested - preempts all members of the same gang": {
 			initialJobs: []*jobdb.Job{preemptibleGangJob1, preemptibleGangJob2},
@@ -1745,11 +1766,12 @@ func TestRun(t *testing.T) {
 	sched.clock = testClock
 
 	ctx, cancel := armadacontext.WithCancel(armadacontext.Background())
+	defer cancel()
 
 	//nolint:errcheck
 	go sched.Run(ctx)
 
-	time.Sleep(1 * time.Second)
+	require.Eventually(t, testClock.HasWaiters, time.Second, time.Millisecond)
 
 	// Function that runs a cycle and waits until it sees published messages
 	fireCycle := func() {
@@ -1859,7 +1881,7 @@ func TestRun_AsyncRunnerResetOnLeadershipChange(t *testing.T) {
 
 	//nolint:errcheck
 	go sched.Run(ctx)
-	time.Sleep(1 * time.Second)
+	require.Eventually(t, testClock.HasWaiters, time.Second, time.Millisecond)
 
 	fireCycle := func() {
 		wg := sync.WaitGroup{}
@@ -2036,12 +2058,13 @@ func TestJobPriceUpdates(t *testing.T) {
 			sched.clock = testClock
 
 			ctx, cancel := armadacontext.WithCancel(armadacontext.Background())
+			defer cancel()
 			jobRepo.initialJobs = []database.Job{tc.initialJob}
 
 			//nolint:errcheck
 			go sched.Run(ctx)
 
-			time.Sleep(1 * time.Second)
+			require.Eventually(t, testClock.HasWaiters, time.Second, time.Millisecond)
 
 			// Function that runs a cycle and waits until it sees published messages
 			fireCycle := func() {
@@ -2640,7 +2663,7 @@ func (t *testSchedulingAlgo) Schedule(_ *armadacontext.Context, txn *jobdb.Txn) 
 			return nil, errors.Errorf("was asked to preempt job %s but job is still queued", job.Id())
 		}
 		if run := job.LatestRun(); run != nil {
-			job = job.WithUpdatedRun(run.WithFailed(true))
+			job = job.WithUpdatedRun(run.WithRunning(false).WithFailed(true))
 		} else {
 			return nil, errors.Errorf("attempting to preempt job %s with no associated runs", job.Id())
 		}
@@ -2684,7 +2707,7 @@ func (t *testSchedulingAlgo) Schedule(_ *armadacontext.Context, txn *jobdb.Txn) 
 			return nil, errors.Errorf("was asked to fail job %s but job is still queued", job.Id())
 		}
 		if run := job.LatestRun(); run != nil {
-			job = job.WithUpdatedRun(run.WithFailed(true))
+			job = job.WithUpdatedRun(run.WithRunning(false).WithFailed(true))
 		} else {
 			return nil, errors.Errorf("attempting to fail job %s with no associated runs", job.Id())
 		}
@@ -2707,7 +2730,7 @@ func (t *testSchedulingAlgo) Schedule(_ *armadacontext.Context, txn *jobdb.Txn) 
 			return nil, errors.Errorf("was asked to preempt job %s but job is still queued", job.Id())
 		}
 		if run := job.LatestRun(); run != nil {
-			job = job.WithUpdatedRun(run.WithFailed(true))
+			job = job.WithUpdatedRun(run.WithRunning(false).WithFailed(true))
 		} else {
 			return nil, errors.Errorf("attempting to preempt job %s with no associated runs", job.Id())
 		}
@@ -2975,6 +2998,18 @@ var (
 		JobSet:              queuedJobA.JobSet,
 		Executor:            testExecutor,
 		Node:                testNode,
+		RunAttempted:        true,
+		Serial:              0,
+		ScheduledAtPriority: &scheduledAtPriority,
+	}
+	runningRunA = &database.Run{
+		RunID:               testfixtures.UUIDFromInt(1).String(),
+		JobID:               queuedJobA.JobID,
+		JobSet:              queuedJobA.JobSet,
+		Executor:            testExecutor,
+		Node:                testNode,
+		Pending:             true,
+		Running:             true,
 		RunAttempted:        true,
 		Serial:              0,
 		ScheduledAtPriority: &scheduledAtPriority,
@@ -3562,7 +3597,7 @@ func TestCycleConsistency(t *testing.T) {
 					runningJobA,
 				},
 				runUpdates: []*database.Run{
-					newRunA,
+					runningRunA,
 				},
 			},
 			idsOfJobsToPreempt:      []string{queuedJobA.JobID},
@@ -3640,7 +3675,7 @@ func TestCycleConsistency(t *testing.T) {
 					runningJobA,
 				},
 				runUpdates: []*database.Run{
-					newRunA,
+					runningRunA,
 				},
 			},
 			secondSchedulerDbUpdate: schedulerDbUpdate{
@@ -3667,7 +3702,7 @@ func TestCycleConsistency(t *testing.T) {
 					runningJobA,
 				},
 				runUpdates: []*database.Run{
-					newRunA,
+					runningRunA,
 				},
 			},
 			secondSchedulerDbUpdate: schedulerDbUpdate{
@@ -3690,7 +3725,7 @@ func TestCycleConsistency(t *testing.T) {
 		},
 	}
 	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
+		runCase := func(t *testing.T, db *pgxpool.Pool) {
 			ctx := armadacontext.Background()
 			testClock := clock.NewFakeClock(time.Unix(0, 0))
 
@@ -3754,36 +3789,39 @@ func TestCycleConsistency(t *testing.T) {
 			}
 
 			withTestSetup := func(f func(a, b *Scheduler, schedulerDb *scheduleringester.SchedulerDb) error) error {
-				return schedulerdb.WithTestDb(func(_ *schedulerdb.Queries, db *pgxpool.Pool) error {
-					// Create a schedulerDb using this db connection and initialise its state.
-					schedulerDb := scheduleringester.NewSchedulerDb(
-						db,
-						nil,
-						time.Second,
-						time.Second,
-						10*time.Second,
-					)
+				// Reset the scheduler state and serials while preserving real commits
+				// within each failover scenario.
+				if _, err := db.Exec(ctx, "TRUNCATE jobs, runs, markers, job_run_errors, job_metadata RESTART IDENTITY"); err != nil {
+					return fmt.Errorf("reset cycle consistency database: %w", err)
+				}
+				// Create a schedulerDb using this db connection and initialise its state.
+				schedulerDb := scheduleringester.NewSchedulerDb(
+					db,
+					nil,
+					time.Second,
+					time.Second,
+					10*time.Second,
+				)
 
-					// Fresh algo + runner per scenario. Both schedulers below share this
-					// single instance so they make the same scheduling decisions, but a new
-					// instance per scenario keeps the algo's `persisted` latch from leaking
-					// decisions across scenarios.
-					testAlgo = &testSchedulingAlgo{
-						jobsToSchedule: tc.idsOfJobsToSchedule,
-						jobsToPreempt:  tc.idsOfJobsToPreempt,
-					}
-					sharedRunner = runner.NewSyncSchedulingRunner(testAlgo)
+				// Fresh algo + runner per scenario. Both schedulers below share this
+				// single instance so they make the same scheduling decisions, but a new
+				// instance per scenario keeps the algo's `persisted` latch from leaking
+				// decisions across scenarios.
+				testAlgo = &testSchedulingAlgo{
+					jobsToSchedule: tc.idsOfJobsToSchedule,
+					jobsToPreempt:  tc.idsOfJobsToPreempt,
+				}
+				sharedRunner = runner.NewSyncSchedulingRunner(testAlgo)
 
-					// Create two scheduler using the same db connection. Both share
-					// `sharedRunner` so they make the same scheduling decisions.
-					a := newScheduler(db)
-					b := newScheduler(db)
+				// Create two scheduler using the same db connection. Both share
+				// `sharedRunner` so they make the same scheduling decisions.
+				a := newScheduler(db)
+				b := newScheduler(db)
 
-					// Initially, "a" is leader and "b" follower.
-					b.leaderController.(*leaderelection.StandaloneLeaderController).SetToken(leaderelection.InvalidLeaderToken())
+				// Initially, "a" is leader and "b" follower.
+				b.leaderController.(*leaderelection.StandaloneLeaderController).SetToken(leaderelection.InvalidLeaderToken())
 
-					return f(a, b, schedulerDb)
-				})
+				return f(a, b, schedulerDb)
 			}
 
 			// Helper function for {first,second}DbUpdate.
@@ -4089,6 +4127,12 @@ func TestCycleConsistency(t *testing.T) {
 				require.NoError(t, persist(b, schedulerDb))
 				require.NoError(t, jobDbCycleThree.ReadTxn().AssertEqual(b.jobDb.ReadTxn()))
 
+				return nil
+			}))
+		}
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, schedulerdb.WithTestDb(func(_ *schedulerdb.Queries, db *pgxpool.Pool) error {
+				runCase(t, db)
 				return nil
 			}))
 		})

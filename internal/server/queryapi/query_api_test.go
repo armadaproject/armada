@@ -117,24 +117,24 @@ func TestGetJobDetails(t *testing.T) {
 			},
 		},
 	}
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 30*time.Second)
-			defer cancel()
-			err := lookout.WithLookoutDb(func(db *pgxpool.Pool) error {
-				err := dbcommon.UpsertPartitionedWithTransaction(ctx, db, "job", []string{"job_id"}, testJobs)
-				require.NoError(t, err)
-				err = dbcommon.UpsertPartitionedWithTransaction(ctx, db, "job_run", []string{"run_id"}, testJobRuns)
-				require.NoError(t, err)
-				queryApi := New(db, defaultMaxQueryItems, testDecompressor)
-				resp, err := queryApi.GetJobDetails(ctx, tc.request)
-				require.NoError(t, err)
-				assert.Equal(t, tc.expectedResponse, resp)
-				return nil
+	withQueryAPIs(t, func(ctx *armadacontext.Context, db *pgxpool.Pool) {
+		err := dbcommon.UpsertPartitionedWithTransaction(ctx, db, "job", []string{"job_id"}, testJobs)
+		require.NoError(t, err)
+		err = dbcommon.UpsertPartitionedWithTransaction(ctx, db, "job_run", []string{"run_id"}, testJobRuns)
+		require.NoError(t, err)
+	}, func(queryAPIs []*QueryApi) {
+		for name, tc := range tests {
+			t.Run(name, func(t *testing.T) {
+				ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 30*time.Second)
+				defer cancel()
+				for _, queryApi := range queryAPIs {
+					resp, err := queryApi.GetJobDetails(ctx, tc.request)
+					require.NoError(t, err)
+					assert.Equal(t, tc.expectedResponse, resp)
+				}
 			})
-			assert.NoError(t, err)
-		})
-	}
+		}
+	})
 }
 
 func TestGetJobRunDetails(t *testing.T) {
@@ -190,24 +190,24 @@ func TestGetJobRunDetails(t *testing.T) {
 			},
 		},
 	}
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 30*time.Second)
-			defer cancel()
-			err := lookout.WithLookoutDb(func(db *pgxpool.Pool) error {
-				err := dbcommon.UpsertPartitionedWithTransaction(ctx, db, "job", []string{"job_id"}, testJobs)
-				require.NoError(t, err)
-				err = dbcommon.UpsertPartitionedWithTransaction(ctx, db, "job_run", []string{"run_id"}, testJobRuns)
-				require.NoError(t, err)
-				queryApi := New(db, defaultMaxQueryItems, testDecompressor)
-				resp, err := queryApi.GetJobRunDetails(ctx, tc.request)
-				require.NoError(t, err)
-				assert.Equal(t, tc.expectedResponse, resp)
-				return nil
+	withQueryAPIs(t, func(ctx *armadacontext.Context, db *pgxpool.Pool) {
+		err := dbcommon.UpsertPartitionedWithTransaction(ctx, db, "job", []string{"job_id"}, testJobs)
+		require.NoError(t, err)
+		err = dbcommon.UpsertPartitionedWithTransaction(ctx, db, "job_run", []string{"run_id"}, testJobRuns)
+		require.NoError(t, err)
+	}, func(queryAPIs []*QueryApi) {
+		for name, tc := range tests {
+			t.Run(name, func(t *testing.T) {
+				ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 30*time.Second)
+				defer cancel()
+				for _, queryApi := range queryAPIs {
+					resp, err := queryApi.GetJobRunDetails(ctx, tc.request)
+					require.NoError(t, err)
+					assert.Equal(t, tc.expectedResponse, resp)
+				}
 			})
-			assert.NoError(t, err)
-		})
-	}
+		}
+	})
 }
 
 func TestGetJobStatus(t *testing.T) {
@@ -269,22 +269,22 @@ func TestGetJobStatus(t *testing.T) {
 			},
 		},
 	}
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 30*time.Second)
-			defer cancel()
-			err := lookout.WithLookoutDb(func(db *pgxpool.Pool) error {
-				err := dbcommon.UpsertPartitionedWithTransaction(ctx, db, "job", []string{"job_id"}, testdata)
-				require.NoError(t, err)
-				queryApi := New(db, defaultMaxQueryItems, testDecompressor)
-				resp, err := queryApi.GetJobStatus(ctx, &api.JobStatusRequest{JobIds: tc.jobIds})
-				require.NoError(t, err)
-				assert.Equal(t, tc.expectedResponse, resp)
-				return nil
+	withQueryAPIs(t, func(ctx *armadacontext.Context, db *pgxpool.Pool) {
+		err := dbcommon.UpsertPartitionedWithTransaction(ctx, db, "job", []string{"job_id"}, testdata)
+		require.NoError(t, err)
+	}, func(queryAPIs []*QueryApi) {
+		for name, tc := range tests {
+			t.Run(name, func(t *testing.T) {
+				ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 30*time.Second)
+				defer cancel()
+				for _, queryApi := range queryAPIs {
+					resp, err := queryApi.GetJobStatus(ctx, &api.JobStatusRequest{JobIds: tc.jobIds})
+					require.NoError(t, err)
+					assert.Equal(t, tc.expectedResponse, resp)
+				}
 			})
-			assert.NoError(t, err)
-		})
-	}
+		}
+	})
 }
 
 func TestGetJobStatusUsingExternalJobUri(t *testing.T) {
@@ -311,26 +311,26 @@ func TestGetJobStatusUsingExternalJobUri(t *testing.T) {
 			},
 		},
 	}
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 30*time.Second)
-			defer cancel()
-			err := lookout.WithLookoutDb(func(db *pgxpool.Pool) error {
-				err := dbcommon.UpsertPartitionedWithTransaction(ctx, db, "job", []string{"job_id"}, testdata)
-				require.NoError(t, err)
-				queryApi := New(db, defaultMaxQueryItems, testDecompressor)
-				resp, err := queryApi.GetJobStatusUsingExternalJobUri(ctx, &api.JobStatusUsingExternalJobUriRequest{
-					Queue:          "testQueue",
-					Jobset:         "testJobset",
-					ExternalJobUri: tc.externalJobUri,
-				})
-				require.NoError(t, err)
-				assert.Equal(t, tc.expectedResponse, resp)
-				return nil
+	withQueryAPIs(t, func(ctx *armadacontext.Context, db *pgxpool.Pool) {
+		err := dbcommon.UpsertPartitionedWithTransaction(ctx, db, "job", []string{"job_id"}, testdata)
+		require.NoError(t, err)
+	}, func(queryAPIs []*QueryApi) {
+		for name, tc := range tests {
+			t.Run(name, func(t *testing.T) {
+				ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 30*time.Second)
+				defer cancel()
+				for _, queryApi := range queryAPIs {
+					resp, err := queryApi.GetJobStatusUsingExternalJobUri(ctx, &api.JobStatusUsingExternalJobUriRequest{
+						Queue:          "testQueue",
+						Jobset:         "testJobset",
+						ExternalJobUri: tc.externalJobUri,
+					})
+					require.NoError(t, err)
+					assert.Equal(t, tc.expectedResponse, resp)
+				}
 			})
-			assert.NoError(t, err)
-		})
-	}
+		}
+	})
 }
 
 func TestGetJobErrors(t *testing.T) {
@@ -386,26 +386,26 @@ func TestGetJobErrors(t *testing.T) {
 			},
 		},
 	}
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 30*time.Second)
-			defer cancel()
-			err := lookout.WithLookoutDb(func(db *pgxpool.Pool) error {
-				err := dbcommon.UpsertPartitionedWithTransaction(ctx, db, "job", []string{"job_id"}, testJobs)
-				require.NoError(t, err)
-				err = dbcommon.UpsertPartitionedWithTransaction(ctx, db, "job_run", []string{"run_id"}, testJobRuns)
-				require.NoError(t, err)
-				err = dbcommon.UpsertPartitionedWithTransaction(ctx, db, "job_error", []string{"job_id"}, testJobErrors)
-				require.NoError(t, err)
-				queryApi := New(db, defaultMaxQueryItems, testDecompressor)
-				resp, err := queryApi.GetJobErrors(ctx, tc.request)
-				require.NoError(t, err)
-				assert.Equal(t, tc.expectedResponse, resp)
-				return nil
+	withQueryAPIs(t, func(ctx *armadacontext.Context, db *pgxpool.Pool) {
+		err := dbcommon.UpsertPartitionedWithTransaction(ctx, db, "job", []string{"job_id"}, testJobs)
+		require.NoError(t, err)
+		err = dbcommon.UpsertPartitionedWithTransaction(ctx, db, "job_run", []string{"run_id"}, testJobRuns)
+		require.NoError(t, err)
+		err = dbcommon.UpsertPartitionedWithTransaction(ctx, db, "job_error", []string{"job_id"}, testJobErrors)
+		require.NoError(t, err)
+	}, func(queryAPIs []*QueryApi) {
+		for name, tc := range tests {
+			t.Run(name, func(t *testing.T) {
+				ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 30*time.Second)
+				defer cancel()
+				for _, queryApi := range queryAPIs {
+					resp, err := queryApi.GetJobErrors(ctx, tc.request)
+					require.NoError(t, err)
+					assert.Equal(t, tc.expectedResponse, resp)
+				}
 			})
-			assert.NoError(t, err)
-		})
-	}
+		}
+	})
 }
 
 func TestGetJobRunDetailsPodNameOfRunFromBeforeLookoutStoredPodNames(t *testing.T) {
@@ -437,6 +437,26 @@ func TestGetJobRunDetailsPodNameOfRunFromBeforeLookoutStoredPodNames(t *testing.
 			require.NoError(t, err)
 		})
 	}
+}
+
+func withQueryAPIs(
+	t *testing.T,
+	seed func(*armadacontext.Context, *pgxpool.Pool),
+	run func([]*QueryApi),
+) {
+	t.Helper()
+	ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 30*time.Second)
+	defer cancel()
+	err := lookout.WithLookoutDbs(func(ordinary, hotCold *pgxpool.Pool) error {
+		queryAPIs := make([]*QueryApi, 0, 2)
+		for _, db := range []*pgxpool.Pool{ordinary, hotCold} {
+			seed(ctx, db)
+			queryAPIs = append(queryAPIs, New(db, defaultMaxQueryItems, testDecompressor))
+		}
+		run(queryAPIs)
+		return nil
+	})
+	require.NoError(t, err)
 }
 
 func newJob(jobId string, state int16, latestRunId string) database.Job {

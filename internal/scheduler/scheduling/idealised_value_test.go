@@ -142,7 +142,7 @@ func TestCalculateIdealisedValue(t *testing.T) {
 			require.NoError(t, err)
 
 			sctx := schedulercontext.NewSchedulingContext(
-				testfixtures.TestPool,
+				schedulingConfig.Pools[0],
 				fairnessCostProvider,
 				noOpRateLimiter,
 				nil,

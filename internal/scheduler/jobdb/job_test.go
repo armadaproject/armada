@@ -2,6 +2,7 @@ package jobdb
 
 import (
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -12,6 +13,7 @@ import (
 	"github.com/armadaproject/armada/internal/common/types"
 	"github.com/armadaproject/armada/internal/scheduler/internaltypes"
 	"github.com/armadaproject/armada/internal/scheduler/pricing"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 	"github.com/armadaproject/armada/pkg/bidstore"
 )
 
@@ -423,32 +425,27 @@ func TestJob_TestNumAttempts(t *testing.T) {
 }
 
 func TestJob_FailureCount(t *testing.T) {
-	newRun := func(mutate func(*JobRun)) *JobRun {
-		run := &JobRun{id: uuid.New().String(), created: baseRun.created}
-		mutate(run)
-		return run
+	preemptedTime := time.Unix(0, baseRun.created)
+	tests := map[string]struct {
+		run       func(r *JobRun)
+		wantCount uint32
+	}{
+		"a failed run counts":                        {run: func(r *JobRun) { r.failed = true }, wantCount: 1},
+		"a run preempted in this cycle counts":       {run: func(r *JobRun) { r.failed = true; r.preemptedTime = &preemptedTime }, wantCount: 1},
+		"a preempted run from the database counts":   {run: func(r *JobRun) { r.preempted = true }, wantCount: 1},
+		"a lease-returned run does not count":        {run: func(r *JobRun) { r.failed = true; r.returned = true }, wantCount: 0},
+		"a succeeded run does not count":             {run: func(r *JobRun) { r.succeeded = true }, wantCount: 0},
+		"a cancelled run does not count":             {run: func(r *JobRun) { r.cancelled = true }, wantCount: 0},
+		"a run that is still running does not count": {run: func(r *JobRun) { r.running = true }, wantCount: 0},
 	}
-	failed := func() *JobRun { return newRun(func(r *JobRun) { r.failed = true }) }
-	// Preempted and lease-returned runs are marked failed but are not charged as
-	// genuine failures. everPreempted is set alongside preempted, mirroring
-	// WithPreempted and CreateRun.
-	preempted := func() *JobRun {
-		return newRun(func(r *JobRun) { r.failed = true; r.preempted = true; r.everPreempted = true })
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			run := &JobRun{id: uuid.New().String(), created: baseRun.created}
+			tc.run(run)
+
+			assert.Equal(t, tc.wantCount, baseJob.WithUpdatedRun(run).FailureCount())
+		})
 	}
-	leaseReturned := func() *JobRun { return newRun(func(r *JobRun) { r.failed = true; r.returned = true }) }
-	succeeded := func() *JobRun { return newRun(func(r *JobRun) { r.succeeded = true }) }
-
-	assert.Equal(t, uint32(0), baseJob.FailureCount())
-
-	job := baseJob.WithUpdatedRun(failed())
-	assert.Equal(t, uint32(1), job.FailureCount())
-
-	// Preempted, lease-returned, and succeeded runs are not genuine failures.
-	job = job.WithUpdatedRun(preempted()).WithUpdatedRun(leaseReturned()).WithUpdatedRun(succeeded())
-	assert.Equal(t, uint32(1), job.FailureCount())
-
-	job = job.WithUpdatedRun(failed())
-	assert.Equal(t, uint32(2), job.FailureCount())
 }
 
 func TestJob_TestRunsById(t *testing.T) {
@@ -611,4 +608,31 @@ func quantity(val int) k8sResource.Quantity {
 
 func milliQuantity(millis int) k8sResource.Quantity {
 	return *k8sResource.NewMilliQuantity(int64(millis), k8sResource.DecimalSI)
+}
+
+func TestJob_Stopping(t *testing.T) {
+	preemption := &StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION}
+	cancellation := &StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION}
+	activeJob := baseJob.WithQueued(false)
+	tests := []struct {
+		name                     string
+		job                      *Job
+		expectStopping           bool
+		expectStoppingPreemption bool
+	}{
+		{name: "a job without runs is not stopping", job: activeJob},
+		{name: "a job whose run has no stop request is not stopping", job: activeJob.WithUpdatedRun(baseJobRun)},
+		{name: "a job whose run has a preemption stop request is stopping for a preemption", job: activeJob.WithUpdatedRun(baseJobRun.WithStopRequest(preemption)), expectStopping: true, expectStoppingPreemption: true},
+		{name: "a job whose run has a cancellation stop request is stopping", job: activeJob.WithUpdatedRun(baseJobRun.WithStopRequest(cancellation)), expectStopping: true},
+		{name: "a job whose run has a stop request with an unknown cause is stopping, not for a preemption", job: activeJob.WithUpdatedRun(baseJobRun.WithStopRequest(&StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_UNSPECIFIED})), expectStopping: true},
+		{name: "a job with a succeeded run is stopping until the job ends", job: activeJob.WithUpdatedRun(baseJobRun.WithStopRequest(preemption).WithSucceeded(true)), expectStopping: true, expectStoppingPreemption: true},
+		{name: "a queued job is not stopping", job: activeJob.WithUpdatedRun(baseJobRun.WithStopRequest(preemption)).WithQueued(true)},
+		{name: "a terminal job is not stopping", job: activeJob.WithUpdatedRun(baseJobRun.WithStopRequest(preemption)).WithSucceeded(true)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expectStopping, tc.job.Stopping())
+			assert.Equal(t, tc.expectStoppingPreemption, tc.job.StoppingForPreemption())
+		})
+	}
 }

@@ -862,3 +862,28 @@ func TestLongestAppContainerRunDuration(t *testing.T) {
 		})
 	}
 }
+
+func TestIsShutdownClean(t *testing.T) {
+	exited := func(exitCode int32) v1.ContainerStatus {
+		return v1.ContainerStatus{State: v1.ContainerState{Terminated: &v1.ContainerStateTerminated{ExitCode: exitCode}}}
+	}
+	running := v1.ContainerStatus{State: v1.ContainerState{Running: &v1.ContainerStateRunning{}}}
+	tests := map[string]struct {
+		statuses []v1.ContainerStatus
+		expected bool
+	}{
+		"exit code 0 is clean":                              {statuses: []v1.ContainerStatus{exited(0)}, expected: true},
+		"exit code 143 from SIGTERM is clean":               {statuses: []v1.ContainerStatus{exited(143)}, expected: true},
+		"exit code 137 from SIGKILL is not clean":           {statuses: []v1.ContainerStatus{exited(137)}, expected: false},
+		"exit code 1 is not clean":                          {statuses: []v1.ContainerStatus{exited(1)}, expected: false},
+		"a container that still runs is not clean":          {statuses: []v1.ContainerStatus{exited(0), running}, expected: false},
+		"one unclean container of two is not clean":         {statuses: []v1.ContainerStatus{exited(143), exited(2)}, expected: false},
+		"two containers that exit with 0 and 143 are clean": {statuses: []v1.ContainerStatus{exited(0), exited(143)}, expected: true},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			pod := &v1.Pod{Status: v1.PodStatus{ContainerStatuses: tc.statuses}}
+			assert.Equal(t, tc.expected, IsShutdownClean(pod))
+		})
+	}
+}

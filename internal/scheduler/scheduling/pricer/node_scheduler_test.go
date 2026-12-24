@@ -21,6 +21,7 @@ import (
 	"github.com/armadaproject/armada/internal/scheduler/scheduling/context"
 	"github.com/armadaproject/armada/internal/scheduler/testfixtures"
 	"github.com/armadaproject/armada/pkg/api"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
 var (
@@ -215,9 +216,18 @@ func TestSchedule_PreemptsExpectedJobs(t *testing.T) {
 		queues                     []*api.Queue
 		node                       *internaltypes.Node
 		jobsOnNode                 []*jobdb.Job
+		stoppingJobIndexes         []int
 		orderedPreemptedJobIndexes []int
 		expectedResult             *NodeSchedulingResult
 	}{
+		"a job that waits for its pod to stop is not a candidate": {
+			jobToSchedule:      jobToSchedule,
+			queues:             []*api.Queue{queueA, queueB},
+			node:               node,
+			jobsOnNode:         []*jobdb.Job{createTestCpuJobWithPrice("B", 4, 1.0), createTestCpuJobWithPrice("B", 4, 2.0)},
+			stoppingJobIndexes: []int{0},
+			expectedResult:     &NodeSchedulingResult{scheduled: false},
+		},
 		"preempt jobs - same price jobs, tie break on runtime": {
 			jobToSchedule:              jobToSchedule,
 			queues:                     []*api.Queue{queueA, queueB},
@@ -304,6 +314,9 @@ func TestSchedule_PreemptsExpectedJobs(t *testing.T) {
 			node := tc.node.DeepCopyNilKeys()
 			jctx := context.JobSchedulingContextFromJob(tc.jobToSchedule)
 			jobsOnNode := markedScheduledOnNode(tc.jobsOnNode, node)
+			for _, i := range tc.stoppingJobIndexes {
+				jobsOnNode[i] = jobsOnNode[i].WithQueued(false).WithUpdatedRun(jobsOnNode[i].LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION}))
+			}
 			nodeDb, err := NewNodeDb(testfixtures.TestSchedulingConfig())
 			require.NoError(t, err)
 			nodeDbTxn := nodeDb.Txn(true)
@@ -322,7 +335,9 @@ func TestSchedule_PreemptsExpectedJobs(t *testing.T) {
 			for _, index := range tc.orderedPreemptedJobIndexes {
 				expectedPreemptedJobIds = append(expectedPreemptedJobIds, tc.jobsOnNode[index].Id())
 			}
-			tc.expectedResult.jobIdsToPreempt = expectedPreemptedJobIds
+			if len(expectedPreemptedJobIds) > 0 {
+				tc.expectedResult.jobIdsToPreempt = expectedPreemptedJobIds
+			}
 			assert.Equal(t, tc.expectedResult.scheduled, result.scheduled)
 			assert.Equal(t, tc.expectedResult.price, roundFloatHighPrecision(result.price))
 			assert.Equal(t, tc.expectedResult.jobIdsToPreempt, result.jobIdsToPreempt)

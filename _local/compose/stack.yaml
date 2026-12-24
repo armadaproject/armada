@@ -68,8 +68,12 @@ services:
       - "8090:8080"
     restart: unless-stopped
     healthcheck:
+      # Standalone can pass broker health before creating the namespace Armada uses.
       test:
-        ["CMD", "curl", "-f", "http://localhost:8080/admin/v2/brokers/health"]
+        - CMD-SHELL
+        - >-
+          curl -fsS -o /dev/null http://localhost:8080/admin/v2/brokers/health &&
+          curl -fsS -o /dev/null http://localhost:8080/admin/v2/namespaces/public/default
       interval: 30s
       timeout: 10s
       retries: 5

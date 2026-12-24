@@ -211,16 +211,101 @@ func TestRender_DescribesTermination(t *testing.T) {
 	assert.Equal(t, []string{"example.com/cleanup"}, info.Pod.Finalizers)
 }
 
-// DeletionGracePeriodSeconds may only be shortened, so zero is the API's record of a force delete.
+func TestRenderStopped(t *testing.T) {
+	exited := v1.ContainerStatus{Name: "main", State: v1.ContainerState{Terminated: &v1.ContainerStateTerminated{ExitCode: 137}}}
+	running := v1.ContainerStatus{Name: "main", State: v1.ContainerState{Running: &v1.ContainerStateRunning{}}}
+	deadline := renderTime.Add(-90 * time.Second)
+	tests := map[string]struct {
+		disabled                  bool
+		deadline                  time.Time
+		statuses                  []v1.ContainerStatus
+		expectedDeletionTimestamp string
+		expectedForceTerminated   bool
+	}{
+		"the deletion timestamp is the deadline and not the time of the final delete": {
+			deadline:                  deadline,
+			statuses:                  []v1.ContainerStatus{exited},
+			expectedDeletionTimestamp: "2026-08-11T11:58:30Z",
+		},
+		"without a deadline the deletion timestamp is empty": {
+			statuses: []v1.ContainerStatus{exited},
+		},
+		"a container that had not ended makes the pod force terminated": {
+			deadline:                  deadline,
+			statuses:                  []v1.ContainerStatus{exited, running},
+			expectedDeletionTimestamp: "2026-08-11T11:58:30Z",
+			expectedForceTerminated:   true,
+		},
+		"a disabled renderer returns nothing": {
+			disabled: true,
+			deadline: deadline,
+			statuses: []v1.ContainerStatus{exited},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			pod := &v1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					DeletionTimestamp:          &metav1.Time{Time: renderTime},
+					DeletionGracePeriodSeconds: pointer.Int64(0),
+				},
+				Status: v1.PodStatus{Phase: v1.PodFailed, ContainerStatuses: tc.statuses},
+			}
+			renderer := rendererWithNodes()
+			renderer.config.Enabled = !tc.disabled
+
+			payload := renderer.RenderStopped(pod, nil, tc.deadline)
+
+			if tc.disabled {
+				assert.Empty(t, payload)
+				return
+			}
+			info := &PodDebugInfo{}
+			require.NoError(t, json.Unmarshal([]byte(payload), info))
+			assert.Equal(t, TriggerStopRequested, info.Trigger)
+			assert.Equal(t, tc.expectedDeletionTimestamp, info.Pod.DeletionTimestamp)
+			assert.Equal(t, pointer.Bool(tc.expectedForceTerminated), info.Pod.ForceTerminated)
+		})
+	}
+}
+
 func TestRender_ReportsForceTerminated(t *testing.T) {
-	pod := &v1.Pod{ObjectMeta: metav1.ObjectMeta{
-		DeletionTimestamp:          &metav1.Time{Time: renderTime.Add(-time.Minute)},
-		DeletionGracePeriodSeconds: pointer.Int64(0),
-	}}
+	running := v1.ContainerStatus{Name: "main", State: v1.ContainerState{Running: &v1.ContainerStateRunning{}}}
+	exited := v1.ContainerStatus{Name: "main", State: v1.ContainerState{Terminated: &v1.ContainerStateTerminated{ExitCode: 0}}}
+	tests := map[string]struct {
+		gracePeriodSeconds int64
+		statuses           []v1.ContainerStatus
+		expected           bool
+	}{
+		"a delete with a grace period of 0 of a running container is a force delete": {
+			statuses: []v1.ContainerStatus{exited, running},
+			expected: true,
+		},
+		"the final delete after every container ended is not a force delete": {
+			statuses: []v1.ContainerStatus{exited},
+			expected: false,
+		},
+		"a pod that stops within its grace period is not force terminated": {
+			gracePeriodSeconds: 30,
+			statuses:           []v1.ContainerStatus{running},
+			expected:           false,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			pod := &v1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					DeletionTimestamp:          &metav1.Time{Time: renderTime.Add(-time.Minute)},
+					DeletionGracePeriodSeconds: pointer.Int64(tc.gracePeriodSeconds),
+				},
+				Status: v1.PodStatus{Phase: v1.PodRunning, ContainerStatuses: tc.statuses},
+			}
 
-	info := render(t, rendererWithNodes(), pod, nil)
+			info := render(t, rendererWithNodes(), pod, nil)
 
-	assert.True(t, *info.Pod.ForceTerminated)
+			assert.Equal(t, pointer.Bool(tc.expected), info.Pod.ForceTerminated)
+		})
+	}
 }
 
 func TestRender_DescribesNode(t *testing.T) {

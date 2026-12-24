@@ -126,6 +126,7 @@ func TestPruneDb_RemoveJobs(t *testing.T) {
 				queries := New(db)
 				dbConn, err := db.Acquire(ctx)
 				require.NoError(t, err)
+				defer dbConn.Release()
 				err = PruneDb(ctx, dbConn.Conn(), defaultBatchSize, defaultKeepAfterDuration, testClock)
 				require.NoError(t, err)
 
@@ -201,6 +202,7 @@ func TestPruneDb_RemoveMarkers(t *testing.T) {
 				queries := New(db)
 				dbConn, err := db.Acquire(ctx)
 				require.NoError(t, err)
+				defer dbConn.Release()
 				err = PruneDb(ctx, dbConn.Conn(), defaultBatchSize, defaultKeepAfterDuration, testClock)
 				require.NoError(t, err)
 

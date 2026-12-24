@@ -10,7 +10,35 @@ import (
 
 	commonconfig "github.com/armadaproject/armada/internal/common/config"
 	"github.com/armadaproject/armada/internal/scheduler/configuration"
+	"github.com/armadaproject/armada/internal/scheduler/testfixtures"
 )
+
+// DefaultSchedulingConfig gives each simulated pool one group shared by all workload queues.
+func DefaultSchedulingConfig(clusterSpec *ClusterSpec) configuration.SchedulingConfig {
+	config := testfixtures.TestSchedulingConfigWithPools(nil)
+	for _, cluster := range clusterSpec.Clusters {
+		pool := cluster.GetPool()
+		if config.GetPoolConfig(pool) != nil {
+			continue
+		}
+		group := "other"
+		if strings.EqualFold(pool, group) {
+			group = "default"
+		}
+		config.Pools = append(config.Pools, configuration.PoolConfig{
+			Name: pool,
+			ExperimentalHierarchicalQueues: &configuration.HierarchicalQueuesConfig{
+				Enabled:      true,
+				DefaultGroup: group,
+				Hierarchy: configuration.QueueHierarchyGroup{
+					Shares: map[string]float64{group: 1},
+					Groups: map[string]configuration.QueueHierarchyGroup{group: {}},
+				},
+			},
+		})
+	}
+	return config
+}
 
 func SchedulingConfigFromFilePath(filePath string) (configuration.SchedulingConfig, error) {
 	config := configuration.SchedulingConfig{}

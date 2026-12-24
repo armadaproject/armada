@@ -156,6 +156,35 @@ func TestCreateQueue_AlreadyExists(t *testing.T) {
 	requireGrpcCode(t, err, codes.AlreadyExists)
 }
 
+func TestCreateQueues_ContinuesAfterConflict(t *testing.T) {
+	s, m := newTestQueueServer(t)
+	ctx := armadacontext.Background()
+	queues := []*api.Queue{
+		{Name: "first", PriorityFactor: 1},
+		{Name: "existing", PriorityFactor: 1},
+		{Name: "last", PriorityFactor: 1},
+	}
+	stored := map[string]bool{"existing": true}
+	m.authorizer.EXPECT().AuthorizeAction(ctx, permission.Permission(permissions.CreateQueue)).Return(nil).AnyTimes()
+	m.repo.EXPECT().CreateQueue(ctx, gomock.Any()).DoAndReturn(func(_ *armadacontext.Context, q queue.Queue) error {
+		if stored[q.Name] {
+			return &ErrQueueAlreadyExists{QueueName: q.Name}
+		}
+		stored[q.Name] = true
+		return nil
+	}).AnyTimes()
+
+	resp, err := s.CreateQueues(ctx, &api.QueueList{Queues: queues})
+	require.NoError(t, err)
+	assert.Contains(t, stored, "first")
+	assert.Contains(t, stored, "last")
+	require.NotNil(t, resp)
+	assert.Equal(t, []*api.QueueCreateResponse{{
+		Queue: queues[1],
+		Error: grpcstatus.Error(codes.AlreadyExists, "error creating queue: queue existing already exists").Error(),
+	}}, resp.FailedQueues)
+}
+
 func TestUpdateQueue_NotFound(t *testing.T) {
 	s, m := newTestQueueServer(t)
 	ctx := armadacontext.Background()

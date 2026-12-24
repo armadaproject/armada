@@ -29,7 +29,7 @@ func (a *App) Watch(queue string, jobSetId string, raw bool, exitOnInactive bool
 func (a *App) watch(c api.EventClient, queue string, jobSetId string, raw bool, exitOnInactive bool, forceNewEvents bool, forceLegacyEvents bool) error {
 	if !exitOnInactive {
 		client.WatchJobSet(c, queue, jobSetId, true, true, forceNewEvents, forceLegacyEvents, armadacontext.Background(), func(state *domain.WatchContext, event api.Event) bool {
-			a.printEvent(state, event, raw)
+			a.printWatchedEvent(state, event, raw)
 			return false
 		})
 		return nil
@@ -47,7 +47,7 @@ func (a *App) watch(c api.EventClient, queue string, jobSetId string, raw bool, 
 		state := client.WatchJobSet(c, queue, jobSetId, false, true, forceNewEvents, forceLegacyEvents, armadacontext.Background(), func(state *domain.WatchContext, event api.Event) bool {
 			seen++
 			if seen > printed {
-				a.printEvent(state, event, raw)
+				a.printWatchedEvent(state, event, raw)
 				printed = seen
 			}
 			return false
@@ -66,7 +66,7 @@ func (a *App) watch(c api.EventClient, queue string, jobSetId string, raw bool, 
 			if seen <= printed {
 				return false
 			}
-			a.printEvent(state, event, raw)
+			a.printWatchedEvent(state, event, raw)
 			printed = seen
 			becameInactive = state.GetNumberOfJobs() == state.GetNumberOfFinishedJobs()
 			return becameInactive
@@ -78,16 +78,21 @@ func (a *App) watch(c api.EventClient, queue string, jobSetId string, raw bool, 
 	}
 }
 
-func (a *App) printEvent(state *domain.WatchContext, event api.Event, raw bool) {
-	if raw {
-		data, err := json.Marshal(event)
-		if err != nil {
-			fmt.Fprintf(a.Out, "error parsing event %s: %s\n", event, err)
-		} else {
-			fmt.Fprintf(a.Out, "%s %s\n", reflect.TypeOf(event), string(data))
-		}
+// printWatchedEvent prints an event as JSON if raw is set, and with printEvent otherwise.
+func (a *App) printWatchedEvent(state *domain.WatchContext, event api.Event, raw bool) {
+	if !raw {
+		a.printEvent(state, event)
 		return
 	}
+	data, err := json.Marshal(event)
+	if err != nil {
+		fmt.Fprintf(a.Out, "error parsing event %s: %s\n", event, err)
+	} else {
+		fmt.Fprintf(a.Out, "%s %s\n", reflect.TypeOf(event), string(data))
+	}
+}
+
+func (a *App) printEvent(state *domain.WatchContext, event api.Event) {
 	switch event2 := event.(type) {
 	case *api.JobUtilisationEvent:
 		// no print
@@ -97,6 +102,9 @@ func (a *App) printEvent(state *domain.WatchContext, event api.Event, raw bool) 
 		if hint := kubectlLogsHint(event2, state.GetJobInfo(event2.JobId)); hint != "" {
 			fmt.Fprintf(a.Out, "To see the logs, try '%s --tail=50'\n", hint)
 		}
+	case *api.JobPreemptedEvent:
+		a.printSummary(state, event)
+		fmt.Fprintf(a.Out, "Job preempted: %s\n", event2.Reason)
 	default:
 		a.printSummary(state, event)
 	}
