@@ -14,6 +14,7 @@ import (
 	"golang.org/x/exp/slices"
 	"golang.org/x/time/rate"
 	"k8s.io/utils/clock"
+	"k8s.io/utils/ptr"
 
 	"github.com/armadaproject/armada/internal/common/armadacontext"
 	log "github.com/armadaproject/armada/internal/common/logging"
@@ -37,6 +38,7 @@ import (
 	schedulercontext "github.com/armadaproject/armada/internal/scheduler/scheduling/context"
 	"github.com/armadaproject/armada/internal/scheduler/scheduling/fairness"
 	"github.com/armadaproject/armada/pkg/api"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
 // SchedulingAlgo is the interface between the Pulsar-backed scheduler and the
@@ -398,7 +400,7 @@ func (l *FairSchedulingAlgo) reconcilePoolJobs(config configuration.PoolConfig, 
 		if job.InTerminalState() || job.Queued() || job.LatestRun() == nil {
 			continue
 		}
-		job = markAsFailedReconciliation(l.clock, job)
+		job = markAsFailedReconciliation(l.clock, job, invalidJobInfo.Reason, l.schedulingConfig.AwaitPodTermination)
 		jobsUpdated[job.Id()] = job
 
 		if job.PriorityClass().Preemptible {
@@ -423,11 +425,11 @@ func (l *FairSchedulingAlgo) reconcilePoolJobs(config configuration.PoolConfig, 
 				continue
 			}
 
-			job = markAsFailedReconciliation(l.clock, job)
 			reasons := armadaslices.Map(failedReconciliations, func(result *FailedReconciliationResult) string {
 				return fmt.Sprintf("%s: %s", result.Job.Id(), result.Reason)
 			})
 			reason := fmt.Sprintf("other jobs in the gang failed reconciliation (%s)", strings.Join(reasons, ","))
+			job = markAsFailedReconciliation(l.clock, job, reason, l.schedulingConfig.AwaitPodTermination)
 			result.PreemptedJobs = append(result.PreemptedJobs, &FailedReconciliationResult{Job: job, Reason: reason})
 			jobsUpdated[job.Id()] = job
 		}
@@ -436,13 +438,30 @@ func (l *FairSchedulingAlgo) reconcilePoolJobs(config configuration.PoolConfig, 
 	return result, nil
 }
 
-func markAsFailedReconciliation(clock clock.Clock, job *jobdb.Job) *jobdb.Job {
+// markAsFailedReconciliation fails the job. When awaitPodTermination is true, a preemptible job with an active run
+// instead gets a stop request on that run. The job stays leased until the pod of the run stops.
+func markAsFailedReconciliation(clock clock.Clock, job *jobdb.Job, reason string, awaitPodTermination bool) *jobdb.Job {
+	if awaitPodTermination && job.PriorityClass().Preemptible && job.HasActiveRun() {
+		run := job.LatestRun()
+		return job.WithUpdatedRun(run.WithStopRequest(preemptionStopRequest(run, reason, schedulercontext.PreemptedViaNodeReconciler, "")))
+	}
 	run := job.LatestRun().WithRunning(false).WithFailed(true)
 	if job.PriorityClass().Preemptible {
 		now := clock.Now()
 		run = run.WithPreemptedTime(&now)
 	}
 	return job.WithQueued(false).WithFailed(true).WithUpdatedRun(run)
+}
+
+// preemptionStopRequest returns the request to stop the preempted run of a job.
+func preemptionStopRequest(run *jobdb.JobRun, reason string, preemptionType schedulercontext.PreemptionType, preemptingJobId string) *jobdb.StopRequest {
+	return &jobdb.StopRequest{
+		Cause:           armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+		Reason:          reason,
+		Requestor:       ptr.Deref(run.PreemptUser(), ""),
+		PreemptionType:  string(preemptionType),
+		PreemptingJobId: preemptingJobId,
+	}
 }
 
 func (l *FairSchedulingAlgo) newFairSchedulingAlgoContext(ctx *armadacontext.Context, txn *jobdb.Txn, executors []*schedulerobjects.Executor, currentPool configuration.PoolConfig, shortJobPenalty *ShortJobPenaltySnapshot) (*FairSchedulingAlgoContext, error) {
@@ -1102,12 +1121,20 @@ func (l *FairSchedulingAlgo) SchedulePool(
 	}
 	for i, jctx := range result.PreemptedJobs {
 		jobDbJob := jctx.Job
-		now := l.clock.Now()
-		if run := jobDbJob.LatestRun(); run != nil {
-			jobDbJob = jobDbJob.WithUpdatedRun(run.WithRunning(false).WithFailed(true).WithPreemptedTime(&now))
-		} else {
+		run := jobDbJob.LatestRun()
+		if run == nil {
 			return nil, nil, errors.Errorf("attempting to preempt job %s with no associated runs", jobDbJob.Id())
 		}
+		if l.schedulingConfig.AwaitPodTermination {
+			preemptingJobId := ""
+			if preemptingJob := jctx.GetPreemptingJob(); preemptingJob != nil {
+				preemptingJobId = preemptingJob.Id()
+			}
+			result.PreemptedJobs[i].Job = jobDbJob.WithQueued(false).WithUpdatedRun(run.WithStopRequest(preemptionStopRequest(run, jctx.PreemptionDescription, jctx.PreemptionType, preemptingJobId)))
+			continue
+		}
+		now := l.clock.Now()
+		jobDbJob = jobDbJob.WithUpdatedRun(run.WithRunning(false).WithFailed(true).WithPreemptedTime(&now))
 		result.PreemptedJobs[i].Job = jobDbJob.WithQueued(false).WithFailed(true)
 	}
 	for i, jctx := range result.ScheduledJobs {
