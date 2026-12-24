@@ -26,6 +26,7 @@ import (
 	"github.com/armadaproject/armada/internal/common/pointer"
 	protoutil "github.com/armadaproject/armada/internal/common/proto"
 	armadaslices "github.com/armadaproject/armada/internal/common/slices"
+	"github.com/armadaproject/armada/internal/common/util"
 	"github.com/armadaproject/armada/internal/scheduler/configuration"
 	"github.com/armadaproject/armada/internal/scheduler/internaltypes"
 	"github.com/armadaproject/armada/internal/scheduler/jobdb"
@@ -2235,4 +2236,147 @@ func TestCalculateJobSchedulingInfo_UsesAggregateForRunningDemand(t *testing.T) 
 	require.ElementsMatch(t, []*jobdb.Job{leased}, info.jobsByNodeId["node-1"])
 	require.Empty(t, info.jobsByNodeId["node-2"])
 	require.True(t, info.inUsePriorityClasses[pc])
+}
+
+// TestCalculateJobSchedulingInfo_RunningAggregateMatchesScan compares every
+// running scheduling field derived from the aggregate against the scan path.
+func TestCalculateJobSchedulingInfo_RunningAggregateMatchesScan(t *testing.T) {
+	ctx := armadacontext.Background()
+	queues := map[string]*api.Queue{
+		"q1": {Name: "q1"},
+		"q2": {Name: "q2"},
+	}
+
+	runJob := func(queue, pc, pool, executor, node string) *jobdb.Job {
+		return testfixtures.Test1Cpu4GiJob(queue, pc).
+			WithQueued(false).
+			WithPools([]string{pool}).
+			WithNewRun(executor, node, node, pool, 0)
+	}
+	withStop := func(job *jobdb.Job, cause armadaevents.StopCause) *jobdb.Job {
+		return job.WithUpdatedRun(job.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: cause}))
+	}
+	zeroJob := func(queue, pc, pool, executor, node string) *jobdb.Job {
+		req := testfixtures.TestPodReqs(v1.ResourceList{
+			"cpu": *k8sResource.NewQuantity(0, k8sResource.DecimalSI),
+		})
+		return testfixtures.TestJob(queue, util.ULID(), pc, req).
+			WithQueued(false).
+			WithPools([]string{pool}).
+			WithNewRun(executor, node, node, pool, 0)
+	}
+
+	home := runJob("q1", testfixtures.PriorityClass0, "pool-1", "executor-1", "node-1")
+	homeInactive := runJob("q1", testfixtures.PriorityClass1, "pool-1", "executor-2", "node-2")
+	away := runJob("q2", testfixtures.PriorityClass0, "pool-2", "executor-3", "node-3")
+	awayInactive := runJob("q2", testfixtures.PriorityClass1, "pool-2", "executor-4", "node-4")
+	otherPool := runJob("q1", testfixtures.PriorityClass0, "pool-3", "executor-5", "node-5")
+	preempting := withStop(runJob("q2", testfixtures.PriorityClass1, "pool-1", "executor-6", "node-6"),
+		armadaevents.StopCause_STOP_CAUSE_PREEMPTION)
+	cancelling := withStop(runJob("q1", testfixtures.PriorityClass0, "pool-1", "executor-7", "node-7"),
+		armadaevents.StopCause_STOP_CAUSE_CANCELLATION)
+	queued := testfixtures.Test1Cpu4GiJob("q1", testfixtures.PriorityClass0).
+		WithQueued(true).
+		WithPools([]string{"pool-1", "pool-2"})
+	terminal := runJob("q1", testfixtures.PriorityClass0, "pool-1", "executor-8", "node-8").WithFailed(true)
+	noRun := testfixtures.Test1Cpu4GiJob("q1", testfixtures.PriorityClass0).
+		WithQueued(false).
+		WithPools([]string{"pool-1"})
+	unknownQueue := runJob("q3", testfixtures.PriorityClass0, "pool-1", "executor-9", "node-9")
+	zero := zeroJob("q2", testfixtures.PriorityClass1, "pool-1", "executor-10", "node-10")
+
+	jobDb := testfixtures.NewJobDb(testfixtures.TestResourceListFactory)
+	txn := jobDb.WriteTxn()
+	require.NoError(t, txn.Upsert([]*jobdb.Job{
+		home, homeInactive, away, awayInactive, otherPool, preempting, cancelling,
+		queued, terminal, noRun, unknownQueue, zero,
+	}))
+	txn.Commit()
+
+	assertJobMapEqual := func(t *testing.T, label string, want, got map[string][]*jobdb.Job) {
+		t.Helper()
+		require.Equalf(t, len(want), len(got), "%s key count", label)
+		for key, wantJobs := range want {
+			gotJobs, ok := got[key]
+			require.Truef(t, ok, "%s missing key %s", label, key)
+			require.ElementsMatchf(t,
+				armadaslices.Map(wantJobs, func(job *jobdb.Job) string { return job.Id() }),
+				armadaslices.Map(gotJobs, func(job *jobdb.Job) string { return job.Id() }),
+				"%s key %s", label, key)
+		}
+	}
+
+	configs := []struct {
+		name      string
+		current   string
+		away      []string
+		all       []string
+		executors map[string]bool
+	}{
+		{
+			name:      "home pool 1",
+			current:   "pool-1",
+			away:      []string{"pool-2"},
+			all:       []string{"pool-1", "pool-2", "pool-3"},
+			executors: map[string]bool{"executor-1": true, "executor-3": true, "executor-6": true, "executor-7": true, "executor-10": true},
+		},
+		{
+			name:      "home pool 2",
+			current:   "pool-2",
+			away:      []string{"pool-1"},
+			all:       []string{"pool-1", "pool-2"},
+			executors: map[string]bool{"executor-2": true, "executor-3": true, "executor-4": true, "executor-8": true},
+		},
+	}
+
+	check := func(t *testing.T, label string) {
+		t.Helper()
+		for _, cfg := range configs {
+			t.Run(label+"/"+cfg.name, func(t *testing.T) {
+				readTxn := jobDb.ReadTxn()
+				scan, err := (&FairSchedulingAlgo{}).newCalculateJobSchedulingInfo(
+					ctx, readTxn, cfg.executors, queues, nil, cfg.current, cfg.away, cfg.all, nil,
+				)
+				require.NoError(t, err)
+				aggregate, err := (&FairSchedulingAlgo{useRunningAggregateDemand: true}).newCalculateJobSchedulingInfo(
+					ctx, readTxn, cfg.executors, queues, nil, cfg.current, cfg.away, cfg.all, nil,
+				)
+				require.NoError(t, err)
+
+				require.Truef(t, demandEqual(scan.runningDemandByQueueAndPriorityClass, aggregate.runningDemandByQueueAndPriorityClass),
+					"running demand: scan=%s aggregate=%s",
+					demandDiff(scan.runningDemandByQueueAndPriorityClass, aggregate.runningDemandByQueueAndPriorityClass),
+					demandDiff(aggregate.runningDemandByQueueAndPriorityClass, scan.runningDemandByQueueAndPriorityClass))
+				require.Truef(t, demandEqual(scan.allocatedByQueueAndPriorityClass, aggregate.allocatedByQueueAndPriorityClass),
+					"allocated: scan=%s aggregate=%s",
+					demandDiff(scan.allocatedByQueueAndPriorityClass, aggregate.allocatedByQueueAndPriorityClass),
+					demandDiff(aggregate.allocatedByQueueAndPriorityClass, scan.allocatedByQueueAndPriorityClass))
+				require.Truef(t, demandEqual(scan.awayAllocatedByQueueAndPriorityClass, aggregate.awayAllocatedByQueueAndPriorityClass),
+					"away allocated: scan=%s aggregate=%s",
+					demandDiff(scan.awayAllocatedByQueueAndPriorityClass, aggregate.awayAllocatedByQueueAndPriorityClass),
+					demandDiff(aggregate.awayAllocatedByQueueAndPriorityClass, scan.awayAllocatedByQueueAndPriorityClass))
+				require.Truef(t, demandEqual(scan.demandByQueueAndPriorityClass(), aggregate.demandByQueueAndPriorityClass()),
+					"combined demand: scan=%s aggregate=%s",
+					demandDiff(scan.demandByQueueAndPriorityClass(), aggregate.demandByQueueAndPriorityClass()),
+					demandDiff(aggregate.demandByQueueAndPriorityClass(), scan.demandByQueueAndPriorityClass()))
+				assertJobMapEqual(t, "jobsByPool", scan.jobsByPool, aggregate.jobsByPool)
+				assertJobMapEqual(t, "jobsByExecutorId", scan.jobsByExecutorId, aggregate.jobsByExecutorId)
+				assertJobMapEqual(t, "jobsByNodeId", scan.jobsByNodeId, aggregate.jobsByNodeId)
+				require.Equal(t, scan.inUsePriorityClasses, aggregate.inUsePriorityClasses)
+			})
+		}
+	}
+
+	check(t, "initial")
+
+	// Replacing the job list through Upsert must keep the aggregate in sync when
+	// stop requests are added and removed.
+	txn = jobDb.WriteTxn()
+	require.NoError(t, txn.Upsert([]*jobdb.Job{
+		withStop(home, armadaevents.StopCause_STOP_CAUSE_PREEMPTION),
+		preempting.WithUpdatedRun(preempting.LatestRun().WithStopRequest(nil)),
+		cancelling.WithFailed(true),
+	}))
+	txn.Commit()
+	check(t, "after transitions")
 }
