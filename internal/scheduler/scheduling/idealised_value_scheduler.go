@@ -75,8 +75,7 @@ func (sch *IdealisedValueScheduler) Schedule(ctx *armadacontext.Context) (*Sched
 	for i, job := range sch.runningJobs {
 		runningJobCtxs[i] = schedulercontext.JobSchedulingContextFromJob(job)
 	}
-	inMemoryJobRepo := NewInMemoryJobRepository(pool, jobdb.MarketJobPriorityComparer{Pool: pool})
-	inMemoryJobRepo.EnqueueMany(runningJobCtxs)
+	inMemoryJobRepo := NewInMemoryJobRepositoryWithJobs(pool, jobdb.MarketJobPriorityComparer{Pool: pool}, runningJobCtxs)
 	jobIteratorsByQueue := make(map[string]JobContextIterator, len(sctx.QueueSchedulingContexts))
 	for _, qctx := range sctx.QueueSchedulingContexts {
 		runningIt := NewStaticRequirementsIgnoringIterator(inMemoryJobRepo.GetJobIterator(qctx.Queue))
