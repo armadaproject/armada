@@ -72,7 +72,9 @@ def wait_for_job_event(client, event_stream, job_id: str, event_state: EventType
         if event.message.job_id == job_id:
             if event.type == event_state:
                 return True
-            elif event.type in terminal_events:
+            elif event.type in terminal_events and not getattr(
+                event.message, "retryable", False
+            ):
                 return False
 
 

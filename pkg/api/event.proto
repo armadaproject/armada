@@ -147,6 +147,9 @@ message JobPreemptedEvent {
     string reason = 9;
     string preempting_job_id = 10;
     string requestor = 11;
+    // Retryable is true when a retry policy retries the job after the preemption, so the
+    // job is queued again. It is false when the preemption ends the job.
+    bool retryable = 12;
 }
 
 message JobSucceededEvent {
