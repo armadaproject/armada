@@ -185,6 +185,8 @@ func JobIdFromApiEvent(msg *EventMessage) string {
 		return e.IngressInfo.JobId
 	case *EventMessage_Reprioritizing:
 		return e.Reprioritizing.JobId
+	case *EventMessage_Preempting:
+		return e.Preempting.JobId
 	case *EventMessage_Preempted:
 		return e.Preempted.JobId
 	}
@@ -223,6 +225,8 @@ func JobSetIdFromApiEvent(msg *EventMessage) string {
 		return e.IngressInfo.JobSetId
 	case *EventMessage_Reprioritizing:
 		return e.Reprioritizing.JobSetId
+	case *EventMessage_Preempting:
+		return e.Preempting.JobSetId
 	case *EventMessage_Preempted:
 		return e.Preempted.JobSetId
 	}

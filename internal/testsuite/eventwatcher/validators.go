@@ -1,10 +1,13 @@
 package eventwatcher
 
 import (
+	"fmt"
 	"regexp"
+	"time"
 
 	"github.com/pkg/errors"
 
+	protoutil "github.com/armadaproject/armada/internal/common/proto"
 	"github.com/armadaproject/armada/pkg/api"
 )
 
@@ -53,4 +56,39 @@ func assertEventFailed(expected *api.EventMessage_Failed, actual *api.EventMessa
 	}
 
 	return nil
+}
+
+// assertMinSecondsAfterPrevious returns an error when actual was created less than minSeconds after previous.
+// previous is the event that matched the previous expected event of the same job.
+// It is nil only for the first expected event, which has no minimum.
+func assertMinSecondsAfterPrevious(minSeconds uint32, previous *api.EventMessage, actual *api.EventMessage) error {
+	if minSeconds == 0 {
+		return nil
+	}
+	previousEvent, err := api.UnwrapEvent(previous)
+	if err != nil {
+		return err
+	}
+	actualEvent, err := api.UnwrapEvent(actual)
+	if err != nil {
+		return err
+	}
+	gap := protoutil.ToStdTime(actualEvent.GetCreated()).Sub(protoutil.ToStdTime(previousEvent.GetCreated()))
+	if gap < time.Duration(minSeconds)*time.Second {
+		return &ErrEventTooEarly{message: fmt.Sprintf(
+			"expected %s to be created at least %ds after %s, but the gap is %s",
+			actual.ShortString(), minSeconds, previous.ShortString(), gap,
+		)}
+	}
+	return nil
+}
+
+// ErrEventTooEarly indicates that an expected event was created less than its minimum time after the previous
+// expected event. The test-suite report counts it as a test failure and not as a timeout.
+type ErrEventTooEarly struct {
+	message string
+}
+
+func (err *ErrEventTooEarly) Error() string {
+	return err.message
 }
