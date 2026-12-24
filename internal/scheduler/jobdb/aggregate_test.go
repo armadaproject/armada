@@ -1211,3 +1211,211 @@ func requireDemandEqual(t *testing.T, want, got map[string]map[string]internalty
 		}
 	}
 }
+
+// aggregateSnapshot renders all buckets as comparable strings.
+func aggregateSnapshot(a *JobAggregate) map[string]string {
+	out := map[string]string{}
+	if a == nil {
+		return out
+	}
+	if a.queuedDemand != nil {
+		poolIt := a.queuedDemand.Iterator()
+		for !poolIt.Done() {
+			pool, queueMap, _ := poolIt.Next()
+			if queueMap == nil {
+				continue
+			}
+			queueIt := queueMap.Iterator()
+			for !queueIt.Done() {
+				queue, pcMap, _ := queueIt.Next()
+				if pcMap == nil {
+					continue
+				}
+				pcIt := pcMap.Iterator()
+				for !pcIt.Done() {
+					pc, bucket, _ := pcIt.Next()
+					out[fmt.Sprintf("queued/%s/%s/%s", pool, queue, pc)] = fmt.Sprintf("%s jobs=%d", bucket.resources.String(), bucket.jobs)
+				}
+			}
+		}
+	}
+	if a.allocatedByExecutor != nil {
+		poolIt := a.allocatedByExecutor.Iterator()
+		for !poolIt.Done() {
+			pool, executorMap, _ := poolIt.Next()
+			if executorMap == nil {
+				continue
+			}
+			executorIt := executorMap.Iterator()
+			for !executorIt.Done() {
+				executor, queueMap, _ := executorIt.Next()
+				if queueMap == nil {
+					continue
+				}
+				queueIt := queueMap.Iterator()
+				for !queueIt.Done() {
+					queue, pcMap, _ := queueIt.Next()
+					if pcMap == nil {
+						continue
+					}
+					pcIt := pcMap.Iterator()
+					for !pcIt.Done() {
+						pc, bucket, _ := pcIt.Next()
+						out[fmt.Sprintf("running/%s/%s/%s/%s", pool, executor, queue, pc)] = fmt.Sprintf("%s jobs=%d", bucket.resources.String(), bucket.jobs)
+					}
+				}
+			}
+		}
+	}
+	if a.runningJobsByNode != nil {
+		nodeIt := a.runningJobsByNode.Iterator()
+		for !nodeIt.Done() {
+			nodeId, nodeJobs, _ := nodeIt.Next()
+			if nodeJobs == nil {
+				out[fmt.Sprintf("node/%q", nodeId)] = "(nil)"
+				continue
+			}
+			out[fmt.Sprintf("node/%q", nodeId)] = fmt.Sprintf("jobs=%d", nodeJobs.Len())
+			jobIt := nodeJobs.Iterator()
+			for !jobIt.Done() {
+				jobId, job, _ := jobIt.Next()
+				out[fmt.Sprintf("node/%q/%q", nodeId, jobId)] = fmt.Sprintf("%p", job)
+			}
+		}
+	}
+	return out
+}
+
+// batchEquivalenceJobs builds a job mix exercising every add branch.
+func batchEquivalenceJobs(t testing.TB, jobDb *JobDb) []*Job {
+	t.Helper()
+	jobs := make([]*Job, 0)
+	for i := 0; i < 50; i++ {
+		queued := i%3 != 0
+		pools := []string{"pool-1"}
+		switch i % 4 {
+		case 0:
+			pools = []string{"pool-1", "pool-2"}
+		case 1:
+			pools = []string{"pool-2"}
+		case 2:
+			pools = []string{"pool-2", "pool-2", "pool-1"}
+		}
+		queue := fmt.Sprintf("queue-%d", i%4)
+		pc := []string{"foo", "bar"}[i%2]
+		job := newAggregateTestJobWithPC(t, jobDb, fmt.Sprintf("job-%d", i), queue, pc, queued, pools, cpuAndMemory(int64(i%5+1), int64(i%3)))
+		if !queued {
+			executor := fmt.Sprintf("executor-%d", i%3)
+			runPool := pools[i%len(pools)]
+			job = job.WithNewRun(executor, fmt.Sprintf("node-%d", i), fmt.Sprintf("node-%d", i), runPool, 0)
+			switch (i / 3) % 3 {
+			case 0:
+				job = job.WithUpdatedRun(job.LatestRun().WithStopRequest(&StopRequest{
+					Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+				}))
+			case 1:
+				job = job.WithUpdatedRun(job.LatestRun().WithStopRequest(&StopRequest{
+					Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION,
+				}))
+			}
+		}
+		switch i % 7 {
+		case 0:
+			job = job.WithFailed(true)
+		case 1:
+			job = job.WithSucceeded(true)
+		case 2:
+			job = job.WithCancelled(true)
+		}
+		jobs = append(jobs, job)
+	}
+	// A non-queued job without a run contributes to neither aggregate.
+	jobs = append(jobs, newAggregateTestJob(t, jobDb, "no-run", "queue-1", false, []string{"pool-1"}, 9))
+	return jobs
+}
+
+// TestJobAggregate_AddAllMatchesAdd checks batched adds match per-job adds.
+func TestJobAggregate_AddAllMatchesAdd(t *testing.T) {
+	jobDb := NewTestJobDb()
+	jobs := batchEquivalenceJobs(t, jobDb)
+
+	// Cross the chunk boundary so the batched path is exercised more than once.
+	for i := 0; len(jobs) < aggregateAddBatchSize+250; i++ {
+		queued := i%2 == 0
+		job := newAggregateTestJob(t, jobDb, fmt.Sprintf("bulk-%d", i), fmt.Sprintf("queue-%d", i%4), queued, []string{"pool-1"}, int64(i%3+1))
+		if !queued {
+			job = job.WithNewRun(fmt.Sprintf("executor-%d", i%5), fmt.Sprintf("node-%d", i), fmt.Sprintf("node-%d", i), "pool-1", 0)
+		}
+		jobs = append(jobs, job)
+	}
+	require.Greater(t, len(jobs), aggregateAddBatchSize)
+
+	for _, gates := range []struct {
+		name    string
+		queued  bool
+		running bool
+	}{
+		{"both", true, true},
+		{"queuedOnly", true, false},
+		{"runningOnly", false, true},
+		{"none", false, false},
+	} {
+		t.Run(gates.name, func(t *testing.T) {
+			sequential := NewJobAggregate()
+			sequential.SetEnabled(gates.queued, gates.running)
+			for _, job := range jobs {
+				sequential.add(job)
+			}
+
+			batched := NewJobAggregate()
+			batched.SetEnabled(gates.queued, gates.running)
+			batched.addAll(jobs)
+
+			assert.Equal(t, aggregateSnapshot(sequential), aggregateSnapshot(batched))
+		})
+	}
+}
+
+// TestJobAggregate_RemoveAllMatchesRemove checks batched removals match per-job removals.
+func TestJobAggregate_RemoveAllMatchesRemove(t *testing.T) {
+	jobDb := NewTestJobDb()
+	jobs := batchEquivalenceJobs(t, jobDb)
+	for i := 0; len(jobs) < 2*(aggregateAddBatchSize+250); i++ {
+		queued := i%2 == 0
+		job := newAggregateTestJob(t, jobDb, fmt.Sprintf("remove-bulk-%d", i), fmt.Sprintf("queue-%d", i%4), queued, []string{"pool-1"}, int64(i%3+1))
+		if !queued {
+			job = job.WithNewRun(fmt.Sprintf("executor-%d", i%5), fmt.Sprintf("remove-node-%d", i), fmt.Sprintf("remove-node-%d", i), "pool-1", 0)
+		}
+		jobs = append(jobs, job)
+	}
+	toRemove := jobs[:len(jobs)/2]
+	require.Greater(t, len(toRemove), aggregateAddBatchSize)
+
+	for _, gates := range []struct {
+		name    string
+		queued  bool
+		running bool
+	}{
+		{"both", true, true},
+		{"queuedOnly", true, false},
+		{"runningOnly", false, true},
+		{"none", false, false},
+	} {
+		t.Run(gates.name, func(t *testing.T) {
+			sequential := NewJobAggregate()
+			sequential.SetEnabled(gates.queued, gates.running)
+			batched := NewJobAggregate()
+			batched.SetEnabled(gates.queued, gates.running)
+			for _, job := range jobs {
+				sequential.add(job)
+				batched.add(job)
+			}
+			for _, job := range toRemove {
+				sequential.remove(job)
+			}
+			batched.removeAll(toRemove)
+
+			assert.Equal(t, aggregateSnapshot(sequential), aggregateSnapshot(batched))
+		})
+	}
+}
