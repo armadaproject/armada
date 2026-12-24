@@ -27,8 +27,11 @@ const (
 
 type EventRepository interface {
 	CheckStreamExists(ctx *armadacontext.Context, queue string, jobSetId string) (bool, error)
+	// ReadEvents returns the events after lastId, and the ID of the last position that it read. That position can be
+	// one without an event. The ID is nil when there is nothing to read.
 	ReadEvents(ctx *armadacontext.Context, queue, jobSetId string, lastId string, limit int64, block time.Duration) ([]*api.EventStreamMessage, *sequence.ExternalSeqNo, error)
-	GetLastMessageId(ctx *armadacontext.Context, queue, jobSetId string) (string, error)
+	// GetLastMessageId returns the ID of the last position of the stream, or nil for a stream without events.
+	GetLastMessageId(ctx *armadacontext.Context, queue, jobSetId string) (*sequence.ExternalSeqNo, error)
 }
 
 type RedisEventRepository struct {
@@ -118,23 +121,19 @@ func (repo *RedisEventRepository) ReadEvents(ctx *armadacontext.Context, queue s
 	return messages, lastMessageId, nil
 }
 
-func (repo *RedisEventRepository) GetLastMessageId(ctx *armadacontext.Context, queue, jobSetId string) (string, error) {
+func (repo *RedisEventRepository) GetLastMessageId(ctx *armadacontext.Context, queue, jobSetId string) (*sequence.ExternalSeqNo, error) {
 	msg, err := repo.db.XRevRangeN(ctx, getJobSetEventsKey(queue, jobSetId), "+", "-", 1).Result()
 	if err != nil {
-		return "", errors.Wrap(err, "Error retrieving the last message id from Redis")
+		return nil, errors.Wrap(err, "Error retrieving the last message id from Redis")
 	}
-	if len(msg) > 0 {
-		_, total, err := repo.extractEvents(ctx, msg[0], queue, jobSetId)
-		if err != nil {
-			return "", err
-		}
-		msgId, err := sequence.FromRedisId(msg[0].ID, total-1, true)
-		if err != nil {
-			return "", err
-		}
-		return msgId.String(), nil
+	if len(msg) == 0 {
+		return nil, nil
 	}
-	return "0", nil
+	_, total, err := repo.extractEvents(ctx, msg[0], queue, jobSetId)
+	if err != nil {
+		return nil, err
+	}
+	return sequence.FromRedisId(msg[0].ID, max(total-1, 0), true)
 }
 
 // extractEvents returns the api events of a message with their positions, and the number of positions. See

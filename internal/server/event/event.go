@@ -102,73 +102,39 @@ func (s *EventServer) serveEventsFromRepository(request *api.JobSetRequest, even
 	}
 
 	fromId := request.FromMessageId
-
-	var timeout time.Duration = -1
-	// stopAfter is the end of the stream at the start of a read without a watch. The event with this ID can be one
-	// that the conversion drops, so the stream compares positions and does not wait for this exact ID.
-	var stopAfter *sequence.ExternalSeqNo
-	if request.Watch {
-		timeout = 5 * time.Second
-	} else {
-		lastId, err := eventRepository.GetLastMessageId(ctx, request.Queue, request.Id)
+	timeout := 5 * time.Second
+	// end is the end of the stream at the start of the call. A read without a watch stops when it reaches this position.
+	var end *sequence.ExternalSeqNo
+	if !request.Watch {
+		timeout = -1
+		var err error
+		end, err = eventRepository.GetLastMessageId(ctx, request.Queue, request.Id)
 		if err != nil {
 			return status.Errorf(codes.Unavailable, "[GetJobSetEvents] error getting ID of last message: %s", err)
 		}
-		// The repository gives "0" for a stream without events.
-		stopAfter = &sequence.ExternalSeqNo{Last: true}
-		if lastId != "0" {
-			stopAfter, err = sequence.Parse(lastId)
-			if err != nil {
-				return status.Errorf(codes.Internal, "[GetJobSetEvents] error parsing ID of last message: %s", err)
-			}
+		if end == nil {
+			return nil
 		}
 	}
 
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		default:
-		}
-
-		messages, lastMessageId, err := eventRepository.ReadEvents(ctx, request.Queue, request.Id, fromId, 500, timeout)
+	for ctx.Err() == nil {
+		messages, lastReadId, err := eventRepository.ReadEvents(ctx, request.Queue, request.Id, fromId, 500, timeout)
 		if err != nil {
 			return status.Errorf(codes.Unavailable, "[GetJobSetEvents] error reading events: %s", err)
 		}
-
-		stop := len(messages) == 0
-		if len(messages) == 0 {
-			if lastMessageId != nil {
-				fromId = lastMessageId.String()
-			}
-		} else {
-			for _, msg := range messages {
-				if stopAfter != nil {
-					msgId, err := sequence.Parse(msg.Id)
-					if err != nil {
-						return status.Errorf(codes.Internal, "[GetJobSetEvents] error parsing event ID: %s", err)
-					}
-					if msgId.IsAfter(stopAfter) {
-						stop = true
-						break
-					}
-				}
-				fromId = msg.Id
-				err = stream.Send(msg)
-				if err != nil {
-					return status.Errorf(codes.Unavailable, "[GetJobSetEvents] error sending event: %s", err)
-				}
+		for _, msg := range messages {
+			if err := stream.Send(msg); err != nil {
+				return status.Errorf(codes.Unavailable, "[GetJobSetEvents] error sending event: %s", err)
 			}
 		}
-		// The read reached the end of the stream at the start, so no later read can give an event before it.
-		if stopAfter != nil && lastMessageId != nil && !stopAfter.IsAfter(lastMessageId) {
-			stop = true
-		}
-
-		if !request.Watch && stop {
+		if !request.Watch && (lastReadId == nil || !end.IsAfter(lastReadId)) {
 			return nil
 		}
+		if lastReadId != nil {
+			fromId = lastReadId.String()
+		}
 	}
+	return nil
 }
 
 func validateUserHasWatchPermissions(ctx *armadacontext.Context, authorizer auth.ActionAuthorizer, q queue.Queue, jobSetId string) error {
