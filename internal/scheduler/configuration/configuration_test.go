@@ -3,6 +3,7 @@ package configuration
 import (
 	"bytes"
 	"testing"
+	"time"
 
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
@@ -13,6 +14,34 @@ import (
 	commonconfig "github.com/armadaproject/armada/internal/common/config"
 	armadaresource "github.com/armadaproject/armada/internal/common/resource"
 )
+
+func TestIncompleteGangTimeoutConfig(t *testing.T) {
+	tests := map[string]struct {
+		yaml     string
+		expected time.Duration
+		invalid  bool
+	}{
+		"omitted":  {yaml: "submitCheck: {}"},
+		"disabled": {yaml: "submitCheck:\n  incompleteGangTimeout: 0s"},
+		"enabled":  {yaml: "submitCheck:\n  incompleteGangTimeout: 10m", expected: 10 * time.Minute},
+		"negative": {yaml: "submitCheck:\n  incompleteGangTimeout: -1s", invalid: true},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			v := viper.NewWithOptions(viper.KeyDelimiter("::"))
+			v.SetConfigType("yaml")
+			require.NoError(t, v.ReadConfig(bytes.NewBufferString(tc.yaml)))
+			c := createValidMinimalConfig()
+			require.NoError(t, v.UnmarshalExact(&c, commonconfig.CustomHooks...))
+			if tc.invalid {
+				require.ErrorContains(t, c.Validate(), "IncompleteGangTimeout")
+				return
+			}
+			require.NoError(t, c.Validate())
+			require.Equal(t, tc.expected, c.SubmitCheck.IncompleteGangTimeout)
+		})
+	}
+}
 
 func TestGetProtectedFractionOfFairShare(t *testing.T) {
 	zero := 0.0

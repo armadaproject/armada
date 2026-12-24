@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
+
+	"k8s.io/utils/clock"
 
 	armadaslices "github.com/armadaproject/armada/internal/common/slices"
 	"github.com/armadaproject/armada/internal/scheduler/jobdb"
@@ -28,10 +31,16 @@ type SubmitGangValidator interface {
 	Validate(txn *jobdb.Txn, jobs []*jobdb.Job) ([]*gangJobValidationDetails, error)
 }
 
-type GangValidator struct{}
+type GangValidator struct {
+	incompleteGangTimeout time.Duration
+	clock                 clock.PassiveClock
+}
 
-func NewGangValidator() *GangValidator {
-	return &GangValidator{}
+func NewGangValidator(incompleteGangTimeout time.Duration, clk clock.PassiveClock) *GangValidator {
+	return &GangValidator{
+		incompleteGangTimeout: incompleteGangTimeout,
+		clock:                 clk,
+	}
 }
 
 func (g *GangValidator) Validate(txn *jobdb.Txn, jobs []*jobdb.Job) ([]*gangJobValidationDetails, error) {
@@ -78,7 +87,11 @@ func (g *GangValidator) validateGang(txn *jobdb.Txn, key *gangKey, gangJobs []*j
 
 	// Validate all gang members are queued and have consistent priority class
 	representativeJob := allGangMembersInDb[0]
+	earliestSubmitted := representativeJob.Created()
 	for _, gangJob := range allGangMembersInDb {
+		if g.incompleteGangTimeout > 0 {
+			earliestSubmitted = min(earliestSubmitted, gangJob.Created())
+		}
 		if !gangJob.Queued() {
 			reason := fmt.Sprintf("cannot submit to gang that has running jobs - example running job %s", gangJob.Id())
 			return false, reason, nil
@@ -103,6 +116,12 @@ func (g *GangValidator) validateGang(txn *jobdb.Txn, key *gangKey, gangJobs []*j
 	}
 
 	awaitingGangMembers = len(allGangMembersInDb) < representativeJob.GetGangInfo().Cardinality()
+	if awaitingGangMembers && g.incompleteGangTimeout > 0 &&
+		g.clock.Now().Sub(time.Unix(0, earliestSubmitted)) >= g.incompleteGangTimeout {
+		reason := fmt.Sprintf("gang %s is incomplete after %s: received %d of %d members",
+			key.gangId, g.incompleteGangTimeout, len(allGangMembersInDb), representativeJob.GetGangInfo().Cardinality())
+		return false, reason, nil
+	}
 	return awaitingGangMembers, "", nil
 }
 
