@@ -936,6 +936,15 @@ func TestQueueScheduler_PreemptionRateLimit(t *testing.T) {
 			}
 			assert.Equal(t, tc.expectedNumberNewJobsScheduled, newJobsScheduled)
 
+			// Every gang here is a single job, so the per-queue gang counts match the scheduled jobs.
+			newGangsScheduled, existingGangsScheduled := 0, 0
+			for _, stats := range result.AdditionalSchedulingInfo.StatsPerQueue {
+				newGangsScheduled += stats.NewGangs.Scheduled()
+				existingGangsScheduled += stats.ExistingGangs.Scheduled()
+			}
+			assert.Equal(t, newJobsScheduled, newGangsScheduled)
+			assert.Equal(t, len(result.ScheduledJobs)-newJobsScheduled, existingGangsScheduled)
+
 			numberPreemptedJobs := 0
 			for _, jctx := range evictedJctxs {
 				if jctx.GetPreemptingJob() != nil {
