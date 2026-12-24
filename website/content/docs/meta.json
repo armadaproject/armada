@@ -5,6 +5,7 @@
     "architecture",
     "submitting-jobs",
     "monitoring-and-fleet",
+    "managing-queues",
     "priority-and-preemption",
     "interactive-jobs-and-services",
     "gang-jobs",
