@@ -32,12 +32,13 @@ func queuedDemandFromAggregate(
 	queues map[string]*api.Queue,
 	currentPool string,
 ) map[string]map[string]internaltypes.ResourceList {
+	poolDemand := txn.GetPoolDemand(currentPool)
 	demand := make(map[string]map[string]internaltypes.ResourceList, len(queues))
 	for name, queue := range queues {
 		if queue.Cordoned {
 			continue
 		}
-		byPriorityClass := txn.GetQueueDemand(currentPool, name)
+		byPriorityClass := poolDemand[name]
 		if len(byPriorityClass) == 0 {
 			continue
 		}
@@ -47,13 +48,8 @@ func queuedDemandFromAggregate(
 }
 
 // queuedDemandEqual reports whether the scan-derived and aggregate-derived
-// queued demand are equivalent.
-//
-// An absent bucket is treated as an empty (zero) bucket. The aggregate drops
-// buckets once their resources reach zero, so a queue/priority-class that only
-// ever held zero-resource jobs may be present in one side and absent in the
-// other; that is not a difference in demand. A bucket holding non-zero demand
-// on either side must be present and equal on both.
+// queued demand are equivalent. Absent and all-zero buckets are equivalent;
+// buckets are dropped when their last contributing job leaves.
 func queuedDemandEqual(a, b map[string]map[string]internaltypes.ResourceList) bool {
 	return queuedDemandSubsetEqual(a, b) && queuedDemandSubsetEqual(b, a)
 }
