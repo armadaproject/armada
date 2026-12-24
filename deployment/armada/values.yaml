@@ -45,7 +45,7 @@ strategy:
   type: RollingUpdate
 
 ingressClass: nginx
-# -- cert-manager's ClusterIssuer from which to request TLS certificate for the Ingres resources
+# -- ClusterIssuer for the gRPC and REST Ingresses. For a namespaced Issuer, leave this empty and set `ingress.annotations["cert-manager.io/issuer"]` instead.
 clusterIssuer: ""
 # -- Hostnames for which to create gRPC and REST Ingress rules
 hostnames: []

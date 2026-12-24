@@ -71,3 +71,20 @@ and cert-manager creates one Certificate per secretName.
 {{- define "armada.ingress.tlsHostnames" -}}
 {{- concat (.Values.grpcHostnames | default .Values.hostnames) (.Values.restHostnames | default .Values.hostnames) | uniq | toYaml -}}
 {{- end -}}
+
+{{/* A namespaced Issuer is rendered with ingress.annotations on both Ingresses. */}}
+{{- define "armada.ingress.clusterIssuerAnnotations" -}}
+{{- $annotations := .Values.ingress.annotations | default dict -}}
+{{- if hasKey $annotations "cert-manager.io/issuer" -}}
+  {{- if not (get $annotations "cert-manager.io/issuer") -}}
+    {{- fail "ingress.annotations[cert-manager.io/issuer] must not be empty" -}}
+  {{- end -}}
+  {{- if or .Values.clusterIssuer (hasKey $annotations "cert-manager.io/cluster-issuer") (hasKey $annotations "certmanager.k8s.io/cluster-issuer") -}}
+    {{- fail "Set either clusterIssuer or ingress.annotations[cert-manager.io/issuer], not both" -}}
+  {{- end -}}
+{{- else -}}
+{{- $issuer := required "A value is required for .Values.clusterIssuer" .Values.clusterIssuer -}}
+certmanager.k8s.io/cluster-issuer: {{ $issuer }}
+cert-manager.io/cluster-issuer: {{ $issuer }}
+{{- end -}}
+{{- end -}}

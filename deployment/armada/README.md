@@ -52,7 +52,7 @@ helm uninstall armada-server
 | applicationConfig.pulsar.authenticationSecret | string | `"armada-pulsar-token-armada-admin"` | Name of the secret which contains the Pulsar Token |
 | applicationConfig.pulsar.cacert | string | `"armada-pulsar-ca-tls"` | Name of the secret which contains the Pulsar CA certificate |
 | applicationConfig.pulsar.tlsEnabled | bool | `false` | Toggle whether to mount Pulsar CA certificate secret |
-| clusterIssuer | string | `""` | cert-manager's ClusterIssuer from which to request TLS certificate for the Ingres resources |
+| clusterIssuer | string | `""` | ClusterIssuer for the gRPC and REST Ingresses. For a namespaced Issuer, leave this empty and set `ingress.annotations["cert-manager.io/issuer"]` instead. |
 | containerSecurityContext | object | `{"allowPrivilegeEscalation":false}` | Security Context for armada Container |
 | customServiceAccount | string | `""` | If specified, custom ServiceAccount name will be attached to Armada Server Deployment resource and the default ServiceAccount will not be created |
 | env | object | `{}` | Additional environment variables for Armada Server Deployment resource |
