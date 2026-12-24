@@ -74,18 +74,24 @@ type InMemoryJobRepository struct {
 }
 
 func NewInMemoryJobRepository(pool string, jobComparator immutable.Comparer[*jobdb.Job]) *InMemoryJobRepository {
-	return &InMemoryJobRepository{
+	return NewInMemoryJobRepositoryWithJobs(pool, jobComparator, nil)
+}
+
+func NewInMemoryJobRepositoryWithJobs(pool string, jobComparator immutable.Comparer[*jobdb.Job], jctxs []*schedulercontext.JobSchedulingContext) *InMemoryJobRepository {
+	repo := &InMemoryJobRepository{
 		currentPool:   pool,
 		jctxsByQueue:  make(map[string][]*schedulercontext.JobSchedulingContext),
-		jctxsById:     make(map[string]*schedulercontext.JobSchedulingContext),
+		jctxsById:     make(map[string]*schedulercontext.JobSchedulingContext, len(jctxs)),
 		jobComparator: jobComparator,
 	}
+	repo.EnqueueMany(jctxs)
+	return repo
 }
 
 func (repo *InMemoryJobRepository) EnqueueMany(jctxs []*schedulercontext.JobSchedulingContext) {
 	repo.mu.Lock()
 	defer repo.mu.Unlock()
-	updatedQueues := make(map[string]bool, len(jctxs))
+	updatedQueues := make(map[string]bool)
 	for _, jctx := range jctxs {
 		queue := jctx.Job.Queue()
 		if jctx.Job.LatestRun() != nil && jctx.Job.LatestRun().Pool() != repo.currentPool {
