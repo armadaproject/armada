@@ -96,7 +96,7 @@ Order rules from most specific to most general. A common pattern is to put `Fail
 
 Category and subcategory matching is exact and case-sensitive, so the values here must match what the executor's categorizer emits byte for byte.
 
-Rules can also match the category `internal`, which Armada sets itself, for example `internal` / `lease-expired`. Executor error categories cannot use the names `internal` and `preemption`. A rule for `preemption` has no effect, because Armada does not retry a preempted run.
+Rules can also match the category `internal`, which Armada sets itself, for example `internal` / `lease-expired`. Executor error categories cannot use the names `internal` and `preemption`. A rule for `preemption`, or the default action `Retry`, applies when the scheduler setting `scheduling.awaitPodTermination` is true: the policy decides about a preemption after the pod of the run stops. When the setting is false, a preemption ends the job.
 
 Matching on failure signals directly (exit codes, Kubernetes conditions, termination-message patterns) is planned for a later version. For now, express those by defining a category for them in the executor's categorizer config and matching the category here.
 
@@ -132,8 +132,8 @@ Two limits bound how often a job is retried: the per-policy `retryLimit` and the
 
 * `retryLimit` counts retries, not attempts. `retryLimit: 3` allows 3 retries after the initial failure, so 4 total attempts before the job fails terminally. `retryLimit: 0` allows no retries, so a job under that policy fails terminally on its first failure.
 * Returned leases consume no retry-policy budget, but do not guarantee that no user code ran: a container may have run while another never started, init containers may have completed, or configured `failedPodChecks.containerStatuses` may return a failed pod after execution. Expired leases (lost executors) count against both `retryLimit` and `globalMaxRetries`.
-* A preempted run counts against `retryLimit` and `globalMaxRetries` like a failed run. A preemption ends the job, so the scheduler does not retry a preempted run.
-* `globalMaxRetries` is a scheduler-wide cap on top of every policy. It counts the same retries that `retryLimit` counts, with one ceiling for the whole scheduler, so no policy can grant more retries than the cap allows. The legacy attempt limit bounds lease returns separately.
+* A preempted run counts against `retryLimit` and `globalMaxRetries` like a failed run.
+* `globalMaxRetries` is a scheduler-wide cap on top of every policy. It counts the same retries that `retryLimit` counts, with one ceiling for the whole scheduler, so no policy can grant more retries than the cap allows. Lease returns have their own attempt limit, `scheduling.maxRetries` plus 1, which counts every attempted run, also the failed and the preempted runs.
 * `globalMaxRetries: 0` disables all engine retries. This is the kill switch: with the cap at zero the engine never grants a retry, whatever the policies say. It differs from disabling the feature flag: the engine still decides and attributes failures, with categorized terminal events, but grants nothing. Use it to stop retries during an incident without changing event behaviour. The scheduler warns at startup when this state is configured.
 * There is no unlimited setting for the global cap. Every deployment with the engine enabled has a finite scheduler-wide bound on retries per job.
 
@@ -151,7 +151,7 @@ The `action: Delete` pod-deletion behaviour described in this section ships with
 
 Every attempt of a job reuses the same pod name, `armada-<jobId>-0`. A retry can therefore collide with the failed pod of the previous attempt if that pod is still terminating on the same cluster. To avoid this, the executor deletes a failed pod as soon as its failure is classified into a category configured with `action: Delete`, which frees the name before the retry is leased.
 
-This has an operational consequence: **every failure category that a retry rule matches on must be configured with `action: Delete` on the executor.** If a retried category is left as the default `action: Retain`, the retained pod causes the retry's lease to fail with an `AlreadyExists` error. That surfaces as a recoverable submit error, so the run's lease is returned to the scheduler. A returned lease is not a categorized pod failure, so the retry engine does not decide it and it falls through to the legacy attempt-limit path. Once the legacy attempt limit is hit the job fails terminally with a `MaxRunsExceeded` reason that does not mention the collision, so the real cause is easy to miss. Collision handling also deletes the retained pod, so the debugging evidence that `Retain` was meant to preserve is gone anyway.
+This has an operational consequence: **every failure category that a retry rule matches on must be configured with `action: Delete` on the executor.** If a retried category is left as the default `action: Retain`, the retained pod causes the retry's lease to fail with an `AlreadyExists` error. That surfaces as a recoverable submit error, so the run's lease is returned to the scheduler. A returned lease is not a categorized pod failure, so the retry engine does not decide it and it falls through to the legacy attempt-limit path. Once the legacy attempt limit is hit the job fails terminally with a `MaxRunsExceeded` reason that does not mention the collision, so the real cause is easy to miss. Collision handling also deletes the retained pod, so the debugging evidence that `Retain` was meant to preserve is gone anyway. The category `preemption` needs no `action: Delete`, because the scheduler decides a preemption after the pod of the run stops. Two cases can leave the old pod in the cluster. In the first case, the executor is lost, see [Preemption](scheduling_and_preempting_jobs.md). In the second case, the pod fails on its own before the executor receives the cancel, and the action of its failure category is `Retain`.
 
 ## Per-job opt-out
 
@@ -203,7 +203,7 @@ Managing policies requires the `create_retry_policy`, `update_retry_policy`, and
 
 **Disabling the flag mid-flight is safe.** Jobs that were already retried keep running. New failures fall back to legacy behaviour: the legacy attempt limit applies instead of policy budgets. No job state is lost.
 
-**Event stream consumers:** a retryable failure appears on the event stream as a JobFailedEvent with `retryable: true`. A consumer that does not read the flag treats it as terminal and may mark a job failed that Armada then retries. Upgrade consumers that act on failure events before you enable the feature for their queues.
+**Event stream consumers:** a retryable failure appears on the event stream as a JobFailedEvent with `retryable: true`. A consumer that does not read the flag treats it as terminal and may mark a job failed that Armada then retries. A retried preemption appears as a `JobPreemptedEvent` with `retryable: true`, and a consumer that does not read the flag also treats it as terminal. Upgrade consumers that act on failure or preemption events before you enable the feature for their queues.
 
 **Metrics to alert on:**
 
