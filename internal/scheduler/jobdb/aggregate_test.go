@@ -1267,6 +1267,22 @@ func aggregateSnapshot(a *JobAggregate) map[string]string {
 			}
 		}
 	}
+	if a.runningJobsByNode != nil {
+		nodeIt := a.runningJobsByNode.Iterator()
+		for !nodeIt.Done() {
+			nodeId, nodeJobs, _ := nodeIt.Next()
+			if nodeJobs == nil {
+				out[fmt.Sprintf("node/%q", nodeId)] = "(nil)"
+				continue
+			}
+			out[fmt.Sprintf("node/%q", nodeId)] = fmt.Sprintf("jobs=%d", nodeJobs.Len())
+			jobIt := nodeJobs.Iterator()
+			for !jobIt.Done() {
+				jobId, job, _ := jobIt.Next()
+				out[fmt.Sprintf("node/%q/%q", nodeId, jobId)] = fmt.Sprintf("%p", job)
+			}
+		}
+	}
 	return out
 }
 
@@ -1364,7 +1380,16 @@ func TestJobAggregate_AddAllMatchesAdd(t *testing.T) {
 func TestJobAggregate_RemoveAllMatchesRemove(t *testing.T) {
 	jobDb := NewTestJobDb()
 	jobs := batchEquivalenceJobs(t, jobDb)
+	for i := 0; len(jobs) < 2*(aggregateAddBatchSize+250); i++ {
+		queued := i%2 == 0
+		job := newAggregateTestJob(t, jobDb, fmt.Sprintf("remove-bulk-%d", i), fmt.Sprintf("queue-%d", i%4), queued, []string{"pool-1"}, int64(i%3+1))
+		if !queued {
+			job = job.WithNewRun(fmt.Sprintf("executor-%d", i%5), fmt.Sprintf("remove-node-%d", i), fmt.Sprintf("remove-node-%d", i), "pool-1", 0)
+		}
+		jobs = append(jobs, job)
+	}
 	toRemove := jobs[:len(jobs)/2]
+	require.Greater(t, len(toRemove), aggregateAddBatchSize)
 
 	for _, gates := range []struct {
 		name    string
