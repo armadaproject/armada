@@ -7,26 +7,76 @@ import (
 	"github.com/armadaproject/armada/internal/scheduler/internaltypes"
 )
 
-// JobAggregate maintains an incrementally updated aggregate of queued demand so
-// the scheduler can read queued demand without scanning every queued job.
-//
-// Every queued job contributes non-zero resources, so a bucket is empty
-// exactly while no job contributes to it: remove drops the bucket once the
-// remaining demand is all zero.
+// SchedulingInfo is running scheduling information derived from the aggregate.
+type SchedulingInfo struct {
+	JobsByExecutorId                     map[string][]*Job
+	JobsByPool                           map[string][]*Job
+	JobsByNodeId                         map[string][]*Job
+	DemandByQueueAndPriorityClass        map[string]map[string]internaltypes.ResourceList
+	AllocatedByQueueAndPriorityClass     map[string]map[string]internaltypes.ResourceList
+	AwayAllocatedByQueueAndPriorityClass map[string]map[string]internaltypes.ResourceList
+	InUsePriorityClasses                 map[string]bool
+}
+
+// JobAggregate incrementally tracks queued and running demand for the JobDb.
 type JobAggregate struct {
-	// queuedEnabled and runningEnabled gate maintenance of the queued and running
-	// aggregates independently. When both are false the aggregate stays empty
-	// and no per-job maintenance is done.
+	// queuedEnabled and runningEnabled gate maintenance of each aggregate.
 	queuedEnabled  bool
 	runningEnabled bool
 	// Queued demand by pool, then queue, then priority class.
-	queuedDemand *immutable.Map[string, *immutable.Map[string, *immutable.Map[string, internaltypes.ResourceList]]]
+	queuedDemand *immutable.Map[string, *immutable.Map[string, *immutable.Map[string, *aggregateBucket]]]
+	// Running demand by pool, then executor, then queue, then priority class.
+	allocatedByExecutor *immutable.Map[string, *immutable.Map[string, *immutable.Map[string, *immutable.Map[string, *aggregateBucket]]]]
+	// Running jobs by node id, then job id.
+	runningJobsByNode *immutable.Map[string, *immutable.Map[string, *Job]]
+}
+
+// aggregateBucket sums resources and the contributing job count for one bucket.
+// The count keeps a bucket alive while a zero-resource job still contributes.
+type aggregateBucket struct {
+	resources internaltypes.ResourceList
+	jobs      int
 }
 
 func NewJobAggregate() *JobAggregate {
 	return &JobAggregate{
-		queuedDemand: immutable.NewMap[string, *immutable.Map[string, *immutable.Map[string, internaltypes.ResourceList]]](nil),
+		queuedDemand:        immutable.NewMap[string, *immutable.Map[string, *immutable.Map[string, *aggregateBucket]]](nil),
+		allocatedByExecutor: immutable.NewMap[string, *immutable.Map[string, *immutable.Map[string, *immutable.Map[string, *aggregateBucket]]]](nil),
+		runningJobsByNode:   immutable.NewMap[string, *immutable.Map[string, *Job]](nil),
 	}
+}
+
+// add returns a copy of b with rl added and one more job.
+func (b *aggregateBucket) add(rl internaltypes.ResourceList) *aggregateBucket {
+	if b == nil {
+		return &aggregateBucket{resources: rl, jobs: 1}
+	}
+	return &aggregateBucket{resources: b.resources.Add(rl), jobs: b.jobs + 1}
+}
+
+// subtract returns a copy of b with rl and one job removed, or false on an
+// invariant violation.
+func (b *aggregateBucket) subtract(rl internaltypes.ResourceList) (*aggregateBucket, bool) {
+	return b.subtractBucket(&aggregateBucket{resources: rl, jobs: 1})
+}
+
+func (b *aggregateBucket) subtractBucket(other *aggregateBucket) (*aggregateBucket, bool) {
+	if b == nil {
+		return nil, false
+	}
+	if other == nil {
+		return b, true
+	}
+	remaining := &aggregateBucket{resources: b.resources.Subtract(other.resources), jobs: b.jobs - other.jobs}
+	if remaining.resources.HasNegativeValues() {
+		recordAggregateInvariantViolation("remove_negative_remaining")
+		return nil, false
+	}
+	if remaining.jobs < 0 {
+		recordAggregateInvariantViolation("remove_negative_job_count")
+		return nil, false
+	}
+	return remaining, true
 }
 
 // SetEnabled toggles queued and running aggregate maintenance independently.
@@ -40,26 +90,53 @@ func (a *JobAggregate) enabled() bool {
 	return a.queuedEnabled || a.runningEnabled
 }
 
-// Clone returns a copy of the aggregate for use by a write transaction. The copy
-// shares the current state; changes to it are not visible until committed.
+// Clone returns a copy of the aggregate for use by a write transaction.
 func (a *JobAggregate) Clone() *JobAggregate {
 	if a == nil {
 		return NewJobAggregate()
 	}
 	return &JobAggregate{
-		queuedEnabled:  a.queuedEnabled,
-		runningEnabled: a.runningEnabled,
-		queuedDemand:   a.queuedDemand,
+		queuedEnabled:       a.queuedEnabled,
+		runningEnabled:      a.runningEnabled,
+		queuedDemand:        a.queuedDemand,
+		allocatedByExecutor: a.allocatedByExecutor,
+		runningJobsByNode:   a.runningJobsByNode,
 	}
 }
 
-// add incorporates job into the aggregate. Jobs that are not queued or are in a
-// terminal state are ignored, as are queued jobs when queued maintenance is off.
+// add incorporates job into the enabled queued or running aggregate.
 func (a *JobAggregate) add(job *Job) {
-	if a == nil || job == nil || job.InTerminalState() || !job.Queued() || !a.queuedEnabled {
+	if a == nil || job == nil || job.InTerminalState() {
 		return
 	}
+	if job.Queued() {
+		if a.queuedEnabled {
+			a.addQueued(job)
+		}
+		return
+	}
+	if run := job.LatestRun(); run != nil && a.runningEnabled {
+		a.addLeased(job, run)
+	}
+}
 
+// remove removes job from the aggregate.
+func (a *JobAggregate) remove(job *Job) {
+	if a == nil || job == nil || job.InTerminalState() {
+		return
+	}
+	if job.Queued() {
+		if a.queuedEnabled {
+			a.removeQueued(job)
+		}
+		return
+	}
+	if run := job.LatestRun(); run != nil && a.runningEnabled {
+		a.removeLeased(job, run)
+	}
+}
+
+func (a *JobAggregate) addQueued(job *Job) {
 	req := job.AllResourceRequirements()
 	queue := job.Queue()
 	pc := job.PriorityClassName()
@@ -70,24 +147,18 @@ func (a *JobAggregate) add(job *Job) {
 		}
 		poolMap, _ := a.queuedDemand.Get(pool)
 		if poolMap == nil {
-			poolMap = immutable.NewMap[string, *immutable.Map[string, internaltypes.ResourceList]](nil)
+			poolMap = immutable.NewMap[string, *immutable.Map[string, *aggregateBucket]](nil)
 		}
 		queueMap, _ := poolMap.Get(queue)
 		if queueMap == nil {
-			queueMap = immutable.NewMap[string, internaltypes.ResourceList](nil)
+			queueMap = immutable.NewMap[string, *aggregateBucket](nil)
 		}
 		current, _ := queueMap.Get(pc)
-		a.queuedDemand = a.queuedDemand.Set(pool, poolMap.Set(queue, queueMap.Set(pc, current.Add(req))))
+		a.queuedDemand = a.queuedDemand.Set(pool, poolMap.Set(queue, queueMap.Set(pc, current.add(req))))
 	}
 }
 
-// remove removes job from the aggregate. The job must be in the same state as
-// when it was added; any inconsistency is reported as an invariant violation.
-func (a *JobAggregate) remove(job *Job) {
-	if a == nil || job == nil || job.InTerminalState() || !job.Queued() || !a.queuedEnabled {
-		return
-	}
-
+func (a *JobAggregate) removeQueued(job *Job) {
 	req := job.AllResourceRequirements()
 	queue := job.Queue()
 	pc := job.PriorityClassName()
@@ -111,12 +182,11 @@ func (a *JobAggregate) remove(job *Job) {
 			recordAggregateInvariantViolation("remove_missing_priority_class")
 			continue
 		}
-		remaining := current.Subtract(req)
-		if remaining.HasNegativeValues() {
-			recordAggregateInvariantViolation("remove_negative_remaining")
+		remaining, ok := current.subtract(req)
+		if !ok {
 			continue
 		}
-		if remaining.AllZero() {
+		if remaining.jobs == 0 {
 			queueMap = queueMap.Delete(pc)
 		} else {
 			queueMap = queueMap.Set(pc, remaining)
@@ -134,9 +204,121 @@ func (a *JobAggregate) remove(job *Job) {
 	}
 }
 
+func (a *JobAggregate) addLeased(job *Job, run *JobRun) {
+	if !job.StoppingForPreemption() {
+		req := job.AllResourceRequirements()
+		queue := job.Queue()
+		pc := job.PriorityClassName()
+		pool := run.Pool()
+		executor := run.Executor()
+
+		poolMap, _ := a.allocatedByExecutor.Get(pool)
+		if poolMap == nil {
+			poolMap = immutable.NewMap[string, *immutable.Map[string, *immutable.Map[string, *aggregateBucket]]](nil)
+		}
+		executorMap, _ := poolMap.Get(executor)
+		if executorMap == nil {
+			executorMap = immutable.NewMap[string, *immutable.Map[string, *aggregateBucket]](nil)
+		}
+		queueMap, _ := executorMap.Get(queue)
+		if queueMap == nil {
+			queueMap = immutable.NewMap[string, *aggregateBucket](nil)
+		}
+		current, _ := queueMap.Get(pc)
+		executorMap = executorMap.Set(queue, queueMap.Set(pc, current.add(req)))
+		a.allocatedByExecutor = a.allocatedByExecutor.Set(pool, poolMap.Set(executor, executorMap))
+	}
+	a.addRunningJobToNode(run.NodeId(), job)
+}
+
+func (a *JobAggregate) addRunningJobToNode(nodeId string, job *Job) {
+	nodeJobs, _ := a.runningJobsByNode.Get(nodeId)
+	if nodeJobs == nil {
+		nodeJobs = immutable.NewMap[string, *Job](nil)
+	}
+	a.runningJobsByNode = a.runningJobsByNode.Set(nodeId, nodeJobs.Set(job.Id(), job))
+}
+
+func (a *JobAggregate) removeRunningJobFromNode(nodeId string, jobId string) {
+	nodeJobs, ok := a.runningJobsByNode.Get(nodeId)
+	if !ok || nodeJobs == nil {
+		return
+	}
+	nodeJobs = nodeJobs.Delete(jobId)
+	if nodeJobs.Len() == 0 {
+		a.runningJobsByNode = a.runningJobsByNode.Delete(nodeId)
+	} else {
+		a.runningJobsByNode = a.runningJobsByNode.Set(nodeId, nodeJobs)
+	}
+}
+
+func (a *JobAggregate) removeLeased(job *Job, run *JobRun) {
+	a.removeRunningJobFromNode(run.NodeId(), job.Id())
+	if job.StoppingForPreemption() {
+		return
+	}
+	req := job.AllResourceRequirements()
+	queue := job.Queue()
+	pc := job.PriorityClassName()
+	pool := run.Pool()
+	executor := run.Executor()
+
+	poolMap, ok := a.allocatedByExecutor.Get(pool)
+	if !ok || poolMap == nil {
+		recordAggregateInvariantViolation("remove_missing_pool")
+		return
+	}
+	executorMap, ok := poolMap.Get(executor)
+	if !ok || executorMap == nil {
+		recordAggregateInvariantViolation("remove_missing_executor")
+		return
+	}
+	executorMap, ok = subQueuePriority(executorMap, queue, pc, req)
+	if !ok {
+		return
+	}
+	if executorMap.Len() == 0 {
+		poolMap = poolMap.Delete(executor)
+	} else {
+		poolMap = poolMap.Set(executor, executorMap)
+	}
+	if poolMap.Len() == 0 {
+		a.allocatedByExecutor = a.allocatedByExecutor.Delete(pool)
+	} else {
+		a.allocatedByExecutor = a.allocatedByExecutor.Set(pool, poolMap)
+	}
+}
+
+// getPoolDemand returns queued demand for the given pool by queue, then
+// priority class, iterating the pool's map once.
+func (a *JobAggregate) getPoolDemand(pool string) map[string]map[string]internaltypes.ResourceList {
+	if a == nil || a.queuedDemand == nil {
+		return map[string]map[string]internaltypes.ResourceList{}
+	}
+	poolMap, ok := a.queuedDemand.Get(pool)
+	if !ok || poolMap == nil {
+		return map[string]map[string]internaltypes.ResourceList{}
+	}
+	demand := make(map[string]map[string]internaltypes.ResourceList, poolMap.Len())
+	queueIt := poolMap.Iterator()
+	for !queueIt.Done() {
+		queue, pcMap, _ := queueIt.Next()
+		if pcMap == nil {
+			continue
+		}
+		byPriorityClass := make(map[string]internaltypes.ResourceList, pcMap.Len())
+		pcIt := pcMap.Iterator()
+		for !pcIt.Done() {
+			pc, bucket, _ := pcIt.Next()
+			byPriorityClass[pc] = bucket.resources
+		}
+		demand[queue] = byPriorityClass
+	}
+	return demand
+}
+
 // getQueueDemand returns queued demand for the given pool and queue by priority
-// class. It does not know about cordoned queues; callers decide whether to
-// query a queue at all.
+// class.
 func (a *JobAggregate) getQueueDemand(pool string, queue string) map[string]internaltypes.ResourceList {
 	if a == nil || a.queuedDemand == nil {
 		return map[string]internaltypes.ResourceList{}
@@ -152,8 +334,92 @@ func (a *JobAggregate) getQueueDemand(pool string, queue string) map[string]inte
 	demand := make(map[string]internaltypes.ResourceList, queueMap.Len())
 	queueIt := queueMap.Iterator()
 	for !queueIt.Done() {
-		pc, rl, _ := queueIt.Next()
-		demand[pc] = rl
+		pc, bucket, _ := queueIt.Next()
+		demand[pc] = bucket.resources
 	}
 	return demand
+}
+
+func subQueuePriority(
+	m *immutable.Map[string, *immutable.Map[string, *aggregateBucket]],
+	queue string,
+	pc string,
+	req internaltypes.ResourceList,
+) (*immutable.Map[string, *immutable.Map[string, *aggregateBucket]], bool) {
+	queueMap, ok := m.Get(queue)
+	if !ok || queueMap == nil {
+		recordAggregateInvariantViolation("remove_missing_queue")
+		return m, false
+	}
+	current, ok := queueMap.Get(pc)
+	if !ok {
+		recordAggregateInvariantViolation("remove_missing_priority_class")
+		return m, false
+	}
+	remaining, ok := current.subtract(req)
+	if !ok {
+		return m, false
+	}
+	if remaining.jobs == 0 {
+		queueMap = queueMap.Delete(pc)
+	} else {
+		queueMap = queueMap.Set(pc, remaining)
+	}
+	if queueMap.Len() == 0 {
+		return m.Delete(queue), true
+	}
+	return m.Set(queue, queueMap), true
+}
+
+// addPoolResources adds demand and allocation for one running pool to info.
+// Demand and allocation come from the home pool; away pools only contribute
+// allocation on active executors.
+func addPoolResources(
+	info *SchedulingInfo,
+	executorMap *immutable.Map[string, *immutable.Map[string, *immutable.Map[string, *aggregateBucket]]],
+	activeExecutorsSet map[string]bool,
+	knownQueues map[string]bool,
+	homePool bool,
+	awayPool bool,
+) {
+	executorIt := executorMap.Iterator()
+	for !executorIt.Done() {
+		executor, queueMap, _ := executorIt.Next()
+		if queueMap == nil {
+			continue
+		}
+		active := activeExecutorsSet[executor]
+		queueIt := queueMap.Iterator()
+		for !queueIt.Done() {
+			queue, pcMap, _ := queueIt.Next()
+			if pcMap == nil || (knownQueues != nil && !knownQueues[queue]) {
+				continue
+			}
+			pcIt := pcMap.Iterator()
+			for !pcIt.Done() {
+				pc, bucket, _ := pcIt.Next()
+				rl := bucket.resources
+				info.InUsePriorityClasses[pc] = true
+				if homePool {
+					addResource(info.DemandByQueueAndPriorityClass, queue, pc, rl)
+				}
+				if active {
+					if homePool {
+						addResource(info.AllocatedByQueueAndPriorityClass, queue, pc, rl)
+					} else if awayPool {
+						addResource(info.AwayAllocatedByQueueAndPriorityClass, queue, pc, rl)
+					}
+				}
+			}
+		}
+	}
+}
+
+func addResource(dst map[string]map[string]internaltypes.ResourceList, queue string, pc string, rl internaltypes.ResourceList) {
+	byPriorityClass, ok := dst[queue]
+	if !ok {
+		byPriorityClass = map[string]internaltypes.ResourceList{}
+		dst[queue] = byPriorityClass
+	}
+	byPriorityClass[pc] = byPriorityClass[pc].Add(rl)
 }
