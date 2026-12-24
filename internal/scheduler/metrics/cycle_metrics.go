@@ -81,6 +81,7 @@ type perCycleMetrics struct {
 	idealisedAllocatedResource   *prometheus.GaugeVec
 	realisedScheduledValue       *prometheus.GaugeVec
 	nodePoolSize                 *prometheus.GaugeVec
+	nodeTypes                    *prometheus.GaugeVec
 	queueHierarchyRelativeShare  *prometheus.GaugeVec
 }
 
@@ -349,6 +350,14 @@ func newPerCycleMetrics() *perCycleMetrics {
 		poolLabels,
 	)
 
+	nodeTypes := prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: ArmadaSchedulerMetricsPrefix + "nodedb_node_types",
+			Help: "Number of nodes of each node type in each pool's NodeDb, which includes the nodes of the pools it schedules onto",
+		},
+		[]string{poolLabel, nodeTypeLabel},
+	)
+
 	queueHierarchyRelativeShare := prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Name: ArmadaSchedulerMetricsPrefix + "queue_hierarchy_relative_share",
@@ -391,6 +400,7 @@ func newPerCycleMetrics() *perCycleMetrics {
 		idealisedAllocatedResource:   idealisedAllocatedResource,
 		realisedScheduledValue:       realisedScheduledValue,
 		nodePoolSize:                 nodePoolSize,
+		nodeTypes:                    nodeTypes,
 		queueHierarchyRelativeShare:  queueHierarchyRelativeShare,
 	}
 }
@@ -697,6 +707,7 @@ func (m *cycleMetrics) ReportSchedulerResult(ctx *armadacontext.Context, result 
 				} else {
 					currentCycle.nodePoolSize.WithLabelValues(pool).Set(float64(len(nodes)))
 					for _, node := range nodes {
+						currentCycle.nodeTypes.WithLabelValues(pool, node.GetNodeType().GetName()).Inc()
 						isSchedulable := strconv.FormatBool(!node.IsUnschedulable())
 						isOverallocated := strconv.FormatBool(node.IsOverAllocated())
 						nodeCapacityClass := CapacityClassDedicated
@@ -821,6 +832,7 @@ func (m *cycleMetrics) describe(ch chan<- *prometheus.Desc) {
 		cycleMetrics.idealisedAllocatedResource.Describe(ch)
 		cycleMetrics.realisedScheduledValue.Describe(ch)
 		cycleMetrics.nodePoolSize.Describe(ch)
+		cycleMetrics.nodeTypes.Describe(ch)
 		cycleMetrics.queueHierarchyRelativeShare.Describe(ch)
 	}
 
@@ -874,6 +886,7 @@ func (m *cycleMetrics) collect(ch chan<- prometheus.Metric) {
 		currentCycle.idealisedAllocatedResource.Collect(ch)
 		currentCycle.realisedScheduledValue.Collect(ch)
 		currentCycle.nodePoolSize.Collect(ch)
+		currentCycle.nodeTypes.Collect(ch)
 		currentCycle.queueHierarchyRelativeShare.Collect(ch)
 	}
 
