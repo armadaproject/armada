@@ -361,13 +361,14 @@ func TestReportJobPreemptedStateTransition(t *testing.T) {
 
 	metrics := newJobStateMetrics([]v1.ResourceName{"cpu"}, jobCheckpointIntervals, 12*time.Hour)
 	preemptionType := schedulingcontext.PreemptedWithUrgencyPreemption
-	metrics.ReportJobPreemptedStateTransition(job, preemptionType)
+	preemptingPool := "preempting-pool"
+	metrics.ReportJobPreemptedStateTransition(job, preemptionType, preemptingPool)
 
-	expectedJobResourceSecondsLostToPreemptionByQueue := map[[5]string]float64{
-		{testQueue, testPool, noCheckpointLabelValue, "cpu", string(preemptionType)}: 60 * 16,
-		{testQueue, testPool, "5s", "cpu", string(preemptionType)}:                   5 * 16,
-		{testQueue, testPool, "30s", "cpu", string(preemptionType)}:                  30 * 16,
-		{testQueue, testPool, "5m", "cpu", string(preemptionType)}:                   60 * 16,
+	expectedJobResourceSecondsLostToPreemptionByQueue := map[[6]string]float64{
+		{testQueue, testPool, noCheckpointLabelValue, "cpu", string(preemptionType), preemptingPool}: 60 * 16,
+		{testQueue, testPool, "5s", "cpu", string(preemptionType), preemptingPool}:                   5 * 16,
+		{testQueue, testPool, "30s", "cpu", string(preemptionType), preemptingPool}:                  30 * 16,
+		{testQueue, testPool, "5m", "cpu", string(preemptionType), preemptingPool}:                   60 * 16,
 	}
 	for k, v := range expectedJobResourceSecondsLostToPreemptionByQueue {
 		actualJobStateSeconds := testutil.ToFloat64(metrics.jobResourceSecondsLostToPreemptionByQueue.WithLabelValues(k[:]...))
@@ -434,7 +435,7 @@ func TestReset(t *testing.T) {
 	byNodeLabels := []string{testNode, testPool, testCluster, "running", "pending"}
 	byQueueResourceLabels := append(byQueueAndStateLabels, "cpu")
 	byNodeResourceLabels := append(byNodeLabels, "cpu")
-	resourceSecondsLostToPreemptionLabels := append(byQueueLabels, "none", "cpu", "urgency")
+	resourceSecondsLostToPreemptionLabels := append(byQueueLabels, "none", "cpu", "urgency", testPool)
 	m := newJobStateMetrics(nil, []time.Duration{}, 12*time.Hour)
 
 	testReset := func(vec *prometheus.CounterVec, labels []string) {
@@ -463,7 +464,7 @@ func TestDisable(t *testing.T) {
 	byNodeLabels := []string{testNode, testPool, testCluster, "running", "pending"}
 	byQueueResourceLabels := append(byQueueAndStateLabels, "cpu")
 	byNodeResourceLabels := append(byNodeLabels, "cpu")
-	resourceSecondsLostToPreemptionLabels := append(byQueueLabels, "none", "cpu", "urgency")
+	resourceSecondsLostToPreemptionLabels := append(byQueueLabels, "none", "cpu", "urgency", testPool)
 
 	collect := func(m *jobStateMetrics) []prometheus.Metric {
 		m.jobStateCounterByQueue.WithLabelValues(byQueueAndStateLabels...).Inc()

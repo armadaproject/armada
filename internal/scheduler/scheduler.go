@@ -465,11 +465,13 @@ func (s *Scheduler) cycle(ctx *armadacontext.Context, updateAll bool, leaderToke
 		for _, jctx := range schedulerResult.GetAllScheduledJobs() {
 			s.metrics.ReportJobLeasedStateTransition(jctx.Job)
 		}
-		for _, jctx := range schedulerResult.GetAllPreemptedJobs() {
-			s.metrics.ReportJobPreemptedStateTransition(jctx.Job, jctx.PreemptionType)
+		for _, poolResult := range schedulerResult.PoolResults {
+			for _, jctx := range poolResult.GetPreemptedJobs() {
+				s.metrics.ReportJobPreemptedStateTransition(jctx.Job, jctx.PreemptionType, poolResult.Name)
+			}
 		}
 		for _, jctx := range schedulerResult.GetCombinedReconciliationResult().PreemptedJobs {
-			s.metrics.ReportJobPreemptedStateTransition(jctx.Job, schedulercontext.PreemptedViaNodeReconciler)
+			s.metrics.ReportJobPreemptedStateTransition(jctx.Job, schedulercontext.PreemptedViaNodeReconciler, "")
 		}
 	}
 
@@ -1491,8 +1493,8 @@ func (s *Scheduler) generateUpdateMessagesFromJob(ctx *armadacontext.Context, jo
 			}
 			requestor := ptr.Deref(lastRun.PreemptUser(), "")
 			events = append(events, createEventsForPreemptedJob(job.Id(), lastRun.Id(), "", reason, requestor, schedulercontext.PreemptedViaApi, s.clock.Now())...)
-			s.metrics.ReportJobPreemptedStateTransition(job, schedulercontext.PreemptedViaApi)
-			s.metrics.ReportJobPreemptedWithType(job, schedulercontext.PreemptedViaApi)
+			s.metrics.ReportJobPreemptedStateTransition(job, schedulercontext.PreemptedViaApi, "")
+			s.metrics.ReportJobPreemptedWithType(job, schedulercontext.PreemptedViaApi, "")
 		}
 	}
 

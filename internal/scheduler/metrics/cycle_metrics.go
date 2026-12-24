@@ -428,7 +428,7 @@ func newCycleMetrics(publisher pulsarutils.Publisher[*metricevents.Event], scala
 			Name: ArmadaSchedulerMetricsPrefix + "preempted_jobs",
 			Help: "Number of jobs preempted",
 		},
-		poolAndQueueAndPriorityClassTypeLabels,
+		append(poolAndQueueAndPriorityClassTypeLabels, preemptingPoolLabel),
 	)
 
 	failedJobs := prometheus.NewCounterVec(
@@ -568,11 +568,13 @@ func (m *cycleMetrics) ReportReconcileCycleTime(cycleTime time.Duration) {
 	m.reconciliationCycleTime.Observe(float64(cycleTime.Milliseconds()))
 }
 
-func (m *cycleMetrics) ReportJobPreemptedWithType(job *jobdb.Job, preemptionType context.PreemptionType) {
+// ReportJobPreemptedWithType
+// preemptingPool is the pool whose scheduling caused the preemption, or "" if the preemption was not caused by a pool (e.g. via the API).
+func (m *cycleMetrics) ReportJobPreemptedWithType(job *jobdb.Job, preemptionType context.PreemptionType, preemptingPool string) {
 	if job.LatestRun() == nil {
 		return
 	}
-	m.preemptedJobs.WithLabelValues(job.LatestRun().Pool(), job.Queue(), job.PriorityClassName(), string(preemptionType)).Inc()
+	m.preemptedJobs.WithLabelValues(job.LatestRun().Pool(), job.Queue(), job.PriorityClassName(), string(preemptionType), preemptingPool).Inc()
 }
 
 func (m *cycleMetrics) ReportPoolSchedulingOutcome(pool string, outcome scheduling.PoolSchedulingOutcome) {
@@ -607,7 +609,7 @@ func (m *cycleMetrics) ReportSchedulerResult(ctx *armadacontext.Context, result 
 				m.failedJobs.WithLabelValues(poolResult.Name, info.Job.Queue(), info.Job.PriorityClassName(), reconcilerFailureType).Inc()
 			}
 			for _, info := range poolResult.ReconciliationResult.PreemptedJobs {
-				m.ReportJobPreemptedWithType(info.Job, context.PreemptedViaNodeReconciler)
+				m.ReportJobPreemptedWithType(info.Job, context.PreemptedViaNodeReconciler, "")
 			}
 		}
 
@@ -765,7 +767,7 @@ func (m *cycleMetrics) ReportSchedulerResult(ctx *armadacontext.Context, result 
 					preemptionType = string(jobCtx.PreemptionType)
 				}
 				runPool := jobCtx.Job.LatestRun().Pool()
-				m.preemptedJobs.WithLabelValues(runPool, jobCtx.Job.Queue(), jobCtx.Job.PriorityClassName(), preemptionType).Inc()
+				m.preemptedJobs.WithLabelValues(runPool, jobCtx.Job.Queue(), jobCtx.Job.PriorityClassName(), preemptionType, pool).Inc()
 			}
 		}
 	}
