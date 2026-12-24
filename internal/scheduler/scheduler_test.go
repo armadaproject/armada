@@ -2564,7 +2564,7 @@ type testJobRepository struct {
 	maxRunSerial          *int64
 }
 
-func (t *testJobRepository) FindInactiveRuns(ctx *armadacontext.Context, runIds []string) ([]string, error) {
+func (t *testJobRepository) CheckExecutorRuns(ctx *armadacontext.Context, executor string, runIds []string) (*database.ExecutorRunCheck, error) {
 	// TODO implement me
 	panic("implement me")
 }
