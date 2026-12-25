@@ -1957,6 +1957,35 @@ func BenchmarkScheduleMany10000CpuNodes1CpuUnused(b *testing.B) {
 	)
 }
 
+// The jobs' node affinity matches 10 of the 1000 nodes, so most candidate
+// nodes fail it before a job finds one of those 10.
+func BenchmarkScheduleManyWithNodeAffinity(b *testing.B) {
+	benchmarkScheduleMany(
+		b,
+		append(
+			testfixtures.N32CpuNodes(990, testfixtures.TestPriorities),
+			testfixtures.TestNodeFactory.AddLabels(
+				testfixtures.N32CpuNodes(10, testfixtures.TestPriorities),
+				map[string]string{"key": "value"},
+			)...,
+		),
+		testfixtures.WithNodeAffinityJobs(
+			[]v1.NodeSelectorTerm{
+				{
+					MatchExpressions: []v1.NodeSelectorRequirement{
+						{
+							Key:      "key",
+							Operator: v1.NodeSelectorOpIn,
+							Values:   []string{"value"},
+						},
+					},
+				},
+			},
+			testfixtures.N1Cpu4GiJobs("A", testfixtures.PriorityClass0, 320),
+		),
+	)
+}
+
 func BenchmarkScheduleManyResourceConstrained(b *testing.B) {
 	nodes := append(append(
 		testfixtures.N32CpuNodes(500, testfixtures.TestPriorities),
