@@ -245,6 +245,91 @@ func (s *Server) UncordonQueue(grpcCtx context.Context, req *api.QueueUncordonRe
 	return &types.Empty{}, s.queueRepository.UncordonQueue(ctx, queueName)
 }
 
+func validateQueueBlockRequest(name string, all bool, operations []api.QueueOperation) error {
+	if name == "" {
+		return fmt.Errorf("queue name must not be empty")
+	}
+	if all && len(operations) > 0 {
+		return fmt.Errorf("all cannot be combined with individual operations")
+	}
+	if !all && len(operations) == 0 {
+		return fmt.Errorf("either all or at least one operation must be specified")
+	}
+	for _, operation := range operations {
+		if _, err := queueOperationDBValue(operation); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func queueOperationLabel(operation api.QueueOperation) string {
+	value, err := queueOperationDBValue(operation)
+	if err != nil {
+		return "unknown"
+	}
+	return value
+}
+
+func (s *Server) ensureQueueOperationAllowed(ctx *armadacontext.Context, queueName string, operation api.QueueOperation) error {
+	blocked, err := s.queueRepository.IsQueueOperationBlocked(ctx, queueName, operation)
+	if err != nil {
+		return status.Errorf(codes.Unavailable, "error checking whether queue %s is blocked: %s", queueName, err)
+	}
+	if blocked {
+		return status.Errorf(codes.FailedPrecondition, "queue %s is blocked for %s", queueName, queueOperationLabel(operation))
+	}
+	return nil
+}
+
+func (s *Server) BlockQueue(grpcCtx context.Context, req *api.QueueBlockRequest) (*types.Empty, error) {
+	ctx := armadacontext.FromGrpcCtx(grpcCtx)
+
+	err := s.authorizer.AuthorizeAction(ctx, permissions.BlockQueue)
+	var ep *armadaerrors.ErrUnauthorized
+	if errors.As(err, &ep) {
+		return nil, status.Errorf(codes.PermissionDenied, "error blocking queue %s: %s", req.Name, ep)
+	} else if err != nil {
+		return nil, status.Errorf(codes.Unavailable, "error checking permissions: %s", err)
+	}
+	if err := validateQueueBlockRequest(req.Name, req.All, req.Operations); err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "error blocking queue: %s", err)
+	}
+
+	err = s.queueRepository.BlockQueue(ctx, req.Name, req.All, req.Operations)
+	var notFound *ErrQueueNotFound
+	if errors.As(err, &notFound) {
+		return nil, status.Errorf(codes.NotFound, "error blocking queue: %s", err)
+	} else if err != nil {
+		return nil, status.Errorf(codes.Unavailable, "error blocking queue %s: %s", req.Name, err)
+	}
+	return &types.Empty{}, nil
+}
+
+func (s *Server) UnblockQueue(grpcCtx context.Context, req *api.QueueUnblockRequest) (*types.Empty, error) {
+	ctx := armadacontext.FromGrpcCtx(grpcCtx)
+
+	err := s.authorizer.AuthorizeAction(ctx, permissions.BlockQueue)
+	var ep *armadaerrors.ErrUnauthorized
+	if errors.As(err, &ep) {
+		return nil, status.Errorf(codes.PermissionDenied, "error unblocking queue %s: %s", req.Name, ep)
+	} else if err != nil {
+		return nil, status.Errorf(codes.Unavailable, "error checking permissions: %s", err)
+	}
+	if err := validateQueueBlockRequest(req.Name, req.All, req.Operations); err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "error unblocking queue: %s", err)
+	}
+
+	err = s.queueRepository.UnblockQueue(ctx, req.Name, req.All, req.Operations)
+	var notFound *ErrQueueNotFound
+	if errors.As(err, &notFound) {
+		return nil, status.Errorf(codes.NotFound, "error unblocking queue: %s", err)
+	} else if err != nil {
+		return nil, status.Errorf(codes.Unavailable, "error unblocking queue %s: %s", req.Name, err)
+	}
+	return &types.Empty{}, nil
+}
+
 func isActiveState(state api.JobState) bool {
 	switch state {
 	case api.JobState_QUEUED, api.JobState_LEASED, api.JobState_PENDING, api.JobState_RUNNING:
@@ -268,6 +353,9 @@ func (s *Server) CancelOnQueue(grpcCtx context.Context, req *api.QueueCancelRequ
 	queueName := req.Name
 	if queueName == "" {
 		return nil, fmt.Errorf("cannot cancel jobs on queue with empty name")
+	}
+	if err := s.ensureQueueOperationAllowed(ctx, queueName, api.QueueOperation_QUEUE_OPERATION_CANCEL); err != nil {
+		return nil, err
 	}
 
 	if !armadaslices.AllFunc(req.JobStates, isActiveState) {
@@ -311,6 +399,9 @@ func (s *Server) PreemptOnQueue(grpcCtx context.Context, req *api.QueuePreemptRe
 	queueName := req.Name
 	if queueName == "" {
 		return nil, fmt.Errorf("cannot preempt jobs on queue with empty name")
+	}
+	if err := s.ensureQueueOperationAllowed(ctx, queueName, api.QueueOperation_QUEUE_OPERATION_PREEMPT); err != nil {
+		return nil, err
 	}
 
 	es := &controlplaneevents.Event{

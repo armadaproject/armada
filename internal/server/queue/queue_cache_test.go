@@ -12,6 +12,7 @@ import (
 
 	"github.com/armadaproject/armada/internal/common/armadacontext"
 	"github.com/armadaproject/armada/internal/server/mocks"
+	"github.com/armadaproject/armada/pkg/api"
 	"github.com/armadaproject/armada/pkg/client/queue"
 )
 
@@ -91,4 +92,15 @@ func TestFetchPreservesQueuesOnRepositoryError(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, want, got)
 	}
+}
+
+func TestQueueBlockCheckBypassesCache(t *testing.T) {
+	ctx := armadacontext.Background()
+	repo := mocks.NewMockQueueRepository(gomock.NewController(t))
+	repo.EXPECT().IsQueueOperationBlocked(ctx, "q1", api.QueueOperation_QUEUE_OPERATION_SUBMIT).Return(true, nil).Times(1)
+	cache := NewCachedQueueRepository(repo, time.Hour)
+
+	blocked, err := cache.IsQueueOperationBlocked(ctx, "q1", api.QueueOperation_QUEUE_OPERATION_SUBMIT)
+	require.NoError(t, err)
+	assert.True(t, blocked)
 }

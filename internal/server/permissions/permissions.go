@@ -14,6 +14,7 @@ const (
 	CreateQueue                                  = "create_queue"
 	DeleteQueue                                  = "delete_queue"
 	CordonQueue                                  = "cordon_queue"
+	BlockQueue                                   = "block_queue"
 	CordonNodes                                  = "cordon_nodes"
 	ExecuteJobs                                  = "execute_jobs"
 	UpdateExecutorSettings                       = "update_executor_settings"

@@ -95,6 +95,12 @@ func TestSubmit_Success(t *testing.T) {
 				Return(nil).
 				Times(1)
 
+			mockedObjects.queueRepo.
+				EXPECT().
+				IsQueueOperationBlocked(ctx, testfixtures.DefaultQueue.Name, api.QueueOperation_QUEUE_OPERATION_SUBMIT).
+				Return(false, nil).
+				Times(1)
+
 			mockedObjects.deduplicator.
 				EXPECT().
 				GetOriginalJobIds(ctx, testfixtures.DefaultQueue.Name, tc.req.JobRequestItems).
@@ -186,6 +192,12 @@ func TestSubmit_FailedValidation(t *testing.T) {
 				Return(nil).
 				Times(1)
 
+			mockedObjects.queueRepo.
+				EXPECT().
+				IsQueueOperationBlocked(ctx, tc.req.Queue, api.QueueOperation_QUEUE_OPERATION_SUBMIT).
+				Return(false, nil).
+				Times(1)
+
 			resp, err := server.SubmitJobs(ctx, tc.req)
 			assert.Error(t, err)
 			assert.Nil(t, resp)
@@ -239,6 +251,12 @@ func TestCancelJobs(t *testing.T) {
 				EXPECT().
 				AuthorizeQueueAction(ctx, testfixtures.DefaultQueue, permission.Permission(permissions.CancelAnyJobs), queue.PermissionVerbCancel).
 				Return(nil).
+				Times(1)
+
+			mockedObjects.queueRepo.
+				EXPECT().
+				IsQueueOperationBlocked(ctx, testfixtures.DefaultQueue.Name, api.QueueOperation_QUEUE_OPERATION_CANCEL).
+				Return(false, nil).
 				Times(1)
 
 			expectedEventSequence := &armadaevents.EventSequence{
@@ -323,6 +341,12 @@ func TestPreemptJobs(t *testing.T) {
 				EXPECT().
 				AuthorizeQueueAction(ctx, testfixtures.DefaultQueue, permission.Permission(permissions.PreemptAnyJobs), queue.PermissionVerbPreempt).
 				Return(nil).
+				Times(1)
+
+			mockedObjects.queueRepo.
+				EXPECT().
+				IsQueueOperationBlocked(ctx, testfixtures.DefaultQueue.Name, api.QueueOperation_QUEUE_OPERATION_PREEMPT).
+				Return(false, nil).
 				Times(1)
 
 			expectedEventSequence := &armadaevents.EventSequence{
@@ -523,6 +547,12 @@ func TestReprioritizeJobs(t *testing.T) {
 				Return(nil).
 				Times(1)
 
+			mockedObjects.queueRepo.
+				EXPECT().
+				IsQueueOperationBlocked(ctx, testfixtures.DefaultQueue.Name, api.QueueOperation_QUEUE_OPERATION_REPRIORITIZE).
+				Return(false, nil).
+				Times(1)
+
 			expectedEventSequence := &armadaevents.EventSequence{
 				Queue:      testfixtures.DefaultQueue.Name,
 				JobSetName: testfixtures.DefaultJobset,
@@ -643,4 +673,76 @@ func createTestServer(t *testing.T) (*Server, *mockObjects) {
 	server.clock = clock.NewFakeClock(testfixtures.DefaultTime)
 	server.idGenerator = testfixtures.TestUlidGenerator()
 	return server, m
+}
+
+func TestBlockedOperationsRejected(t *testing.T) {
+	jobId := util.ULID().String()
+	tests := map[string]struct {
+		operation api.QueueOperation
+		perm      permission.Permission
+		verb      queue.PermissionVerb
+		call      func(*Server, *armadacontext.Context) error
+	}{
+		"submit": {
+			operation: api.QueueOperation_QUEUE_OPERATION_SUBMIT,
+			perm:      permissions.SubmitAnyJobs,
+			verb:      queue.PermissionVerbSubmit,
+			call: func(s *Server, ctx *armadacontext.Context) error {
+				_, err := s.SubmitJobs(ctx, testfixtures.SubmitRequestWithNItems(1))
+				return err
+			},
+		},
+		"cancel": {
+			operation: api.QueueOperation_QUEUE_OPERATION_CANCEL,
+			perm:      permissions.CancelAnyJobs,
+			verb:      queue.PermissionVerbCancel,
+			call: func(s *Server, ctx *armadacontext.Context) error {
+				_, err := s.CancelJobs(ctx, &api.JobCancelRequest{JobId: jobId, Queue: testfixtures.DefaultQueue.Name, JobSetId: testfixtures.DefaultJobset})
+				return err
+			},
+		},
+		"cancel job set": {
+			operation: api.QueueOperation_QUEUE_OPERATION_CANCEL,
+			perm:      permissions.CancelAnyJobs,
+			verb:      queue.PermissionVerbCancel,
+			call: func(s *Server, ctx *armadacontext.Context) error {
+				_, err := s.CancelJobSet(ctx, &api.JobSetCancelRequest{Queue: testfixtures.DefaultQueue.Name, JobSetId: testfixtures.DefaultJobset})
+				return err
+			},
+		},
+		"preempt": {
+			operation: api.QueueOperation_QUEUE_OPERATION_PREEMPT,
+			perm:      permissions.PreemptAnyJobs,
+			verb:      queue.PermissionVerbPreempt,
+			call: func(s *Server, ctx *armadacontext.Context) error {
+				_, err := s.PreemptJobs(ctx, &api.JobPreemptRequest{JobIds: []string{jobId}, Queue: testfixtures.DefaultQueue.Name, JobSetId: testfixtures.DefaultJobset, Reason: "reason"})
+				return err
+			},
+		},
+		"reprioritize": {
+			operation: api.QueueOperation_QUEUE_OPERATION_REPRIORITIZE,
+			perm:      permissions.ReprioritizeAnyJobs,
+			verb:      queue.PermissionVerbReprioritize,
+			call: func(s *Server, ctx *armadacontext.Context) error {
+				_, err := s.ReprioritizeJobs(ctx, &api.JobReprioritizeRequest{JobIds: []string{jobId}, Queue: testfixtures.DefaultQueue.Name, JobSetId: testfixtures.DefaultJobset, NewPriority: 1})
+				return err
+			},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 5*time.Second)
+			defer cancel()
+			ctx = armadacontext.WithValue(ctx, "principal", testfixtures.DefaultPrincipal)
+			server, m := createTestServer(t)
+
+			m.queueRepo.EXPECT().GetQueue(ctx, testfixtures.DefaultQueue.Name).Return(testfixtures.DefaultQueue, nil).Times(1)
+			m.authorizer.EXPECT().AuthorizeQueueAction(ctx, testfixtures.DefaultQueue, tc.perm, tc.verb).Return(nil).Times(1)
+			m.queueRepo.EXPECT().IsQueueOperationBlocked(ctx, testfixtures.DefaultQueue.Name, tc.operation).Return(true, nil).Times(1)
+
+			err := tc.call(server, ctx)
+			assert.Equal(t, codes.FailedPrecondition, armadaerrors.CodeFromError(err))
+			assert.Contains(t, err.Error(), "blocked for")
+		})
+	}
 }

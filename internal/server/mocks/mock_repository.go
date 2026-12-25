@@ -13,6 +13,7 @@ import (
 	reflect "reflect"
 
 	armadacontext "github.com/armadaproject/armada/internal/common/armadacontext"
+	api "github.com/armadaproject/armada/pkg/api"
 	queue "github.com/armadaproject/armada/pkg/client/queue"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -39,6 +40,20 @@ func NewMockQueueRepository(ctrl *gomock.Controller) *MockQueueRepository {
 // EXPECT returns an object that allows the caller to indicate expected use.
 func (m *MockQueueRepository) EXPECT() *MockQueueRepositoryMockRecorder {
 	return m.recorder
+}
+
+// BlockQueue mocks base method.
+func (m *MockQueueRepository) BlockQueue(ctx *armadacontext.Context, name string, all bool, operations []api.QueueOperation) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "BlockQueue", ctx, name, all, operations)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// BlockQueue indicates an expected call of BlockQueue.
+func (mr *MockQueueRepositoryMockRecorder) BlockQueue(ctx, name, all, operations any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BlockQueue", reflect.TypeOf((*MockQueueRepository)(nil).BlockQueue), ctx, name, all, operations)
 }
 
 // CordonQueue mocks base method.
@@ -111,6 +126,35 @@ func (m *MockQueueRepository) GetQueue(ctx *armadacontext.Context, name string) 
 func (mr *MockQueueRepositoryMockRecorder) GetQueue(ctx, name any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetQueue", reflect.TypeOf((*MockQueueRepository)(nil).GetQueue), ctx, name)
+}
+
+// IsQueueOperationBlocked mocks base method.
+func (m *MockQueueRepository) IsQueueOperationBlocked(ctx *armadacontext.Context, name string, operation api.QueueOperation) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "IsQueueOperationBlocked", ctx, name, operation)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// IsQueueOperationBlocked indicates an expected call of IsQueueOperationBlocked.
+func (mr *MockQueueRepositoryMockRecorder) IsQueueOperationBlocked(ctx, name, operation any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "IsQueueOperationBlocked", reflect.TypeOf((*MockQueueRepository)(nil).IsQueueOperationBlocked), ctx, name, operation)
+}
+
+// UnblockQueue mocks base method.
+func (m *MockQueueRepository) UnblockQueue(ctx *armadacontext.Context, name string, all bool, operations []api.QueueOperation) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UnblockQueue", ctx, name, all, operations)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// UnblockQueue indicates an expected call of UnblockQueue.
+func (mr *MockQueueRepositoryMockRecorder) UnblockQueue(ctx, name, all, operations any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UnblockQueue", reflect.TypeOf((*MockQueueRepository)(nil).UnblockQueue), ctx, name, all, operations)
 }
 
 // UncordonQueue mocks base method.

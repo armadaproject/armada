@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -306,5 +307,157 @@ func TestQueueRetryPolicies_ForeignKeyConstraintIsNamed(t *testing.T) {
 			"SELECT count(*) FROM pg_constraint WHERE conname = $1 AND contype = 'f'",
 			retryPolicyForeignKey).Scan(&count))
 		assert.Equal(t, 1, count, "upsertQueue matches on this exact constraint name")
+	})
+}
+
+func TestQueueBlock_AdditiveAndAll(t *testing.T) {
+	withQueueRepo(t, func(ctx *armadacontext.Context, repo *PostgresQueueRepository) {
+		require.NoError(t, repo.CreateQueue(ctx, queue.Queue{Name: "q1", PriorityFactor: 1}))
+
+		require.NoError(t, repo.BlockQueue(ctx, "q1", false, []api.QueueOperation{api.QueueOperation_QUEUE_OPERATION_SUBMIT}))
+		require.NoError(t, repo.BlockQueue(ctx, "q1", false, []api.QueueOperation{api.QueueOperation_QUEUE_OPERATION_CANCEL}))
+
+		for _, tc := range []struct {
+			operation api.QueueOperation
+			blocked   bool
+		}{
+			{api.QueueOperation_QUEUE_OPERATION_SUBMIT, true},
+			{api.QueueOperation_QUEUE_OPERATION_CANCEL, true},
+			{api.QueueOperation_QUEUE_OPERATION_PREEMPT, false},
+		} {
+			blocked, err := repo.IsQueueOperationBlocked(ctx, "q1", tc.operation)
+			require.NoError(t, err)
+			assert.Equal(t, tc.blocked, blocked, tc.operation.String())
+		}
+
+		fetched, err := repo.GetQueue(ctx, "q1")
+		require.NoError(t, err)
+		require.NotNil(t, fetched.Block)
+		assert.False(t, fetched.Block.All)
+		assert.ElementsMatch(t, []api.QueueOperation{
+			api.QueueOperation_QUEUE_OPERATION_SUBMIT,
+			api.QueueOperation_QUEUE_OPERATION_CANCEL,
+		}, fetched.Block.Operations)
+
+		require.NoError(t, repo.BlockQueue(ctx, "q1", true, nil))
+		for _, operation := range []api.QueueOperation{
+			api.QueueOperation_QUEUE_OPERATION_SUBMIT,
+			api.QueueOperation_QUEUE_OPERATION_CANCEL,
+			api.QueueOperation_QUEUE_OPERATION_PREEMPT,
+			api.QueueOperation_QUEUE_OPERATION_REPRIORITIZE,
+		} {
+			blocked, err := repo.IsQueueOperationBlocked(ctx, "q1", operation)
+			require.NoError(t, err)
+			assert.True(t, blocked, operation.String())
+		}
+
+		require.NoError(t, repo.UnblockQueue(ctx, "q1", false, []api.QueueOperation{api.QueueOperation_QUEUE_OPERATION_SUBMIT}))
+		blocked, err := repo.IsQueueOperationBlocked(ctx, "q1", api.QueueOperation_QUEUE_OPERATION_SUBMIT)
+		require.NoError(t, err)
+		assert.True(t, blocked, "all still blocks submit after removing the individual marker")
+
+		require.NoError(t, repo.UnblockQueue(ctx, "q1", true, nil))
+		fetched, err = repo.GetQueue(ctx, "q1")
+		require.NoError(t, err)
+		assert.Nil(t, fetched.Block)
+	})
+}
+
+func TestQueueBlock_UpdateAndDeleteDoNotAffectBlocks(t *testing.T) {
+	withQueueRepo(t, func(ctx *armadacontext.Context, repo *PostgresQueueRepository) {
+		require.NoError(t, repo.CreateQueue(ctx, queue.Queue{Name: "q1", PriorityFactor: 1}))
+		require.NoError(t, repo.BlockQueue(ctx, "q1", false, []api.QueueOperation{api.QueueOperation_QUEUE_OPERATION_SUBMIT}))
+
+		updated := queue.Queue{Name: "q1", PriorityFactor: 2, Cordoned: true}
+		require.NoError(t, repo.UpdateQueue(ctx, updated))
+		fetched, err := repo.GetQueue(ctx, "q1")
+		require.NoError(t, err)
+		require.NotNil(t, fetched.Block)
+		assert.Equal(t, []api.QueueOperation{api.QueueOperation_QUEUE_OPERATION_SUBMIT}, fetched.Block.Operations)
+
+		require.NoError(t, repo.DeleteQueue(ctx, "q1"))
+		require.NoError(t, repo.CreateQueue(ctx, queue.Queue{Name: "q1", PriorityFactor: 1}))
+		fetched, err = repo.GetQueue(ctx, "q1")
+		require.NoError(t, err)
+		assert.Nil(t, fetched.Block, "a recreated queue must not inherit blocks")
+	})
+}
+
+func TestQueueBlock_UnknownQueue(t *testing.T) {
+	withQueueRepo(t, func(ctx *armadacontext.Context, repo *PostgresQueueRepository) {
+		err := repo.BlockQueue(ctx, "missing", true, nil)
+		assert.Equal(t, &ErrQueueNotFound{QueueName: "missing"}, err)
+		err = repo.UnblockQueue(ctx, "missing", true, nil)
+		assert.Equal(t, &ErrQueueNotFound{QueueName: "missing"}, err)
+	})
+}
+
+func TestQueueBlock_ImmediateAcrossRepositoryInstances(t *testing.T) {
+	withQueueRepo(t, func(ctx *armadacontext.Context, repo *PostgresQueueRepository) {
+		otherRepo := NewPostgresQueueRepository(repo.db)
+		require.NoError(t, repo.CreateQueue(ctx, queue.Queue{Name: "q1", PriorityFactor: 1}))
+		require.NoError(t, repo.BlockQueue(ctx, "q1", false, []api.QueueOperation{api.QueueOperation_QUEUE_OPERATION_SUBMIT}))
+
+		blocked, err := otherRepo.IsQueueOperationBlocked(ctx, "q1", api.QueueOperation_QUEUE_OPERATION_SUBMIT)
+		require.NoError(t, err)
+		assert.True(t, blocked, "a second API instance must see the block without refreshing a cache")
+	})
+}
+
+func TestQueueBlock_ConcurrentWrites(t *testing.T) {
+	withQueueRepo(t, func(ctx *armadacontext.Context, repo *PostgresQueueRepository) {
+		require.NoError(t, repo.CreateQueue(ctx, queue.Queue{Name: "q1", PriorityFactor: 1}))
+
+		runConcurrently := func(fns ...func() error) {
+			var wg sync.WaitGroup
+			errs := make(chan error, len(fns))
+			for _, fn := range fns {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					errs <- fn()
+				}()
+			}
+			wg.Wait()
+			close(errs)
+			for err := range errs {
+				require.NoError(t, err)
+			}
+		}
+
+		runConcurrently(
+			func() error {
+				return repo.BlockQueue(ctx, "q1", false, []api.QueueOperation{api.QueueOperation_QUEUE_OPERATION_SUBMIT})
+			},
+			func() error {
+				return repo.BlockQueue(ctx, "q1", false, []api.QueueOperation{api.QueueOperation_QUEUE_OPERATION_CANCEL})
+			},
+		)
+		for _, operation := range []api.QueueOperation{api.QueueOperation_QUEUE_OPERATION_SUBMIT, api.QueueOperation_QUEUE_OPERATION_CANCEL} {
+			blocked, err := repo.IsQueueOperationBlocked(ctx, "q1", operation)
+			require.NoError(t, err)
+			assert.True(t, blocked, operation.String())
+		}
+
+		runConcurrently(
+			func() error {
+				return repo.UnblockQueue(ctx, "q1", false, []api.QueueOperation{api.QueueOperation_QUEUE_OPERATION_SUBMIT})
+			},
+			func() error {
+				return repo.BlockQueue(ctx, "q1", false, []api.QueueOperation{api.QueueOperation_QUEUE_OPERATION_PREEMPT})
+			},
+		)
+		for _, tc := range []struct {
+			operation api.QueueOperation
+			blocked   bool
+		}{
+			{api.QueueOperation_QUEUE_OPERATION_SUBMIT, false},
+			{api.QueueOperation_QUEUE_OPERATION_CANCEL, true},
+			{api.QueueOperation_QUEUE_OPERATION_PREEMPT, true},
+		} {
+			blocked, err := repo.IsQueueOperationBlocked(ctx, "q1", tc.operation)
+			require.NoError(t, err)
+			assert.Equal(t, tc.blocked, blocked, tc.operation.String())
+		}
 	})
 }

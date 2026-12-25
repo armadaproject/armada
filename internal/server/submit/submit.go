@@ -3,6 +3,7 @@ package submit
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/gogo/protobuf/types"
 	"github.com/gogo/status"
@@ -76,6 +77,9 @@ func (s *Server) SubmitJobs(grpcCtx context.Context, req *api.JobSubmitRequest) 
 	userId, groups, err := s.authorize(ctx, req.Queue, permissions.SubmitAnyJobs, queue.PermissionVerbSubmit)
 	if err != nil {
 		return nil, status.Error(codes.PermissionDenied, err.Error())
+	}
+	if err := s.ensureQueueOperationAllowed(ctx, req.Queue, api.QueueOperation_QUEUE_OPERATION_SUBMIT); err != nil {
+		return nil, err
 	}
 
 	// Validate the request is well-formed
@@ -193,6 +197,9 @@ func (s *Server) CancelJobs(grpcCtx context.Context, req *api.JobCancelRequest) 
 	if err != nil {
 		return nil, err
 	}
+	if err := s.ensureQueueOperationAllowed(ctx, req.Queue, api.QueueOperation_QUEUE_OPERATION_CANCEL); err != nil {
+		return nil, err
+	}
 
 	var cancelledIds []string
 	es, cancelledIds := eventSequenceForJobIds(s.clock, jobIds, req.Queue, req.JobSetId, userId, groups, req.Reason)
@@ -224,6 +231,9 @@ func (s *Server) PreemptJobs(grpcCtx context.Context, req *api.JobPreemptRequest
 
 	userId, groups, err := s.authorize(ctx, req.Queue, permissions.PreemptAnyJobs, queue.PermissionVerbPreempt)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.ensureQueueOperationAllowed(ctx, req.Queue, api.QueueOperation_QUEUE_OPERATION_PREEMPT); err != nil {
 		return nil, err
 	}
 
@@ -293,6 +303,9 @@ func (s *Server) ReprioritizeJobs(grpcCtx context.Context, req *api.JobRepriorit
 
 	userId, groups, err := s.authorize(ctx, req.Queue, permissions.ReprioritizeAnyJobs, queue.PermissionVerbReprioritize)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.ensureQueueOperationAllowed(ctx, req.Queue, api.QueueOperation_QUEUE_OPERATION_REPRIORITIZE); err != nil {
 		return nil, err
 	}
 
@@ -370,6 +383,9 @@ func (s *Server) CancelJobSet(grpcCtx context.Context, req *api.JobSetCancelRequ
 	if err != nil {
 		return nil, err
 	}
+	if err := s.ensureQueueOperationAllowed(ctx, req.Queue, api.QueueOperation_QUEUE_OPERATION_CANCEL); err != nil {
+		return nil, err
+	}
 
 	states := make([]armadaevents.JobState, len(req.GetFilter().GetStates()))
 	for i := 0; i < len(states); i++ {
@@ -444,6 +460,17 @@ func eventSequenceForJobIds(clock clock.Clock, jobIds []string, queue, jobSet, u
 		})
 	}
 	return sequence, validIds
+}
+
+func (s *Server) ensureQueueOperationAllowed(ctx *armadacontext.Context, queueName string, operation api.QueueOperation) error {
+	blocked, err := s.queueCache.IsQueueOperationBlocked(ctx, queueName, operation)
+	if err != nil {
+		return status.Errorf(codes.Unavailable, "error checking whether queue %s is blocked: %s", queueName, err)
+	}
+	if blocked {
+		return status.Errorf(codes.FailedPrecondition, "queue %s is blocked for %s", queueName, strings.ToLower(strings.TrimPrefix(operation.String(), "QUEUE_OPERATION_")))
+	}
+	return nil
 }
 
 // authorize authorizes a user request to submit a state transition message to the log.

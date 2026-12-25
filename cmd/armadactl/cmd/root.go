@@ -32,6 +32,8 @@ func RootCmd() *cobra.Command {
 		docsCmd(),
 		cordon(),
 		uncordon(),
+		blockCmd(),
+		unblockCmd(),
 	)
 
 	return cmd

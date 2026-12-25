@@ -310,6 +310,8 @@ func TestCancelOnQueue_PublishErrorInternal(t *testing.T) {
 		Return(nil).
 		Times(1)
 
+	m.repo.EXPECT().IsQueueOperationBlocked(ctx, "q1", api.QueueOperation_QUEUE_OPERATION_CANCEL).Return(false, nil).Times(1)
+
 	m.publisher.
 		EXPECT().
 		PublishMessages(ctx, gomock.Any()).
@@ -339,6 +341,8 @@ func TestCancelOnQueue_SuccessPublishesExpectedEvent(t *testing.T) {
 		AuthorizeAction(ctx, permission.Permission(permissions.CancelAnyJobs)).
 		Return(nil).
 		Times(1)
+
+	m.repo.EXPECT().IsQueueOperationBlocked(ctx, "q1", api.QueueOperation_QUEUE_OPERATION_CANCEL).Return(false, nil).Times(1)
 
 	var captured *controlplaneevents.Event
 	m.publisher.
@@ -377,6 +381,8 @@ func TestPreemptOnQueue_SuccessPublishesExpectedEvent(t *testing.T) {
 		AuthorizeAction(ctx, permission.Permission(permissions.PreemptAnyJobs)).
 		Return(nil).
 		Times(1)
+
+	m.repo.EXPECT().IsQueueOperationBlocked(ctx, "q1", api.QueueOperation_QUEUE_OPERATION_PREEMPT).Return(false, nil).Times(1)
 
 	var captured *controlplaneevents.Event
 	m.publisher.
@@ -424,6 +430,8 @@ func TestCancelOnQueue_ValidationJobStates(t *testing.T) {
 		AuthorizeAction(ctx, permission.Permission(permissions.CancelAnyJobs)).
 		Return(nil).
 		Times(1)
+
+	m.repo.EXPECT().IsQueueOperationBlocked(ctx, "q1", api.QueueOperation_QUEUE_OPERATION_CANCEL).Return(false, nil).Times(1)
 
 	_, err := s.CancelOnQueue(ctx, &api.QueueCancelRequest{Name: "q1", JobStates: []api.JobState{api.JobState_SUCCEEDED}})
 	require.Error(t, err)
@@ -534,4 +542,91 @@ func TestCreateQueue_MultipleRetryPoliciesAccepted(t *testing.T) {
 	_, err := s.CreateQueue(ctx, &api.Queue{Name: "q1", PriorityFactor: 1, RetryPolicies: []string{"a", "b"}})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"a", "b"}, created.RetryPolicies)
+}
+
+func TestBlockQueue_Success(t *testing.T) {
+	s, m := newTestQueueServer(t)
+	ctx := armadacontext.Background()
+	ops := []api.QueueOperation{api.QueueOperation_QUEUE_OPERATION_SUBMIT, api.QueueOperation_QUEUE_OPERATION_CANCEL}
+
+	m.authorizer.EXPECT().AuthorizeAction(ctx, permission.Permission(permissions.BlockQueue)).Return(nil).Times(1)
+	m.repo.EXPECT().BlockQueue(ctx, "q1", false, ops).Return(nil).Times(1)
+
+	_, err := s.BlockQueue(ctx, &api.QueueBlockRequest{Name: "q1", Operations: ops})
+	require.NoError(t, err)
+}
+
+func TestUnblockQueue_Success(t *testing.T) {
+	s, m := newTestQueueServer(t)
+	ctx := armadacontext.Background()
+
+	m.authorizer.EXPECT().AuthorizeAction(ctx, permission.Permission(permissions.BlockQueue)).Return(nil).Times(1)
+	m.repo.EXPECT().UnblockQueue(ctx, "q1", true, nil).Return(nil).Times(1)
+
+	_, err := s.UnblockQueue(ctx, &api.QueueUnblockRequest{Name: "q1", All: true})
+	require.NoError(t, err)
+}
+
+func TestBlockQueue_Validation(t *testing.T) {
+	tests := map[string]*api.QueueBlockRequest{
+		"empty name":        {All: true},
+		"no operations":     {Name: "q1"},
+		"all and operation": {Name: "q1", All: true, Operations: []api.QueueOperation{api.QueueOperation_QUEUE_OPERATION_SUBMIT}},
+		"invalid operation": {Name: "q1", Operations: []api.QueueOperation{api.QueueOperation_QUEUE_OPERATION_UNSPECIFIED}},
+	}
+	for name, req := range tests {
+		t.Run(name, func(t *testing.T) {
+			s, m := newTestQueueServer(t)
+			ctx := armadacontext.Background()
+			m.authorizer.EXPECT().AuthorizeAction(ctx, permission.Permission(permissions.BlockQueue)).Return(nil).Times(1)
+			_, err := s.BlockQueue(ctx, req)
+			require.Error(t, err)
+			requireGrpcCode(t, err, codes.InvalidArgument)
+		})
+	}
+}
+
+func TestBlockQueue_NotFound(t *testing.T) {
+	s, m := newTestQueueServer(t)
+	ctx := armadacontext.Background()
+
+	m.authorizer.EXPECT().AuthorizeAction(ctx, permission.Permission(permissions.BlockQueue)).Return(nil).Times(1)
+	m.repo.EXPECT().BlockQueue(ctx, "missing", true, nil).Return(&ErrQueueNotFound{QueueName: "missing"}).Times(1)
+
+	_, err := s.BlockQueue(ctx, &api.QueueBlockRequest{Name: "missing", All: true})
+	requireGrpcCode(t, err, codes.NotFound)
+}
+
+func TestBlockQueue_PermissionDenied(t *testing.T) {
+	s, m := newTestQueueServer(t)
+	ctx := armadacontext.Background()
+
+	m.authorizer.EXPECT().AuthorizeAction(ctx, permission.Permission(permissions.BlockQueue)).Return(&armadaerrors.ErrUnauthorized{}).Times(1)
+
+	_, err := s.BlockQueue(ctx, &api.QueueBlockRequest{Name: "q1", All: true})
+	requireGrpcCode(t, err, codes.PermissionDenied)
+}
+
+func TestCancelOnQueue_Blocked(t *testing.T) {
+	s, m := newTestQueueServer(t)
+	ctx := armadacontext.Background()
+
+	m.authorizer.EXPECT().AuthorizeAction(ctx, permission.Permission(permissions.CancelAnyJobs)).Return(nil).Times(1)
+	m.repo.EXPECT().IsQueueOperationBlocked(ctx, "q1", api.QueueOperation_QUEUE_OPERATION_CANCEL).Return(true, nil).Times(1)
+
+	_, err := s.CancelOnQueue(ctx, &api.QueueCancelRequest{Name: "q1", JobStates: []api.JobState{api.JobState_RUNNING}})
+	requireGrpcCode(t, err, codes.FailedPrecondition)
+	assert.Contains(t, err.Error(), "blocked for cancel")
+}
+
+func TestPreemptOnQueue_Blocked(t *testing.T) {
+	s, m := newTestQueueServer(t)
+	ctx := armadacontext.Background()
+
+	m.authorizer.EXPECT().AuthorizeAction(ctx, permission.Permission(permissions.PreemptAnyJobs)).Return(nil).Times(1)
+	m.repo.EXPECT().IsQueueOperationBlocked(ctx, "q1", api.QueueOperation_QUEUE_OPERATION_PREEMPT).Return(true, nil).Times(1)
+
+	_, err := s.PreemptOnQueue(ctx, &api.QueuePreemptRequest{Name: "q1"})
+	requireGrpcCode(t, err, codes.FailedPrecondition)
+	assert.Contains(t, err.Error(), "blocked for preempt")
 }

@@ -59,11 +59,15 @@ type QueueRepository interface {
 	DeleteQueue(ctx *armadacontext.Context, name string) error
 	CordonQueue(ctx *armadacontext.Context, name string) error
 	UncordonQueue(ctx *armadacontext.Context, name string) error
+	BlockQueue(ctx *armadacontext.Context, name string, all bool, operations []api.QueueOperation) error
+	UnblockQueue(ctx *armadacontext.Context, name string, all bool, operations []api.QueueOperation) error
+	IsQueueOperationBlocked(ctx *armadacontext.Context, name string, operation api.QueueOperation) (bool, error)
 }
 
 type ReadOnlyQueueRepository interface {
 	GetAllQueues(ctx *armadacontext.Context) ([]queue.Queue, error)
 	GetQueue(ctx *armadacontext.Context, name string) (queue.Queue, error)
+	IsQueueOperationBlocked(ctx *armadacontext.Context, name string, operation api.QueueOperation) (bool, error)
 }
 
 type PostgresQueueRepository struct {
@@ -110,8 +114,13 @@ func (r *PostgresQueueRepository) GetAllQueues(ctx *armadacontext.Context) ([]qu
 	for _, row := range attachments {
 		policiesByQueue[row.QueueName] = append(policiesByQueue[row.QueueName], row.PolicyName)
 	}
+	blocks, err := r.getAllQueueBlocks(ctx)
+	if err != nil {
+		return nil, errors.WithStack(err)
+	}
 	for i := range queues {
 		queues[i].RetryPolicies = policiesByQueue[queues[i].Name]
+		queues[i].Block = blocks[queues[i].Name]
 	}
 	return queues, nil
 }
@@ -137,6 +146,10 @@ func (r *PostgresQueueRepository) GetQueue(ctx *armadacontext.Context, name stri
 	// Ordered by ordinal, so the list reads back as it was submitted, which is
 	// the order the scheduler evaluates the policies in.
 	q.RetryPolicies, err = r.queries.GetQueueRetryPolicies(ctx, name)
+	if err != nil {
+		return queue.Queue{}, errors.WithStack(err)
+	}
+	q.Block, err = r.getQueueBlock(ctx, name)
 	if err != nil {
 		return queue.Queue{}, errors.WithStack(err)
 	}
@@ -178,6 +191,171 @@ func (r *PostgresQueueRepository) UncordonQueue(ctx *armadacontext.Context, name
 	return r.upsertQueue(ctx, queueToUncordon)
 }
 
+const queueBlockAll = "all"
+
+func queueOperationDBValue(operation api.QueueOperation) (string, error) {
+	switch operation {
+	case api.QueueOperation_QUEUE_OPERATION_SUBMIT:
+		return "submit", nil
+	case api.QueueOperation_QUEUE_OPERATION_CANCEL:
+		return "cancel", nil
+	case api.QueueOperation_QUEUE_OPERATION_PREEMPT:
+		return "preempt", nil
+	case api.QueueOperation_QUEUE_OPERATION_REPRIORITIZE:
+		return "reprioritize", nil
+	default:
+		return "", fmt.Errorf("invalid queue operation %v", operation)
+	}
+}
+
+func queueOperationFromDBValue(value string) (api.QueueOperation, error) {
+	switch value {
+	case "submit":
+		return api.QueueOperation_QUEUE_OPERATION_SUBMIT, nil
+	case "cancel":
+		return api.QueueOperation_QUEUE_OPERATION_CANCEL, nil
+	case "preempt":
+		return api.QueueOperation_QUEUE_OPERATION_PREEMPT, nil
+	case "reprioritize":
+		return api.QueueOperation_QUEUE_OPERATION_REPRIORITIZE, nil
+	default:
+		return api.QueueOperation_QUEUE_OPERATION_UNSPECIFIED, fmt.Errorf("invalid queue block operation %q", value)
+	}
+}
+
+func (r *PostgresQueueRepository) getQueueBlock(ctx *armadacontext.Context, name string) (*queue.QueueBlock, error) {
+	rows, err := r.db.Query(ctx, "SELECT operation FROM queue_block WHERE queue_name = $1 ORDER BY operation", name)
+	if err != nil {
+		return nil, errors.WithStack(err)
+	}
+	defer rows.Close()
+
+	block := &queue.QueueBlock{}
+	for rows.Next() {
+		var value string
+		if err := rows.Scan(&value); err != nil {
+			return nil, errors.WithStack(err)
+		}
+		if value == queueBlockAll {
+			block.All = true
+			continue
+		}
+		operation, err := queueOperationFromDBValue(value)
+		if err != nil {
+			return nil, errors.WithStack(err)
+		}
+		block.Operations = append(block.Operations, operation)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, errors.WithStack(err)
+	}
+	if !block.All && len(block.Operations) == 0 {
+		return nil, nil
+	}
+	return block, nil
+}
+
+func (r *PostgresQueueRepository) getAllQueueBlocks(ctx *armadacontext.Context) (map[string]*queue.QueueBlock, error) {
+	rows, err := r.db.Query(ctx, "SELECT queue_name, operation FROM queue_block ORDER BY queue_name, operation")
+	if err != nil {
+		return nil, errors.WithStack(err)
+	}
+	defer rows.Close()
+
+	blocks := map[string]*queue.QueueBlock{}
+	for rows.Next() {
+		var name, value string
+		if err := rows.Scan(&name, &value); err != nil {
+			return nil, errors.WithStack(err)
+		}
+		block := blocks[name]
+		if block == nil {
+			block = &queue.QueueBlock{}
+			blocks[name] = block
+		}
+		if value == queueBlockAll {
+			block.All = true
+			continue
+		}
+		operation, err := queueOperationFromDBValue(value)
+		if err != nil {
+			return nil, errors.WithStack(err)
+		}
+		block.Operations = append(block.Operations, operation)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, errors.WithStack(err)
+	}
+	return blocks, nil
+}
+
+func (r *PostgresQueueRepository) lockQueue(ctx *armadacontext.Context, tx pgx.Tx, name string) error {
+	var found string
+	err := tx.QueryRow(ctx, "SELECT name FROM queue WHERE name = $1 FOR UPDATE", name).Scan(&found)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return &ErrQueueNotFound{QueueName: name}
+	}
+	return errors.WithStack(err)
+}
+
+func (r *PostgresQueueRepository) BlockQueue(ctx *armadacontext.Context, name string, all bool, operations []api.QueueOperation) error {
+	return pgx.BeginTxFunc(ctx, r.db, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := r.lockQueue(ctx, tx, name); err != nil {
+			return err
+		}
+		if all {
+			_, err := tx.Exec(ctx, "INSERT INTO queue_block (queue_name, operation) VALUES ($1, $2) ON CONFLICT DO NOTHING", name, queueBlockAll)
+			return errors.WithStack(err)
+		}
+		for _, operation := range operations {
+			value, err := queueOperationDBValue(operation)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "INSERT INTO queue_block (queue_name, operation) VALUES ($1, $2) ON CONFLICT DO NOTHING", name, value); err != nil {
+				return errors.WithStack(err)
+			}
+		}
+		return nil
+	})
+}
+
+func (r *PostgresQueueRepository) UnblockQueue(ctx *armadacontext.Context, name string, all bool, operations []api.QueueOperation) error {
+	return pgx.BeginTxFunc(ctx, r.db, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := r.lockQueue(ctx, tx, name); err != nil {
+			return err
+		}
+		if all {
+			_, err := tx.Exec(ctx, "DELETE FROM queue_block WHERE queue_name = $1", name)
+			return errors.WithStack(err)
+		}
+		for _, operation := range operations {
+			value, err := queueOperationDBValue(operation)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "DELETE FROM queue_block WHERE queue_name = $1 AND operation = $2", name, value); err != nil {
+				return errors.WithStack(err)
+			}
+		}
+		return nil
+	})
+}
+
+func (r *PostgresQueueRepository) IsQueueOperationBlocked(ctx *armadacontext.Context, name string, operation api.QueueOperation) (bool, error) {
+	value, err := queueOperationDBValue(operation)
+	if err != nil {
+		return false, err
+	}
+	var blocked bool
+	err = r.db.QueryRow(
+		ctx,
+		"SELECT EXISTS(SELECT 1 FROM queue_block WHERE queue_name = $1 AND operation IN ($2, $3))",
+		name, queueBlockAll, value,
+	).Scan(&blocked)
+	return blocked, errors.WithStack(err)
+}
+
 const (
 	// foreignKeyViolation is the PostgreSQL SQLSTATE raised when a write breaks a
 	// foreign key constraint.
@@ -204,6 +382,8 @@ func (r *PostgresQueueRepository) upsertQueue(ctx *armadacontext.Context, queue 
 	// The queue_retry_policy table is the source of truth for retry policy
 	// attachments, so they are not persisted in the serialized definition.
 	apiQueue.RetryPolicies = nil
+	// Blocks live in queue_block and are not part of the replaceable queue definition.
+	apiQueue.Block = nil
 	data, err := proto.Marshal(apiQueue)
 	if err != nil {
 		return errors.WithStack(err)

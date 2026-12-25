@@ -15,6 +15,13 @@ type Queue struct {
 	Cordoned                          bool              `json:"cordoned"`
 	Labels                            map[string]string `json:"labels"`
 	RetryPolicies                     []string          `json:"retryPolicies"`
+	Block                             *QueueBlock       `json:"block,omitempty"`
+}
+
+// QueueBlock describes API operations blocked for a queue.
+type QueueBlock struct {
+	All        bool                 `json:"all"`
+	Operations []api.QueueOperation `json:"operations"`
 }
 
 // NewQueue returns new Queue using the in parameter. Error is returned if
@@ -56,6 +63,14 @@ func NewQueue(in *api.Queue) (Queue, error) {
 		}
 	}
 
+	var block *QueueBlock
+	if in.Block != nil {
+		block = &QueueBlock{
+			All:        in.Block.All,
+			Operations: in.Block.Operations,
+		}
+	}
+
 	return Queue{
 		Name:                              in.Name,
 		PriorityFactor:                    priorityFactor,
@@ -64,6 +79,7 @@ func NewQueue(in *api.Queue) (Queue, error) {
 		Cordoned:                          in.Cordoned,
 		Labels:                            in.Labels,
 		RetryPolicies:                     in.RetryPolicies,
+		Block:                             block,
 	}, nil
 }
 
@@ -80,6 +96,12 @@ func (q Queue) ToAPI() *api.Queue {
 		Cordoned:      q.Cordoned,
 		Labels:        q.Labels,
 		RetryPolicies: q.RetryPolicies,
+	}
+	if q.Block != nil {
+		rv.Block = &api.QueueBlock{
+			All:        q.Block.All,
+			Operations: q.Block.Operations,
+		}
 	}
 	for _, permission := range q.Permissions {
 		rv.Permissions = append(rv.Permissions, permission.ToAPI())

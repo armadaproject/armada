@@ -62,6 +62,8 @@ type QueueAPI struct {
 	Update   queue.UpdateAPI
 	Cordon   queue.CordonAPI
 	Uncordon queue.UncordonAPI
+	Block    queue.BlockAPI
+	Unblock  queue.UnblockAPI
 	Cancel   queue.CancelAPI
 	Preempt  queue.PreemptAPI
 }

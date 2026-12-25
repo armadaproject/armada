@@ -8,6 +8,7 @@ import (
 	"golang.org/x/exp/maps"
 
 	"github.com/armadaproject/armada/internal/common/armadacontext"
+	"github.com/armadaproject/armada/pkg/api"
 	"github.com/armadaproject/armada/pkg/client/queue"
 )
 
@@ -55,6 +56,12 @@ func (c *CachedQueueRepository) GetQueue(_ *armadacontext.Context, name string) 
 		return queue.Queue{}, &ErrQueueNotFound{QueueName: name}
 	}
 	return resolvedQueue, nil
+}
+
+// IsQueueOperationBlocked reads the underlying repository instead of the cache so
+// block and unblock take effect immediately on every API instance.
+func (c *CachedQueueRepository) IsQueueOperationBlocked(ctx *armadacontext.Context, name string, operation api.QueueOperation) (bool, error) {
+	return c.underlyingRepo.IsQueueOperationBlocked(ctx, name, operation)
 }
 
 func (c *CachedQueueRepository) GetAllQueues(_ *armadacontext.Context) ([]queue.Queue, error) {
