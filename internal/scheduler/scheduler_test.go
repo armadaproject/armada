@@ -2621,6 +2621,87 @@ func TestScheduler_GangCancellationPublishFailure(t *testing.T) {
 	require.Empty(t, publisher.ReadAll())
 }
 
+func TestScheduler_GangCancellationRecovery(t *testing.T) {
+	info := protoutil.MustMarshall(preemptibleGangSchedulingInfo)
+	ids := []string{util.NewULID(), util.NewULID(), util.NewULID(), util.NewULID()}
+	tests := map[string]struct {
+		alreadyCancelledID   string
+		expectedCancelledIDs []string
+	}{
+		"new leader processes a pending request without incremental updates": {
+			expectedCancelledIDs: ids,
+		},
+		"partial delivery with a pending trigger cancels only remaining members": {
+			alreadyCancelledID:   ids[3],
+			expectedCancelledIDs: ids[:3],
+		},
+		// Once the sole trigger is terminal, no pending request remains to propagate.
+		"partial delivery with a terminal trigger leaves siblings queued": {
+			alreadyCancelledID: ids[0],
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx := armadacontext.Background()
+			repo := &testJobRepository{}
+			for i, id := range ids {
+				repo.initialJobs = append(repo.initialJobs, database.Job{
+					JobID:           id,
+					Queue:           "queue",
+					Queued:          true,
+					Validated:       true,
+					SchedulingInfo:  info,
+					CancelRequested: i == 0,
+					Serial:          int64(i + 1),
+				})
+			}
+			publisher := &testPublisher{}
+			s := newGangTimeoutScheduler(0, clock.NewFakeClock(time.Now()), &testSubmitChecker{checkSuccess: true})
+			s.jobRepository = repo
+			s.executorRepository = &testExecutorRepository{}
+			s.leaderController = leaderelection.NewStandaloneLeaderController()
+			s.publisher = publisher
+			_, _, _, _, err := s.syncState(ctx, true)
+			require.NoError(t, err)
+
+			// A cancellation published by the previous leader may have reached
+			// the database before the new leader performs its full reconciliation.
+			if tc.alreadyCancelledID != "" {
+				repo.updatedJobs = []database.Job{{JobID: tc.alreadyCancelledID, Cancelled: true, Serial: 5}}
+			}
+			token := s.leaderController.GetToken()
+			_, err = s.cycle(ctx, true, token, false, 1)
+			require.NoError(t, err)
+			var cancelledIDs []string
+			for _, seq := range publisher.ReadAll() {
+				require.Len(t, seq.Events, 1)
+				cancelled := seq.Events[0].GetCancelledJob()
+				require.NotNil(t, cancelled)
+				cancelledIDs = append(cancelledIDs, cancelled.JobId)
+			}
+			require.ElementsMatch(t, tc.expectedCancelledIDs, cancelledIDs)
+			txn := s.jobDb.ReadTxn()
+			for _, id := range ids {
+				job := txn.GetById(id)
+				if id == tc.alreadyCancelledID {
+					require.Nil(t, job)
+					continue
+				}
+				require.NotNil(t, job)
+				wantCancelled := slices.Contains(tc.expectedCancelledIDs, id)
+				require.Equal(t, wantCancelled, job.Cancelled())
+				require.Equal(t, !wantCancelled, job.Queued())
+			}
+
+			// Reprocessing the same state must not emit duplicate cancellations.
+			repo.updatedJobs = nil
+			_, err = s.cycle(ctx, true, token, false, 2)
+			require.NoError(t, err)
+			require.Empty(t, publisher.ReadAll())
+		})
+	}
+}
+
 func TestScheduler_QueuedGangCancellationEvents(t *testing.T) {
 	gang := createNQueuedGangJob(3, "gang", 3)
 	// Give the individual target the smaller ID so it wins attribution in the mixed case.
