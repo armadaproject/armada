@@ -2239,12 +2239,13 @@ func TestCalculateJobSchedulingInfo_UsesAggregateForRunningDemand(t *testing.T) 
 }
 
 // TestCalculateJobSchedulingInfo_RunningAggregateMatchesScan compares every
-// running scheduling field derived from the aggregate against the scan path.
+// scheduling field derived from the aggregates against the scan path.
 func TestCalculateJobSchedulingInfo_RunningAggregateMatchesScan(t *testing.T) {
 	ctx := armadacontext.Background()
 	queues := map[string]*api.Queue{
 		"q1": {Name: "q1"},
 		"q2": {Name: "q2"},
+		"qc": {Name: "qc", Cordoned: true},
 	}
 
 	runJob := func(queue, pc, pool, executor, node string) *jobdb.Job {
@@ -2278,6 +2279,12 @@ func TestCalculateJobSchedulingInfo_RunningAggregateMatchesScan(t *testing.T) {
 	queued := testfixtures.Test1Cpu4GiJob("q1", testfixtures.PriorityClass0).
 		WithQueued(true).
 		WithPools([]string{"pool-1", "pool-2"})
+	queuedAway := testfixtures.Test1Cpu4GiJob("q2", testfixtures.PriorityClass6Preemptible).
+		WithQueued(true).
+		WithPools([]string{"pool-2"})
+	queuedCordoned := testfixtures.Test1Cpu4GiJob("qc", testfixtures.PriorityClass2NonPreemptible).
+		WithQueued(true).
+		WithPools([]string{"pool-1"})
 	terminal := runJob("q1", testfixtures.PriorityClass0, "pool-1", "executor-8", "node-8").WithFailed(true)
 	noRun := testfixtures.Test1Cpu4GiJob("q1", testfixtures.PriorityClass0).
 		WithQueued(false).
@@ -2289,7 +2296,7 @@ func TestCalculateJobSchedulingInfo_RunningAggregateMatchesScan(t *testing.T) {
 	txn := jobDb.WriteTxn()
 	require.NoError(t, txn.Upsert([]*jobdb.Job{
 		home, homeInactive, away, awayInactive, otherPool, preempting, cancelling,
-		queued, terminal, noRun, unknownQueue, zero,
+		queued, queuedAway, queuedCordoned, terminal, noRun, unknownQueue, zero,
 	}))
 	txn.Commit()
 
@@ -2327,43 +2334,78 @@ func TestCalculateJobSchedulingInfo_RunningAggregateMatchesScan(t *testing.T) {
 			all:       []string{"pool-1", "pool-2"},
 			executors: map[string]bool{"executor-2": true, "executor-3": true, "executor-4": true, "executor-8": true},
 		},
+		{
+			name:      "away pool omitted from all pools",
+			current:   "pool-1",
+			away:      []string{"pool-2"},
+			all:       []string{"pool-1", "pool-3"},
+			executors: map[string]bool{"executor-1": true, "executor-3": true, "executor-6": true, "executor-7": true, "executor-10": true},
+		},
+		{
+			name:      "current pool omitted from all pools",
+			current:   "pool-1",
+			away:      []string{"pool-2"},
+			all:       []string{"pool-2"},
+			executors: map[string]bool{"executor-1": true, "executor-3": true, "executor-6": true, "executor-7": true, "executor-10": true},
+		},
+		{
+			name:      "duplicate away pool",
+			current:   "pool-1",
+			away:      []string{"pool-2", "pool-2"},
+			all:       []string{"pool-1", "pool-2", "pool-2"},
+			executors: map[string]bool{"executor-1": true, "executor-3": true, "executor-6": true, "executor-7": true, "executor-10": true},
+		},
+	}
+
+	modes := []struct {
+		name string
+		algo *FairSchedulingAlgo
+	}{
+		{name: "running-use", algo: &FairSchedulingAlgo{useRunningAggregateDemand: true}},
+		{name: "both-use", algo: &FairSchedulingAlgo{useRunningAggregateDemand: true, useQueuedAggregateDemand: true}},
 	}
 
 	check := func(t *testing.T, label string) {
 		t.Helper()
 		for _, cfg := range configs {
-			t.Run(label+"/"+cfg.name, func(t *testing.T) {
-				readTxn := jobDb.ReadTxn()
-				scan, err := (&FairSchedulingAlgo{}).newCalculateJobSchedulingInfo(
-					ctx, readTxn, cfg.executors, queues, nil, cfg.current, cfg.away, cfg.all, nil,
-				)
-				require.NoError(t, err)
-				aggregate, err := (&FairSchedulingAlgo{useRunningAggregateDemand: true}).newCalculateJobSchedulingInfo(
-					ctx, readTxn, cfg.executors, queues, nil, cfg.current, cfg.away, cfg.all, nil,
-				)
-				require.NoError(t, err)
+			for _, mode := range modes {
+				t.Run(label+"/"+cfg.name+"/"+mode.name, func(t *testing.T) {
+					readTxn := jobDb.ReadTxn()
+					scan, err := (&FairSchedulingAlgo{}).newCalculateJobSchedulingInfo(
+						ctx, readTxn, cfg.executors, queues, nil, cfg.current, cfg.away, cfg.all, nil,
+					)
+					require.NoError(t, err)
+					aggregate, err := mode.algo.newCalculateJobSchedulingInfo(
+						ctx, readTxn, cfg.executors, queues, nil, cfg.current, cfg.away, cfg.all, nil,
+					)
+					require.NoError(t, err)
 
-				require.Truef(t, demandEqual(scan.runningDemandByQueueAndPriorityClass, aggregate.runningDemandByQueueAndPriorityClass),
-					"running demand: scan=%s aggregate=%s",
-					demandDiff(scan.runningDemandByQueueAndPriorityClass, aggregate.runningDemandByQueueAndPriorityClass),
-					demandDiff(aggregate.runningDemandByQueueAndPriorityClass, scan.runningDemandByQueueAndPriorityClass))
-				require.Truef(t, demandEqual(scan.allocatedByQueueAndPriorityClass, aggregate.allocatedByQueueAndPriorityClass),
-					"allocated: scan=%s aggregate=%s",
-					demandDiff(scan.allocatedByQueueAndPriorityClass, aggregate.allocatedByQueueAndPriorityClass),
-					demandDiff(aggregate.allocatedByQueueAndPriorityClass, scan.allocatedByQueueAndPriorityClass))
-				require.Truef(t, demandEqual(scan.awayAllocatedByQueueAndPriorityClass, aggregate.awayAllocatedByQueueAndPriorityClass),
-					"away allocated: scan=%s aggregate=%s",
-					demandDiff(scan.awayAllocatedByQueueAndPriorityClass, aggregate.awayAllocatedByQueueAndPriorityClass),
-					demandDiff(aggregate.awayAllocatedByQueueAndPriorityClass, scan.awayAllocatedByQueueAndPriorityClass))
-				require.Truef(t, demandEqual(scan.demandByQueueAndPriorityClass(), aggregate.demandByQueueAndPriorityClass()),
-					"combined demand: scan=%s aggregate=%s",
-					demandDiff(scan.demandByQueueAndPriorityClass(), aggregate.demandByQueueAndPriorityClass()),
-					demandDiff(aggregate.demandByQueueAndPriorityClass(), scan.demandByQueueAndPriorityClass()))
-				assertJobMapEqual(t, "jobsByPool", scan.jobsByPool, aggregate.jobsByPool)
-				assertJobMapEqual(t, "jobsByExecutorId", scan.jobsByExecutorId, aggregate.jobsByExecutorId)
-				assertJobMapEqual(t, "jobsByNodeId", scan.jobsByNodeId, aggregate.jobsByNodeId)
-				require.Equal(t, scan.inUsePriorityClasses, aggregate.inUsePriorityClasses)
-			})
+					require.Truef(t, demandEqual(scan.queuedDemandByQueueAndPriorityClass, aggregate.queuedDemandByQueueAndPriorityClass),
+						"queued demand: scan=%s aggregate=%s",
+						demandDiff(scan.queuedDemandByQueueAndPriorityClass, aggregate.queuedDemandByQueueAndPriorityClass),
+						demandDiff(aggregate.queuedDemandByQueueAndPriorityClass, scan.queuedDemandByQueueAndPriorityClass))
+					require.Truef(t, demandEqual(scan.runningDemandByQueueAndPriorityClass, aggregate.runningDemandByQueueAndPriorityClass),
+						"running demand: scan=%s aggregate=%s",
+						demandDiff(scan.runningDemandByQueueAndPriorityClass, aggregate.runningDemandByQueueAndPriorityClass),
+						demandDiff(aggregate.runningDemandByQueueAndPriorityClass, scan.runningDemandByQueueAndPriorityClass))
+					require.Truef(t, demandEqual(scan.allocatedByQueueAndPriorityClass, aggregate.allocatedByQueueAndPriorityClass),
+						"allocated: scan=%s aggregate=%s",
+						demandDiff(scan.allocatedByQueueAndPriorityClass, aggregate.allocatedByQueueAndPriorityClass),
+						demandDiff(aggregate.allocatedByQueueAndPriorityClass, scan.allocatedByQueueAndPriorityClass))
+					require.Truef(t, demandEqual(scan.awayAllocatedByQueueAndPriorityClass, aggregate.awayAllocatedByQueueAndPriorityClass),
+						"away allocated: scan=%s aggregate=%s",
+						demandDiff(scan.awayAllocatedByQueueAndPriorityClass, aggregate.awayAllocatedByQueueAndPriorityClass),
+						demandDiff(aggregate.awayAllocatedByQueueAndPriorityClass, scan.awayAllocatedByQueueAndPriorityClass))
+					require.Truef(t, demandEqual(scan.demandByQueueAndPriorityClass(), aggregate.demandByQueueAndPriorityClass()),
+						"combined demand: scan=%s aggregate=%s",
+						demandDiff(scan.demandByQueueAndPriorityClass(), aggregate.demandByQueueAndPriorityClass()),
+						demandDiff(aggregate.demandByQueueAndPriorityClass(), scan.demandByQueueAndPriorityClass()))
+					assertJobMapEqual(t, "jobsByPool", scan.jobsByPool, aggregate.jobsByPool)
+					assertJobMapEqual(t, "jobsByExecutorId", scan.jobsByExecutorId, aggregate.jobsByExecutorId)
+					assertJobMapEqual(t, "jobsByNodeId", scan.jobsByNodeId, aggregate.jobsByNodeId)
+					require.Equal(t, scan.inUsePriorityClasses, aggregate.inUsePriorityClasses)
+				})
+			}
 		}
 	}
 

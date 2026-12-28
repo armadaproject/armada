@@ -48,6 +48,27 @@ func queuedDemandFromAggregate(
 	return demand
 }
 
+// queuedInUsePriorityClasses returns priority classes of all queued jobs in
+// allPools, including cordoned queues, matching the scan-derived set.
+func queuedInUsePriorityClasses(
+	txn *jobdb.Txn,
+	queues map[string]*api.Queue,
+	allPools []string,
+) map[string]bool {
+	result := map[string]bool{}
+	for _, pool := range allPools {
+		for queue, byPriorityClass := range txn.GetPoolDemand(pool) {
+			if _, ok := queues[queue]; !ok {
+				continue
+			}
+			for pc := range byPriorityClass {
+				result[pc] = true
+			}
+		}
+	}
+	return result
+}
+
 // demandEqual reports whether the scan-derived and aggregate-derived demand are
 // equivalent. Absent and all-zero buckets are equivalent.
 func demandEqual(a, b map[string]map[string]internaltypes.ResourceList) bool {

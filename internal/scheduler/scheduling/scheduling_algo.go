@@ -702,10 +702,8 @@ func (l *FairSchedulingAlgo) newCalculateJobSchedulingInfo(
 	if l.useQueuedAggregateDemand {
 		// Queued demand and its in-use priority classes come from the aggregate.
 		info.queuedDemandByQueueAndPriorityClass = aggregateDemand
-		for _, byPriorityClass := range aggregateDemand {
-			for pc := range byPriorityClass {
-				info.inUsePriorityClasses[pc] = true
-			}
+		for pc := range queuedInUsePriorityClasses(txn, queues, allPools) {
+			info.inUsePriorityClasses[pc] = true
 		}
 	}
 	if l.useRunningAggregateDemand {

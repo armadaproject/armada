@@ -1051,16 +1051,19 @@ func (txn *Txn) CalculateSchedulingInfo(
 	}
 
 	// Only the current pool and pools scheduling onto it contribute demand or
-	// allocation; query them directly instead of iterating every pool.
+	// allocation; query them directly instead of iterating every pool. Like the
+	// scan, allocation only counts pools in allPools.
 	if executorMap, ok := txn.aggregate.allocatedByExecutor.Get(currentPool); ok && executorMap != nil {
-		addPoolResources(info, executorMap, activeExecutorsSet, knownQueues, true, false)
+		addPoolResources(info, executorMap, activeExecutorsSet, knownQueues, true, false, allPoolsSet[currentPool])
 	}
+	seenAway := map[string]bool{}
 	for _, awayPool := range awayAllocationPools {
-		if awayPool == currentPool {
+		if awayPool == currentPool || !allPoolsSet[awayPool] || seenAway[awayPool] {
 			continue
 		}
+		seenAway[awayPool] = true
 		if executorMap, ok := txn.aggregate.allocatedByExecutor.Get(awayPool); ok && executorMap != nil {
-			addPoolResources(info, executorMap, activeExecutorsSet, knownQueues, false, true)
+			addPoolResources(info, executorMap, activeExecutorsSet, knownQueues, false, true, true)
 		}
 	}
 
