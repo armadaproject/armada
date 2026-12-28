@@ -325,6 +325,9 @@ func TestReconcile_UpdateScheduledJobs(t *testing.T) {
 		"gang one member not actionable drops whole gang": {
 			gang: true, currentStates: []jobState{jobStateQueued, jobStateTerminal}, expectKept: false,
 		},
+		"gang cancelled after scheduling drops all pending placements": {
+			gang: true, currentStates: []jobState{jobStateCancelled, jobStateCancelled}, expectKept: false,
+		},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -691,6 +694,7 @@ const (
 	jobStateLeased
 	// terminal: succeeded — any decision is stale.
 	jobStateTerminal
+	jobStateCancelled
 	// stopping: waits for its pod to stop, so any decision is stale.
 	jobStateStopping
 )
@@ -706,6 +710,8 @@ func inState(job *jobdb.Job, state jobState) *jobdb.Job {
 		return job.WithQueued(false).WithNewRun("executor", "node", "node", reconcileTestPool, 0)
 	case jobStateTerminal:
 		return job.WithQueued(false).WithSucceeded(true)
+	case jobStateCancelled:
+		return job.WithCancelRequested(true).WithQueued(false).WithCancelled(true)
 	case jobStateStopping:
 		leased := job.WithQueued(false).WithNewRun("executor", "node", "node", reconcileTestPool, 0)
 		return leased.WithUpdatedRun(leased.LatestRun().WithStopRequest(&jobdb.StopRequest{Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION}))
