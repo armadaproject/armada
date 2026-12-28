@@ -1220,11 +1220,11 @@ func (s *Scheduler) generateUpdateMessagesFromJob(ctx *armadacontext.Context, jo
 		events = append(events, jobReprioritised)
 	}
 
-	// Queued gang members may have no run event to carry the cancellation reason.
 	cancelReason := ptr.Deref(job.CancelReason(), "")
-	var gangCancellationReason string
+	// Preserve the empty reason on job-level events outside atomic gang cancellation.
+	jobEventReason := ""
 	if gangCancellation {
-		gangCancellationReason = cancelReason
+		jobEventReason = cancelReason
 	}
 
 	// A requeued gang member's last run may already be terminal. Cancel the
@@ -1255,7 +1255,7 @@ func (s *Scheduler) generateUpdateMessagesFromJob(ctx *armadacontext.Context, jo
 				CancelledJob: &armadaevents.CancelledJob{
 					JobId:     job.Id(),
 					Requestor: requestor,
-					Reason:    gangCancellationReason,
+					Reason:    jobEventReason,
 				},
 			},
 		}
@@ -1269,6 +1269,7 @@ func (s *Scheduler) generateUpdateMessagesFromJob(ctx *armadacontext.Context, jo
 				CancelJob: &armadaevents.CancelJob{
 					JobId:     job.Id(),
 					Requestor: requestor,
+					Reason:    jobEventReason,
 				},
 			},
 		}
@@ -1297,7 +1298,7 @@ func (s *Scheduler) generateUpdateMessagesFromJob(ctx *armadacontext.Context, jo
 				CancelledJob: &armadaevents.CancelledJob{
 					JobId:     job.Id(),
 					Requestor: requestor,
-					Reason:    gangCancellationReason,
+					Reason:    jobEventReason,
 				},
 			},
 		}

@@ -2750,6 +2750,7 @@ func TestScheduler_QueuedGangCancellationEvents(t *testing.T) {
 					require.NotNil(t, request)
 					require.Equal(t, byJobSet.Id(), request.JobId)
 					require.Equal(t, "bob", request.Requestor)
+					require.Equal(t, "stop batch", request.Reason)
 				} else {
 					require.Len(t, seq.Events, 1)
 				}
