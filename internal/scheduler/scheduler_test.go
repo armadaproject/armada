@@ -2771,6 +2771,68 @@ func TestScheduler_QueuedGangCancellationEvents(t *testing.T) {
 	}
 }
 
+func TestScheduler_MixedStateGangCancellationPreservesOriginalScope(t *testing.T) {
+	gang := createNQueuedGangJob(3, "gang", 3)
+	for i, job := range gang {
+		gang[i] = job.WithValidated(true)
+	}
+	queued, sibling := gang[0], gang[1]
+	allocated := gang[2].WithQueued(false).WithQueuedVersion(1).WithNewRun("executor", "node", "node", "pool", 0)
+	leased := allocated.WithUpdatedRun(allocated.LatestRun().WithLeased(true))
+	pending := allocated.WithUpdatedRun(allocated.LatestRun().WithPending(true))
+	running := allocated.WithUpdatedRun(allocated.LatestRun().WithRunning(true))
+
+	tests := map[string]struct {
+		target        *jobdb.Job
+		otherMember   *jobdb.Job
+		wantRunCancel bool
+	}{
+		"queued target with a leased sibling":  {target: queued, otherMember: leased},
+		"queued target with a pending sibling": {target: queued, otherMember: pending},
+		"queued target with a running sibling": {target: queued, otherMember: running},
+		"running target with queued siblings":  {target: running, otherMember: queued, wantRunCancel: true},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			s := &Scheduler{
+				clock:           clock.NewFakeClock(time.Now()),
+				shortJobPenalty: scheduling.NewShortJobPenalty(nil),
+			}
+			target := tc.target.WithCancelRequested(true)
+			txn := testfixtures.NewJobDbWithJobs([]*jobdb.Job{target, sibling, tc.otherMember}).WriteTxn()
+			defer txn.Abort()
+
+			// Only the target is in the update; the rest of the gang is in JobDB.
+			events, err := s.generateUpdateMessages(armadacontext.Background(), txn, []*jobdb.Job{target}, nil)
+			require.NoError(t, err)
+			updated := txn.GetById(target.Id())
+			require.True(t, updated.Cancelled())
+			require.False(t, updated.Queued())
+			for _, original := range []*jobdb.Job{sibling, tc.otherMember} {
+				current := txn.GetById(original.Id())
+				require.False(t, current.CancelRequested())
+				require.False(t, current.Cancelled())
+				require.Equal(t, original.Queued(), current.Queued())
+				require.Equal(t, original.LatestRun(), current.LatestRun())
+			}
+
+			if !tc.wantRunCancel {
+				requireCancelledJobs(t, events, []string{target.Id()})
+				return
+			}
+			require.True(t, updated.LatestRun().Cancelled())
+			require.False(t, updated.LatestRun().Running())
+			require.Len(t, events, 1)
+			require.Len(t, events[0].Events, 2)
+			runCancelled := events[0].Events[0].GetJobRunCancelled()
+			require.NotNil(t, runCancelled)
+			require.Equal(t, target.Id(), runCancelled.JobId)
+			require.Equal(t, target.LatestRun().Id(), runCancelled.RunId)
+			require.Equal(t, target.Id(), events[0].Events[1].GetCancelledJob().GetJobId())
+		})
+	}
+}
+
 func TestScheduler_RequeuedGangCancellationPreservesRunHistory(t *testing.T) {
 	gang := createNQueuedGangJob(2, "gang", 2)
 	for i, job := range gang {
