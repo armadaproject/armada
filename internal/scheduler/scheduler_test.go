@@ -2552,6 +2552,75 @@ func TestGenerateUpdateMessages_QueuedGangCancellation(t *testing.T) {
 	require.ElementsMatch(t, []string{gang[0].Id(), gang[1].Id(), gang[2].Id()}, cancelledIDs)
 }
 
+func TestScheduler_GangCancellationPublishFailure(t *testing.T) {
+	ctx := armadacontext.Background()
+	gang := createNQueuedGangJob(3, "gang", 3)
+	for i, member := range gang {
+		gang[i] = member.WithValidated(true)
+	}
+	target := gang[0]
+	repo := &testJobRepository{updatedJobs: []database.Job{{
+		JobID:           target.Id(),
+		Queue:           target.Queue(),
+		JobSet:          target.Jobset(),
+		Priority:        int64(target.Priority()),
+		Queued:          true,
+		Validated:       true,
+		CancelRequested: true,
+		Serial:          1,
+	}}}
+	publisher := &testPublisher{shouldError: true}
+	s := newGangTimeoutScheduler(0, clock.NewFakeClock(time.Now()), &testSubmitChecker{checkSuccess: true})
+	s.jobDb = testfixtures.NewJobDbWithJobs(gang)
+	s.jobRepository = repo
+	s.executorRepository = &testExecutorRepository{}
+	s.leaderController = leaderelection.NewStandaloneLeaderController()
+	s.publisher = publisher
+	token := s.leaderController.GetToken()
+
+	// The original request is synced separately. Failed publication must roll
+	// back both the propagated requests and the terminal job transitions.
+	jobsSerial, runsSerial := s.jobsSerial, s.runsSerial
+	_, err := s.cycle(ctx, false, token, false, 1)
+	require.ErrorContains(t, err, "testPublisher error")
+	require.Empty(t, publisher.ReadAll())
+	require.Equal(t, jobsSerial, s.jobsSerial)
+	require.Equal(t, runsSerial, s.runsSerial)
+	txn := s.jobDb.ReadTxn()
+	for _, member := range gang {
+		job := txn.GetById(member.Id())
+		require.True(t, job.Queued())
+		require.False(t, job.InTerminalState())
+		require.Equal(t, member.Id() == target.Id(), job.CancelRequested())
+	}
+
+	// Retry the same database update with publication restored.
+	publisher.shouldError = false
+	_, err = s.cycle(ctx, false, token, false, 2)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), s.jobsSerial)
+	var cancelledIDs []string
+	for _, seq := range publisher.ReadAll() {
+		require.Len(t, seq.Events, 1)
+		cancelled := seq.Events[0].GetCancelledJob()
+		require.NotNil(t, cancelled)
+		cancelledIDs = append(cancelledIDs, cancelled.JobId)
+	}
+	require.ElementsMatch(t, []string{gang[0].Id(), gang[1].Id(), gang[2].Id()}, cancelledIDs)
+	txn = s.jobDb.ReadTxn()
+	for _, member := range gang {
+		job := txn.GetById(member.Id())
+		require.True(t, job.Cancelled())
+		require.False(t, job.Queued())
+	}
+
+	// Once the cursor advances, a normal cycle must not repeat the cancellation.
+	repo.updatedJobs = nil
+	_, err = s.cycle(ctx, false, token, false, 3)
+	require.NoError(t, err)
+	require.Empty(t, publisher.ReadAll())
+}
+
 func TestScheduler_QueuedGangCancellationEvents(t *testing.T) {
 	gang := createNQueuedGangJob(3, "gang", 3)
 	// Give the individual target the smaller ID so it wins attribution in the mixed case.
