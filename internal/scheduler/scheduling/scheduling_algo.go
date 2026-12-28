@@ -662,7 +662,7 @@ func (l *FairSchedulingAlgo) newCalculateJobSchedulingInfo(
 	}
 
 	// The scan is timed in isolation: the aggregate lookups and the comparisons
-	// are excluded, so the scheduling-info duration reflects the scan itself.
+	// are excluded, so the scan duration reflects the scan itself.
 	scanStart := time.Now()
 
 	info, err := l.calculateJobSchedulingInfo(ctx, activeExecutorsSet, queues, jobs, currentPool, awayAllocationPools, allPools, shortJobPenalty)
@@ -670,12 +670,13 @@ func (l *FairSchedulingAlgo) newCalculateJobSchedulingInfo(
 		return nil, err
 	}
 	scanDuration := time.Since(scanStart).Seconds()
+	if l.compareQueuedAggregateDemand || l.compareRunningAggregateDemand {
+		observeJobAggregateScanDuration(currentPool, scanDuration)
+	}
 	if l.compareQueuedAggregateDemand {
-		observeJobAggregateSchedulingInfoDuration(currentPool, scanDuration)
 		compareScannedDemandWithAggregate(ctx, queuedAggregateComparison, aggregateDemand, currentPool, info.queuedDemandByQueueAndPriorityClass)
 	}
 	if l.compareRunningAggregateDemand {
-		observeJobAggregateRunningSchedulingInfoDuration(currentPool, scanDuration)
 		compareScannedDemandWithAggregate(ctx, runningAggregateComparison, aggregateRunningInfo.DemandByQueueAndPriorityClass, currentPool, info.runningDemandByQueueAndPriorityClass)
 	}
 	if l.useQueuedAggregateDemand {

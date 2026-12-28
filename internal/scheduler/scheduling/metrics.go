@@ -14,8 +14,8 @@ import (
 // is the denominator; mismatches must stay at zero before the aggregate can be
 // used to drive scheduling.
 //
-// The two durations are kept in separate histograms because they cover
-// different scopes and are not a like-for-like speedup: one times the job
+// The scan and lookup durations are kept in separate histograms because they
+// cover different scopes and are not a like-for-like speedup: one times the job
 // scan itself (excluding the aggregate lookups and comparisons), the other
 // only the aggregate lookup. The isolated scan-vs-aggregate comparison lives
 // in the aggregate benchmarks.
@@ -34,10 +34,10 @@ var (
 		},
 		[]string{"pool"},
 	)
-	jobAggregateSchedulingInfoDuration = promauto.NewHistogramVec(
+	jobAggregateScanDuration = promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
-			Name: metrics.MetricPrefix + "scheduler_job_aggregate_scheduling_info_duration_seconds",
-			Help: "Time spent per scheduling round scanning jobs to build the job scheduling info. Excludes aggregate lookups and comparisons. Recorded for context only; it is not a like-for-like comparison with the aggregate lookup.",
+			Name: metrics.MetricPrefix + "scheduler_job_aggregate_scan_duration_seconds",
+			Help: "Time spent per scheduling round scanning jobs to build scheduling info for aggregate comparisons. Excludes aggregate lookups and comparisons. Recorded for context only; it is not a like-for-like comparison with the aggregate lookup.",
 			Buckets: []float64{
 				0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30,
 			},
@@ -56,8 +56,8 @@ var (
 	)
 )
 
-func observeJobAggregateSchedulingInfoDuration(pool string, seconds float64) {
-	jobAggregateSchedulingInfoDuration.WithLabelValues(pool).Observe(seconds)
+func observeJobAggregateScanDuration(pool string, seconds float64) {
+	jobAggregateScanDuration.WithLabelValues(pool).Observe(seconds)
 }
 
 func observeJobAggregateLookupDuration(pool string, seconds float64) {
@@ -81,16 +81,6 @@ var (
 		},
 		[]string{"pool"},
 	)
-	jobAggregateRunningSchedulingInfoDuration = promauto.NewHistogramVec(
-		prometheus.HistogramOpts{
-			Name: metrics.MetricPrefix + "scheduler_job_aggregate_running_scheduling_info_duration_seconds",
-			Help: "Time spent per scheduling round scanning leased jobs to build the running-jobs scheduling info. Excludes aggregate lookups and comparisons. Recorded for context only; it is not a like-for-like comparison with the aggregate lookup.",
-			Buckets: []float64{
-				0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30,
-			},
-		},
-		[]string{"pool"},
-	)
 	jobAggregateRunningLookupDuration = promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Name: metrics.MetricPrefix + "scheduler_job_aggregate_running_lookup_duration_seconds",
@@ -102,10 +92,6 @@ var (
 		[]string{"pool"},
 	)
 )
-
-func observeJobAggregateRunningSchedulingInfoDuration(pool string, seconds float64) {
-	jobAggregateRunningSchedulingInfoDuration.WithLabelValues(pool).Observe(seconds)
-}
 
 func observeJobAggregateRunningLookupDuration(pool string, seconds float64) {
 	jobAggregateRunningLookupDuration.WithLabelValues(pool).Observe(seconds)
