@@ -98,6 +98,12 @@ Armada supports gang scheduling of jobs, i.e., all-or-nothing scheduling of a se
 * `armadaproject.io/gangCardinality`: Total number of jobs in the gang. The Armada scheduler relies on this value to know when it has collected all jobs that make up the gang. It is the responsibility of the submitter to ensure this value is set correctly for gangs.
 * `armadaproject.io/gangNodeUniformityLabel`: Constrains the jobs that make up a gang to be scheduled across a uniform set of nodes. Specifically, if set, all gang jobs are scheduled onto nodes for which the value of the provided label is equal. This can be used to ensure, e.g., that all gang jobs are scheduled onto the same cluster or rack.
 
+### Cancelling queued gangs
+
+If all active members are queued, cancelling any member cancels all active members known to the scheduler with the same queue and gang ID. This includes requeued jobs. Individual, job-set and administrative requests can therefore cancel siblings outside the original job set or filters. If any active member is leased, pending or running, the request keeps its original scope. Jobs submitted after the scheduler processes the cancellation do not inherit it.
+
+The scheduler applies the cancellation in one local transaction, but cancellation events can be persisted separately. If the only job with a cancellation request is already terminal when a new scheduler takes over, the new scheduler cannot recover missing sibling cancellations from that request. Previously validated siblings may remain queued and continue to count towards demand. `submitCheck.incompleteGangTimeout` applies only to unvalidated members of incomplete gangs, so it will not remove those validated siblings.
+
 ## Node selection and bin-packing
 
 Armada schedules one job at a time. This process consists of:
