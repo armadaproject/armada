@@ -478,7 +478,6 @@ func (l *FairSchedulingAlgo) newFairSchedulingAlgoContext(ctx *armadacontext.Con
 		txn,
 		activeExecutorsSet,
 		queueByName,
-		nil,
 		currentPool.Name,
 		poolsSchedulingOntoCurrentPool,
 		allPools,
@@ -633,15 +632,13 @@ func scanRequired(useAggregate, compareAggregate bool) bool {
 	return !useAggregate || compareAggregate
 }
 
-// newCalculateJobSchedulingInfo returns the per-round scheduling info.
-// jobs overrides the transaction scan when non-nil; production passes nil and
-// only the job categories whose scan is required are fetched.
+// newCalculateJobSchedulingInfo returns the per-round scheduling info, only
+// scanning the job categories whose scan is required.
 func (l *FairSchedulingAlgo) newCalculateJobSchedulingInfo(
 	ctx *armadacontext.Context,
 	txn *jobdb.Txn,
 	activeExecutorsSet map[string]bool,
 	queues map[string]*api.Queue,
-	jobs []*jobdb.Job,
 	currentPool string,
 	awayAllocationPools []string,
 	allPools []string,
@@ -672,22 +669,16 @@ func (l *FairSchedulingAlgo) newCalculateJobSchedulingInfo(
 	scanStart := time.Now()
 
 	info := l.newJobSchedulingInfo(queues, activeExecutorsSet, shortJobPenalty.GetPenaltiesForPool(currentPool))
-	if jobs != nil {
-		if err := l.addJobsToSchedulingInfo(ctx, info, activeExecutorsSet, queues, jobs, currentPool, awayAllocationPools, allPools); err != nil {
+	if l.queuedScanRequired() {
+		queuedJobs := getQueuedJobs(txn, allPools)
+		if err := l.addJobsToSchedulingInfo(ctx, info, activeExecutorsSet, queues, queuedJobs, currentPool, awayAllocationPools, allPools); err != nil {
 			return nil, err
 		}
-	} else {
-		if l.queuedScanRequired() {
-			queuedJobs := getQueuedJobs(txn, allPools)
-			if err := l.addJobsToSchedulingInfo(ctx, info, activeExecutorsSet, queues, queuedJobs, currentPool, awayAllocationPools, allPools); err != nil {
-				return nil, err
-			}
-		}
-		if l.runningScanRequired() {
-			leasedJobs := txn.GetAllLeasedJobs()
-			if err := l.addJobsToSchedulingInfo(ctx, info, activeExecutorsSet, queues, leasedJobs, currentPool, awayAllocationPools, allPools); err != nil {
-				return nil, err
-			}
+	}
+	if l.runningScanRequired() {
+		leasedJobs := txn.GetAllLeasedJobs()
+		if err := l.addJobsToSchedulingInfo(ctx, info, activeExecutorsSet, queues, leasedJobs, currentPool, awayAllocationPools, allPools); err != nil {
+			return nil, err
 		}
 	}
 	scanDuration := time.Since(scanStart).Seconds()

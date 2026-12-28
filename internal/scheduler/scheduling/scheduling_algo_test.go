@@ -1926,9 +1926,9 @@ func TestQueuedDemandDiff(t *testing.T) {
 // "JobDb queued demand aggregate mismatch for pool ..." error is logged, and
 // the authoritative scan result is returned.
 //
-// Divergence is forced by passing a jobs slice containing a queued job that was
-// never upserted into the JobDb, so the scan sees it but the aggregate does not
-// — the same shape a real aggregate accounting bug would produce.
+// Divergence is forced by inserting a queued job while queued aggregate
+// maintenance is disabled, so the JobDb scan sees it but the aggregate does
+// not — the same shape a real aggregate accounting bug would produce.
 func TestCalculateJobSchedulingInfo_MismatchUsesScanAndRecords(t *testing.T) {
 	ctx := armadacontext.Background()
 	pool := "aggregate-mismatch-pool"
@@ -1940,15 +1940,21 @@ func TestCalculateJobSchedulingInfo_MismatchUsesScanAndRecords(t *testing.T) {
 		WithQueued(true).WithPools([]string{pool})
 
 	jobDb := testfixtures.NewJobDbWithJobs([]*jobdb.Job{queued})
-	txn := jobDb.ReadTxn()
+	jobDb.SetQueuedAggregateEnabled(false)
+	txn := jobDb.WriteTxn()
+	require.NoError(t, txn.Upsert([]*jobdb.Job{phantom}))
+	txn.Commit()
+	jobDb.SetQueuedAggregateEnabled(true)
+
+	readTxn := jobDb.ReadTxn()
 	algo := &FairSchedulingAlgo{compareQueuedAggregateDemand: true}
 
 	beforeComparisons := testutil.ToFloat64(jobAggregateComparisons.WithLabelValues(pool))
 	beforeMismatches := testutil.ToFloat64(jobAggregateMismatches.WithLabelValues(pool))
 
 	info, err := algo.newCalculateJobSchedulingInfo(
-		ctx, txn, map[string]bool{}, queues,
-		[]*jobdb.Job{queued, phantom}, pool, nil, []string{pool}, nil,
+		ctx, readTxn, map[string]bool{}, queues,
+		pool, nil, []string{pool}, nil,
 	)
 	require.NoError(t, err)
 
@@ -1967,7 +1973,7 @@ func TestCalculateJobSchedulingInfo_AggregateDemandDisabledPublishesNothing(t *t
 	pool := "aggregate-demand-disabled-pool"
 	queued := testfixtures.Test1Cpu4GiJob("q1", testfixtures.PriorityClass0).WithQueued(true).WithPools([]string{pool})
 	phantom := testfixtures.Test1Cpu4GiJob("q1", testfixtures.PriorityClass0).WithQueued(true).WithPools([]string{pool})
-	jobDb := testfixtures.NewJobDbWithJobs([]*jobdb.Job{queued})
+	jobDb := testfixtures.NewJobDbWithJobs([]*jobdb.Job{queued, phantom})
 	txn := jobDb.ReadTxn()
 	queues := map[string]*api.Queue{"q1": {Name: "q1"}}
 	algo := &FairSchedulingAlgo{}
@@ -1975,7 +1981,7 @@ func TestCalculateJobSchedulingInfo_AggregateDemandDisabledPublishesNothing(t *t
 	before := testutil.ToFloat64(jobAggregateComparisons.WithLabelValues(pool))
 	_, err := algo.newCalculateJobSchedulingInfo(
 		ctx, txn, map[string]bool{}, queues,
-		[]*jobdb.Job{queued, phantom}, pool, nil, []string{pool}, nil,
+		pool, nil, []string{pool}, nil,
 	)
 	require.NoError(t, err)
 	require.Equal(t, before, testutil.ToFloat64(jobAggregateComparisons.WithLabelValues(pool)))
@@ -2000,7 +2006,7 @@ func TestCalculateJobSchedulingInfo_AggregateDemandAgreementPublishesComparisonO
 
 	info, err := algo.newCalculateJobSchedulingInfo(
 		ctx, txn, map[string]bool{}, queues,
-		[]*jobdb.Job{queued}, pool, nil, []string{pool}, nil,
+		pool, nil, []string{pool}, nil,
 	)
 	require.NoError(t, err)
 
@@ -2025,15 +2031,21 @@ func TestCalculateJobSchedulingInfo_RunningMismatchRecordsMetrics(t *testing.T) 
 		WithNewRun("executor-2", "node-2", "node-2", pool, 0)
 
 	jobDb := testfixtures.NewJobDbWithJobs([]*jobdb.Job{leased})
-	txn := jobDb.ReadTxn()
+	jobDb.SetRunningAggregateEnabled(false)
+	txn := jobDb.WriteTxn()
+	require.NoError(t, txn.Upsert([]*jobdb.Job{phantom}))
+	txn.Commit()
+	jobDb.SetRunningAggregateEnabled(true)
+
+	readTxn := jobDb.ReadTxn()
 	algo := &FairSchedulingAlgo{compareRunningAggregateDemand: true}
 
 	beforeComparisons := testutil.ToFloat64(jobAggregateRunningComparisons.WithLabelValues(pool))
 	beforeMismatches := testutil.ToFloat64(jobAggregateRunningMismatches.WithLabelValues(pool))
 
 	info, err := algo.newCalculateJobSchedulingInfo(
-		ctx, txn, map[string]bool{"executor-1": true, "executor-2": true}, queues,
-		[]*jobdb.Job{leased, phantom}, pool, nil, []string{pool}, nil,
+		ctx, readTxn, map[string]bool{"executor-1": true, "executor-2": true}, queues,
+		pool, nil, []string{pool}, nil,
 	)
 	require.NoError(t, err)
 
@@ -2065,7 +2077,7 @@ func TestCalculateJobSchedulingInfo_RunningAggregateAgreementPublishesComparison
 
 	info, err := algo.newCalculateJobSchedulingInfo(
 		ctx, txn, map[string]bool{"executor-1": true}, queues,
-		[]*jobdb.Job{leased}, pool, nil, []string{pool}, nil,
+		pool, nil, []string{pool}, nil,
 	)
 	require.NoError(t, err)
 
@@ -2084,8 +2096,6 @@ func TestCalculateJobSchedulingInfo_UsesAggregateForQueuedDemand(t *testing.T) {
 	queues := map[string]*api.Queue{"q1": {Name: "q1"}}
 
 	queued := testfixtures.Test1Cpu4GiJob("q1", queuedPc).WithQueued(true).WithPools([]string{pool})
-	// Same pc as the running job, so the queued pc is only present via the aggregate.
-	unscanned := testfixtures.Test1Cpu4GiJob("q1", runningPc).WithQueued(true).WithPools([]string{pool})
 	leased := testfixtures.Test1Cpu4GiJob("q1", runningPc).
 		WithNewRun("executor-1", "node-1", "node-1", pool, 0)
 
@@ -2095,7 +2105,7 @@ func TestCalculateJobSchedulingInfo_UsesAggregateForQueuedDemand(t *testing.T) {
 
 	info, err := algo.newCalculateJobSchedulingInfo(
 		ctx, txn, map[string]bool{"executor-1": true}, queues,
-		[]*jobdb.Job{unscanned, leased}, pool, nil, []string{pool}, nil,
+		pool, nil, []string{pool}, nil,
 	)
 	require.NoError(t, err)
 
@@ -2105,7 +2115,7 @@ func TestCalculateJobSchedulingInfo_UsesAggregateForQueuedDemand(t *testing.T) {
 	runningCpu := demand[runningPc].GetByNameZeroIfMissing("cpu")
 	require.Equal(t, int64(1), queuedCpu.Value())
 	require.Equal(t, int64(1), runningCpu.Value())
-	// The queued priority class is recorded even though no queued job was scanned.
+	// The queued priority class is recorded even though the queued scan is skipped.
 	require.True(t, info.inUsePriorityClasses[queuedPc])
 	require.True(t, info.inUsePriorityClasses[runningPc])
 }
@@ -2206,7 +2216,8 @@ func TestMarkAsFailedReconciliation(t *testing.T) {
 }
 
 // TestCalculateJobSchedulingInfo_UsesAggregateForRunningDemand checks running
-// info comes from the aggregate and scanned jobs are ignored.
+// info comes from the aggregate even when the JobDb holds a job the aggregate
+// missed.
 func TestCalculateJobSchedulingInfo_UsesAggregateForRunningDemand(t *testing.T) {
 	ctx := armadacontext.Background()
 	pool := "aggregate-running-use-pool"
@@ -2217,10 +2228,17 @@ func TestCalculateJobSchedulingInfo_UsesAggregateForRunningDemand(t *testing.T) 
 		WithNewRun("executor-1", "node-1", "node-1", pool, 0)
 	phantom := testfixtures.Test1Cpu4GiJob("q1", testfixtures.PriorityClass1).
 		WithNewRun("executor-2", "node-2", "node-2", pool, 0)
-	txn := testfixtures.NewJobDbWithJobs([]*jobdb.Job{leased}).ReadTxn()
+	jobDb := testfixtures.NewJobDbWithJobs([]*jobdb.Job{leased})
+	jobDb.SetRunningAggregateEnabled(false)
+	writeTxn := jobDb.WriteTxn()
+	require.NoError(t, writeTxn.Upsert([]*jobdb.Job{phantom}))
+	writeTxn.Commit()
+	jobDb.SetRunningAggregateEnabled(true)
+
+	txn := jobDb.ReadTxn()
 	info, err := (&FairSchedulingAlgo{useRunningAggregateDemand: true}).newCalculateJobSchedulingInfo(
 		ctx, txn, map[string]bool{"executor-1": true, "executor-2": true}, queues,
-		[]*jobdb.Job{phantom}, pool, nil, []string{pool}, nil,
+		pool, nil, []string{pool}, nil,
 	)
 	require.NoError(t, err)
 
@@ -2372,11 +2390,11 @@ func TestCalculateJobSchedulingInfo_RunningAggregateMatchesScan(t *testing.T) {
 				t.Run(label+"/"+cfg.name+"/"+mode.name, func(t *testing.T) {
 					readTxn := jobDb.ReadTxn()
 					scan, err := (&FairSchedulingAlgo{}).newCalculateJobSchedulingInfo(
-						ctx, readTxn, cfg.executors, queues, nil, cfg.current, cfg.away, cfg.all, nil,
+						ctx, readTxn, cfg.executors, queues, cfg.current, cfg.away, cfg.all, nil,
 					)
 					require.NoError(t, err)
 					aggregate, err := mode.algo.newCalculateJobSchedulingInfo(
-						ctx, readTxn, cfg.executors, queues, nil, cfg.current, cfg.away, cfg.all, nil,
+						ctx, readTxn, cfg.executors, queues, cfg.current, cfg.away, cfg.all, nil,
 					)
 					require.NoError(t, err)
 
