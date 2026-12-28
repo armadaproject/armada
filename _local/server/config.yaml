@@ -27,6 +27,7 @@ auth:
     cancel_any_jobs: ["everyone"]
     reprioritize_any_jobs: ["everyone"]
     preempt_any_jobs: ["everyone"]
+    block_queue: ["everyone"]
     watch_all_events: ["everyone"]
 eventsApiRedis:
   addrs:
