@@ -18,18 +18,18 @@ func expandGangCancellationRequests(txn *jobdb.Txn, updatedJobs []*jobdb.Job) ([
 
 	// Keep each job's original position so a propagated cancellation replaces
 	// its pending update rather than being processed a second time.
-	expanded := make([]*jobdb.Job, 0, len(updatedJobs))
-	indexByID := make(map[string]int, len(updatedJobs))
-	addOrReplace := func(job *jobdb.Job) {
-		if i, exists := indexByID[job.Id()]; exists {
-			expanded[i] = job
+	expandedUpdates := make([]*jobdb.Job, 0, len(updatedJobs))
+	jobIndexByID := make(map[string]int, len(updatedJobs))
+	addOrReplaceJob := func(job *jobdb.Job) {
+		if index, exists := jobIndexByID[job.Id()]; exists {
+			expandedUpdates[index] = job
 			return
 		}
-		indexByID[job.Id()] = len(expanded)
-		expanded = append(expanded, job)
+		jobIndexByID[job.Id()] = len(expandedUpdates)
+		expandedUpdates = append(expandedUpdates, job)
 	}
 	for _, job := range updatedJobs {
-		addOrReplace(job)
+		addOrReplaceJob(job)
 	}
 	cancelledGangs := make(map[gangKey]bool, len(candidates))
 	for _, key := range candidates {
@@ -42,10 +42,10 @@ func expandGangCancellationRequests(txn *jobdb.Txn, updatedJobs []*jobdb.Job) ([
 		}
 		cancelledGangs[key] = true
 		for _, member := range propagateGangCancellation(members, trigger) {
-			addOrReplace(member)
+			addOrReplaceJob(member)
 		}
 	}
-	return expanded, cancelledGangs, nil
+	return expandedUpdates, cancelledGangs, nil
 }
 
 // gangCancellationCandidates identifies gangs to check against the full JobDB

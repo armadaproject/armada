@@ -2542,6 +2542,11 @@ func TestGenerateUpdateMessages_QueuedGangCancellation(t *testing.T) {
 	after := txn.GetQueueDemand("pool", "queue")[pc].GetByNameZeroIfMissing("nvidia.com/gpu")
 	require.Equal(t, int64(1), after.Value())
 
+	requireCancelledJobs(t, events, []string{gang[0].Id(), gang[1].Id(), gang[2].Id()})
+}
+
+func requireCancelledJobs(t *testing.T, events []*armadaevents.EventSequence, expectedIDs []string) {
+	t.Helper()
 	var cancelledIDs []string
 	for _, seq := range events {
 		require.Len(t, seq.Events, 1)
@@ -2549,7 +2554,7 @@ func TestGenerateUpdateMessages_QueuedGangCancellation(t *testing.T) {
 		require.NotNil(t, cancelled)
 		cancelledIDs = append(cancelledIDs, cancelled.JobId)
 	}
-	require.ElementsMatch(t, []string{gang[0].Id(), gang[1].Id(), gang[2].Id()}, cancelledIDs)
+	require.ElementsMatch(t, expectedIDs, cancelledIDs)
 }
 
 func TestScheduler_GangCancellationPublishFailure(t *testing.T) {
@@ -2599,14 +2604,7 @@ func TestScheduler_GangCancellationPublishFailure(t *testing.T) {
 	_, err = s.cycle(ctx, false, token, false, 2)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), s.jobsSerial)
-	var cancelledIDs []string
-	for _, seq := range publisher.ReadAll() {
-		require.Len(t, seq.Events, 1)
-		cancelled := seq.Events[0].GetCancelledJob()
-		require.NotNil(t, cancelled)
-		cancelledIDs = append(cancelledIDs, cancelled.JobId)
-	}
-	require.ElementsMatch(t, []string{gang[0].Id(), gang[1].Id(), gang[2].Id()}, cancelledIDs)
+	requireCancelledJobs(t, publisher.ReadAll(), []string{gang[0].Id(), gang[1].Id(), gang[2].Id()})
 	txn = s.jobDb.ReadTxn()
 	for _, member := range gang {
 		job := txn.GetById(member.Id())
@@ -2672,14 +2670,7 @@ func TestScheduler_GangCancellationRecovery(t *testing.T) {
 			token := s.leaderController.GetToken()
 			_, err = s.cycle(ctx, true, token, false, 1)
 			require.NoError(t, err)
-			var cancelledIDs []string
-			for _, seq := range publisher.ReadAll() {
-				require.Len(t, seq.Events, 1)
-				cancelled := seq.Events[0].GetCancelledJob()
-				require.NotNil(t, cancelled)
-				cancelledIDs = append(cancelledIDs, cancelled.JobId)
-			}
-			require.ElementsMatch(t, tc.expectedCancelledIDs, cancelledIDs)
+			requireCancelledJobs(t, publisher.ReadAll(), tc.expectedCancelledIDs)
 			txn := s.jobDb.ReadTxn()
 			for _, id := range ids {
 				job := txn.GetById(id)
@@ -2868,14 +2859,7 @@ func TestScheduler_GangCancellationAtTimeout(t *testing.T) {
 			}
 
 			// Each member gets only a cancellation, never a timeout rejection.
-			var cancelledIDs []string
-			for _, seq := range publisher.eventSequences {
-				require.Len(t, seq.Events, 1)
-				cancelled := seq.Events[0].GetCancelledJob()
-				require.NotNil(t, cancelled)
-				cancelledIDs = append(cancelledIDs, cancelled.JobId)
-			}
-			require.ElementsMatch(t, ids, cancelledIDs)
+			requireCancelledJobs(t, publisher.eventSequences, ids)
 			txn := s.jobDb.ReadTxn()
 			for _, id := range ids {
 				job := txn.GetById(id)

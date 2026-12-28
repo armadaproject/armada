@@ -1221,9 +1221,10 @@ func (s *Scheduler) generateUpdateMessagesFromJob(ctx *armadacontext.Context, jo
 	}
 
 	// Queued gang members may have no run event to carry the cancellation reason.
+	cancelReason := ptr.Deref(job.CancelReason(), "")
 	var gangCancellationReason string
 	if gangCancellation {
-		gangCancellationReason = ptr.Deref(job.CancelReason(), "")
+		gangCancellationReason = cancelReason
 	}
 
 	// A requeued gang member's last run may already be terminal. Cancel the
@@ -1231,10 +1232,6 @@ func (s *Scheduler) generateUpdateMessagesFromJob(ctx *armadacontext.Context, jo
 	cancelRun := job.HasRuns() && !(gangCancellation && job.LatestRun().InTerminalState())
 	if job.CancelRequested() {
 		requestor := ptr.Deref(job.CancelUser(), "")
-		var cancelReason string
-		if cancelReasonPtr := job.CancelReason(); cancelReasonPtr != nil {
-			cancelReason = *cancelReasonPtr
-		}
 		if cancelRun {
 			lastRun := job.LatestRun()
 			job = job.WithUpdatedRun(lastRun.WithoutTerminal().WithRunning(false).WithCancelled(true))
@@ -1266,10 +1263,6 @@ func (s *Scheduler) generateUpdateMessagesFromJob(ctx *armadacontext.Context, jo
 	} else if job.CancelByJobsetRequested() {
 		job = job.WithQueued(false).WithoutTerminal().WithCancelled(true)
 		requestor := ptr.Deref(job.CancelUser(), "")
-		var cancelReason string
-		if cancelReasonPtr := job.CancelReason(); cancelReasonPtr != nil {
-			cancelReason = *cancelReasonPtr
-		}
 		cancelRequest := &armadaevents.EventSequence_Event{
 			Created: s.now(),
 			Event: &armadaevents.EventSequence_Event_CancelJob{
