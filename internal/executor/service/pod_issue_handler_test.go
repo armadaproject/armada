@@ -419,7 +419,7 @@ func TestPodIssueService_RegistersFailedPodIssueDuringHandlingPass(t *testing.T)
 	go func() {
 		defer close(registered)
 		<-start
-		issueAdded, registerErr = podIssueService.DetectAndRegisterIssuesForFailedPod(failedPod)
+		issueAdded, registerErr = podIssueService.DetectAndRegisterIssuesForFailedPod(newFailedPod(podIssueService.clusterContext, podIssueService.classifier, failedPod))
 	}()
 	// Releasing both together leaves the registration unordered with the pass collecting the known issues.
 	close(start)
@@ -477,7 +477,7 @@ func TestPodIssueService_DeletesPod_IfIssueRegisteredAfterPodsLoaded(t *testing.
 	// The pod is submitted and fails after detection loaded the pods, but before the known issues are handled.
 	podIssueService.jobRunState = &hookedRunStateStore{RunStateStore: runStateStore, afterGetAllWithFilter: func() {
 		addPod(t, fakeClusterContext, failedPod)
-		issueAdded, err := podIssueService.DetectAndRegisterIssuesForFailedPod(failedPod)
+		issueAdded, err := podIssueService.DetectAndRegisterIssuesForFailedPod(newFailedPod(podIssueService.clusterContext, podIssueService.classifier, failedPod))
 		require.NoError(t, err)
 		require.True(t, issueAdded)
 	}}
@@ -496,7 +496,7 @@ func TestPodIssueService_DoesNotHandleIssues_IfPodsFailToLoad(t *testing.T) {
 	require.NoError(t, err)
 	failedPod := makeTestPod(v1.PodStatus{Phase: v1.PodFailed, Message: retryableFailedPodStatusMessage})
 	addPod(t, fakeClusterContext, failedPod)
-	issueAdded, err := podIssueService.DetectAndRegisterIssuesForFailedPod(failedPod)
+	issueAdded, err := podIssueService.DetectAndRegisterIssuesForFailedPod(newFailedPod(podIssueService.clusterContext, podIssueService.classifier, failedPod))
 	require.NoError(t, err)
 	require.True(t, issueAdded)
 	podIssueService.clusterContext = &failingPodListClusterContext{ClusterContext: fakeClusterContext}
