@@ -107,13 +107,13 @@ done
 If a single pull fails with a network error, run the loop again. Then:
 
 ```bash
-mage kind
+mage kind:singleCluster
 export KUBECONFIG=$PWD/.kube/external/config
 ```
 
 Run the `export` line again in each new terminal.
 
-**Success:** `mage kind` ends with `Time to setup kind: ...` (about a minute), and
+**Success:** `mage kind:singleCluster` ends with `Time to setup kind: ...` (about a minute), and
 
 ```bash
 kubectl get nodes
@@ -212,19 +212,19 @@ To stop everything: press **Ctrl-C** in the terminal running `mage dev:up`, then
 mage dev:down
 ```
 
-This also wipes the dev databases, so your next start is clean. The `armada-test` cluster keeps running; remove it with `mage kindTeardown` when you no longer need it.
+This also wipes the dev databases, so your next start is clean. The `armada-test` cluster keeps running; remove it with `mage kindTeardown:singleCluster` when you no longer need it.
 
 ## Other ways to run Armada
 
 `mage dev:up` takes one of these profiles. To also start an extra Docker Compose profile, add it after a comma, for example `mage dev:up auth,prometheus`.
 
-| Profile              | What it runs                                                                                  | Needs `mage kind`? |
-| -------------------- | --------------------------------------------------------------------------------------------- | ------------------ |
-| `no-auth`            | Everything, no logins. The default for day-to-day work.                                       | Yes                |
-| `auth`               | Everything, with Keycloak logins. See [Test with logins](#test-with-logins).                  | Yes                |
-| `fake-executor`      | A simulated executor with two fake nodes (8 CPUs, 32 Gi each). Jobs "run" without containers. | No                 |
-| `auth-fake-executor` | Logins plus the fake executor.                                                                | No                 |
-| `hot-cold`           | Everything in `no-auth`, plus a parallel Hot/Cold Lookout stack.                              | Yes                |
+| Profile              | What it runs                                                                                  | Needs `mage kind:singleCluster`? |
+| -------------------- | --------------------------------------------------------------------------------------------- | -------------------------------- |
+| `no-auth`            | Everything, no logins. The default for day-to-day work.                                       | Yes                              |
+| `auth`               | Everything, with Keycloak logins. See [Test with logins](#test-with-logins).                  | Yes                              |
+| `fake-executor`      | A simulated executor with two fake nodes (8 CPUs, 32 Gi each). Jobs "run" without containers. | No                               |
+| `auth-fake-executor` | Logins plus the fake executor.                                                                | No                               |
+| `hot-cold`           | Everything in `no-auth`, plus a parallel Hot/Cold Lookout stack.                              | Yes                              |
 
 **Run `mage dev:down` before switching profiles.** Otherwise the scheduler still remembers the executor from your last run. For up to 10 minutes (`scheduling.executorTimeout`) it can hand jobs to that executor, which no longer exists, and those jobs stay in `Leased` until the scheduler gives up on them, which can take up to an hour (`executorTimeout`).
 
@@ -301,7 +301,7 @@ export DOCKER_CONTEXT=default
 mage dev:integration
 ```
 
-Without it, the build fails with `docker buildx is not set to default context - please switch with 'docker context use default'`. `mage dev:integration` also runs `mage kind`, so do the image download loop from [Step 3](#step-3-create-the-kubernetes-cluster) first if you haven't.
+Without it, the build fails with `docker buildx is not set to default context - please switch with 'docker context use default'`. `mage dev:integration` also runs `mage kind:singleCluster`, so do the image download loop from [Step 3](#step-3-create-the-kubernetes-cluster) first if you haven't.
 
 The first run compiles for about 5 minutes before building the images; later runs took about 1.5 minutes.
 
@@ -363,7 +363,7 @@ See the [detailed local-development reference](https://github.com/armadaproject/
 | `mage: command not found`                                                                       | Mage isn't installed                                                                                      | Use the `alias` from Step 2.                                                                                                                            |
 | `goreman: command not found`                                                                    | Mage installs Goreman into the repository's `bin` folder                                                  | Use `./bin/goreman`.                                                                                                                                    |
 | `ERROR: unknown containerd config version: 4 (supported versions: 2 and 3)`                     | Your own, older `kind` is being used                                                                      | Run `mage BootstrapTools`, and put `$(go env GOPATH)/bin` first on your `PATH` (Step 2).                                                                |
-| `ctr: content digest sha256:...: not found` from `mage kind`                                    | Docker only has your platform's copy of an image                                                          | Run the download loop in Step 3, then `mage kind` again.                                                                                                |
+| `ctr: content digest sha256:...: not found` from `mage kind:singleCluster`                      | Docker only has your platform's copy of an image                                                          | Run the download loop in Step 3, then `mage kind:singleCluster` again.                                                                                  |
 | `docker buildx ... failed constraint >=0.6.3` from `mage checkDeps`                             | The check doesn't understand Docker Desktop's version format                                              | Ignore it.                                                                                                                                              |
 | A job is rejected with `Number of nodes in cluster: 0`                                          | Submitted before the executor reported in                                                                 | Wait for `Retrieved 1 executors` in the log, then submit again.                                                                                         |
 | `could not find queue` straight after creating one                                              | Armada checks for new queues every 10 seconds                                                             | Wait 15 seconds.                                                                                                                                        |
@@ -375,7 +375,7 @@ See the [detailed local-development reference](https://github.com/armadaproject/
 | `Pprof server auth not configured, will not set up pprof`                                       | The `profiling` block has no `auth` section                                                               | Add one (see [Profile a component with pprof](#profile-a-component-with-pprof)).                                                                        |
 | `traces export: failed to send to http://localhost:4318/: 404 Not Found` repeating in the log   | The local configs send traces to `/`, not `/v1/traces`, so the collector `mage dev:up` starts answers 404 | Harmless. Armada still works, but traces don't reach Jaeger.                                                                                            |
 | `Unused keys: [...]` warnings at startup                                                        | Config files contain settings this version no longer reads                                                | Harmless. Ignore them.                                                                                                                                  |
-| Port 6443 already in use when running `mage kind`                                               | Another program, often another Kubernetes cluster, uses the port                                          | Check with `lsof -i :6443`, then change `hostPort: 6443` in `_local/kind/cluster.yaml` to a free port, such as `6444`.                                  |
+| Port 6443 already in use when running `mage kind:singleCluster`                                 | Another program, often another Kubernetes cluster, uses the port                                          | Check with `lsof -i :6443`, then change `hostPort: 6443` in `_local/kind/cluster/cluster.yaml` to a free port, such as `6444`.                          |
 
 {/* ── CTA ── */}
 
