@@ -25,6 +25,8 @@ type QueueSchedulingContext struct {
 	Created time.Time
 	// Queue name.
 	Queue string
+	// True if this is the away queue of a queue from a pool that schedules onto this one.
+	Away bool
 	// Determines the fair share of this queue relative to other queues.
 	Weight float64
 	// Queue weight derived from its own priority factor, before any priority factor override.

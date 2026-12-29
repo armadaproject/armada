@@ -41,6 +41,12 @@ type ArmadaConfig struct {
 
 	// Config relating to job submission.
 	Submission SubmissionConfig
+
+	// ExperimentalEmitJobFailedEventOnPreemption makes the event API send a JobFailedEvent
+	// after the JobPreemptedEvent of a preempted job, for clients that wait for JobFailedEvent.
+	// The message IDs do not depend on this value, so a client that resumes on a replica with
+	// another value misses no event.
+	ExperimentalEmitJobFailedEventOnPreemption bool
 }
 
 // SubmissionConfig contains config relating to job submission.

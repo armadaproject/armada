@@ -90,7 +90,7 @@ func TestWatchContext_GetCurrentStateSummary(t *testing.T) {
 	watchContext.ProcessEvent(&api.JobPendingEvent{JobId: "2"})
 	watchContext.ProcessEvent(&api.JobRunningEvent{JobId: "3"})
 
-	expected := "Queued:   1, Leased:   0, Pending:   1, Running:   1, Succeeded:   0, Failed:   0, Cancelled:   0"
+	expected := "Queued:   1, Leased:   0, Pending:   1, Running:   1, Succeeded:   0, Failed:   0, Cancelled:   0, Preempted:   0"
 	result := watchContext.GetCurrentStateSummary()
 
 	assert.Equal(t, expected, result)
@@ -101,7 +101,7 @@ func TestWatchContext_GetCurrentStateSummary_IsCorrectlyAlteredOnUpdateToExistin
 
 	watchContext.ProcessEvent(&api.JobQueuedEvent{JobId: "1"})
 	watchContext.ProcessEvent(&api.JobPendingEvent{JobId: "1"})
-	expected := "Queued:   0, Leased:   0, Pending:   1, Running:   0, Succeeded:   0, Failed:   0, Cancelled:   0"
+	expected := "Queued:   0, Leased:   0, Pending:   1, Running:   0, Succeeded:   0, Failed:   0, Cancelled:   0, Preempted:   0"
 	result := watchContext.GetCurrentStateSummary()
 	assert.Equal(t, result, expected)
 }
@@ -255,6 +255,46 @@ func TestWatchContext_NonRetryableFailedEventIsTerminal(t *testing.T) {
 
 	assert.Equal(t, JobStatus(Failed), watchContext.GetJobInfo("1").Status)
 	assert.Equal(t, 1, watchContext.GetNumberOfFinishedJobs())
+}
+
+func TestWatchContext_PreemptedEventIsTerminal(t *testing.T) {
+	now := time.Now().UTC()
+	tests := map[string]struct {
+		events []api.Event
+	}{
+		"Preempted job is finished": {
+			events: []api.Event{
+				&api.JobRunningEvent{JobId: "1"},
+				&api.JobPreemptedEvent{JobId: "1"},
+			},
+		},
+		"Preempted job stays preempted after a JobFailedEvent": {
+			events: []api.Event{
+				&api.JobRunningEvent{JobId: "1"},
+				&api.JobPreemptedEvent{JobId: "1"},
+				&api.JobFailedEvent{JobId: "1"},
+			},
+		},
+		"Preempted job ignores an older event": {
+			events: []api.Event{
+				&api.JobRunningEvent{JobId: "1", Created: protoutil.ToTimestamp(now)},
+				&api.JobPreemptedEvent{JobId: "1", Created: protoutil.ToTimestamp(now.Add(2 * time.Second))},
+				&api.JobQueuedEvent{JobId: "1", Created: protoutil.ToTimestamp(now.Add(time.Second))},
+			},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			watchContext := NewWatchContext()
+			for _, event := range tc.events {
+				watchContext.ProcessEvent(event)
+			}
+
+			assert.Equal(t, JobStatus(Preempted), watchContext.GetJobInfo("1").Status)
+			assert.True(t, watchContext.AreJobsFinished([]string{"1"}))
+			assert.Equal(t, 1, watchContext.GetNumberOfFinishedJobs())
+		})
+	}
 }
 
 func TestWatchContext_UtilisationEvent(t *testing.T) {

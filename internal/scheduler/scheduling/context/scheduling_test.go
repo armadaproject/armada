@@ -1351,6 +1351,101 @@ func TestSchedulingContext_RemoveJob(t *testing.T) {
 	}
 }
 
+func TestSchedulingContext_AllocatedExcludesAwayFloatingResources(t *testing.T) {
+	newRunningJctx := func(pool string) *JobSchedulingContext {
+		job := addFloatingResourceRequest("1", testfixtures.Test1Cpu4GiJob("A", testfixtures.TestDefaultPriorityClass)).
+			WithQueued(false).
+			WithNewRun("executor-1", "node-1", "node-1", pool, 1)
+		return JobSchedulingContextFromJob(job)
+	}
+	assertResourcesEqual := func(t *testing.T, expected, actual internaltypes.ResourceList, msg string) {
+		if expected.AllZero() {
+			assert.True(t, actual.AllZero(), "%s: expected zero, got %s", msg, actual)
+		} else {
+			assert.True(t, expected.Equal(actual), "%s: expected %s, got %s", msg, expected, actual)
+		}
+	}
+
+	tests := map[string]struct {
+		apply          func(t *testing.T, sctx *SchedulingContext, jctx *JobSchedulingContext)
+		allocatedAfter bool
+	}{
+		"running": {
+			apply:          func(t *testing.T, sctx *SchedulingContext, jctx *JobSchedulingContext) {},
+			allocatedAfter: true,
+		},
+		"evicted": {
+			apply: func(t *testing.T, sctx *SchedulingContext, jctx *JobSchedulingContext) {
+				_, err := sctx.EvictJob(jctx)
+				require.NoError(t, err)
+			},
+			allocatedAfter: false,
+		},
+		"evicted and rescheduled": {
+			apply: func(t *testing.T, sctx *SchedulingContext, jctx *JobSchedulingContext) {
+				_, err := sctx.EvictJob(jctx)
+				require.NoError(t, err)
+				_, err = sctx.AddJobSchedulingContext(jctx)
+				require.NoError(t, err)
+			},
+			allocatedAfter: true,
+		},
+		"evicted, rescheduled and removed": {
+			apply: func(t *testing.T, sctx *SchedulingContext, jctx *JobSchedulingContext) {
+				_, err := sctx.EvictJob(jctx)
+				require.NoError(t, err)
+				_, err = sctx.AddJobSchedulingContext(jctx)
+				require.NoError(t, err)
+				_, err = sctx.RemoveJob(jctx)
+				require.NoError(t, err)
+			},
+			allocatedAfter: false,
+		},
+		"preempted": {
+			apply: func(t *testing.T, sctx *SchedulingContext, jctx *JobSchedulingContext) {
+				_, err := sctx.PreemptJob(jctx)
+				require.NoError(t, err)
+			},
+			allocatedAfter: false,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			homeJctx := newRunningJctx("pool")
+			awayJctx := newRunningJctx("other-pool")
+			homeResources := homeJctx.Job.AllResourceRequirements()
+			awayResources := awayJctx.Job.AllResourceRequirements()
+			awayNonFloating := awayJctx.Job.KubernetesResourceRequirements()
+			require.False(t, awayResources.OfType(internaltypes.Floating).AllZero())
+
+			sctx := NewSchedulingContext(configuration.PoolConfig{Name: "pool"}, nil, nil, nil, cpu(100), testfixtures.TestPriorityClasses)
+			err := sctx.AddQueueSchedulingContext("A", 1.0, 1.0,
+				map[string]internaltypes.ResourceList{testfixtures.TestDefaultPriorityClass: homeResources},
+				homeResources, demandAtDefaultPriorityClass(homeResources), internaltypes.ResourceList{}, nil)
+			require.NoError(t, err)
+			err = sctx.AddAwayQueueSchedulingContext(CalculateAwayQueueName("A"), 1.0, 1.0,
+				map[string]internaltypes.ResourceList{testfixtures.TestDefaultPriorityClass: awayResources})
+			require.NoError(t, err)
+			assertResourcesEqual(t, homeResources.Add(awayNonFloating), sctx.Allocated, "initial allocation")
+
+			// The away job only changes the pool's non-floating allocation.
+			tc.apply(t, sctx, awayJctx)
+			expectedAllocated := homeResources
+			if tc.allocatedAfter {
+				expectedAllocated = expectedAllocated.Add(awayNonFloating)
+			}
+			assertResourcesEqual(t, expectedAllocated, sctx.Allocated, "allocation after away job")
+
+			// The home job changes all of it.
+			tc.apply(t, sctx, homeJctx)
+			if !tc.allocatedAfter {
+				expectedAllocated = expectedAllocated.Subtract(homeResources)
+			}
+			assertResourcesEqual(t, expectedAllocated, sctx.Allocated, "allocation after home job")
+		})
+	}
+}
+
 func TestSchedulingContext_RemoveJob_ErrorsIfQueueContextMissing(t *testing.T) {
 	jctx := testSmallCpuJobSchedulingContext("A", testfixtures.TestDefaultPriorityClass)
 	sctx := createSchedulingContext(t, jctx, false)

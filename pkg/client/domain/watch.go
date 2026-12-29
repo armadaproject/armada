@@ -25,6 +25,7 @@ const (
 	Succeeded = "Succeeded"
 	Failed    = "Failed"
 	Cancelled = "Cancelled"
+	Preempted = "Preempted"
 )
 
 type JobInfo struct {
@@ -51,11 +52,13 @@ func init() {
 		Succeeded,
 		Failed,
 		Cancelled,
+		Preempted,
 	}
 	inactiveStates = []JobStatus{
 		Succeeded,
 		Failed,
 		Cancelled,
+		Preempted,
 	}
 }
 
@@ -159,7 +162,8 @@ func (context *WatchContext) AreJobsFinished(ids []string) bool {
 
 		if !ok || (state.Status != Succeeded &&
 			state.Status != Failed &&
-			state.Status != Cancelled) {
+			state.Status != Cancelled &&
+			state.Status != Preempted) {
 			return false
 		}
 	}
@@ -200,6 +204,8 @@ func updateJobInfo(info *JobInfo, event api.Event) {
 		resetPodStatus(info)
 	case *api.JobCancelledEvent:
 		info.Status = Cancelled
+	case *api.JobPreemptedEvent:
+		info.Status = Preempted
 
 	// pod events:
 	case *api.JobPendingEvent:
@@ -213,7 +219,9 @@ func updateJobInfo(info *JobInfo, event api.Event) {
 			// the job as permanently Failed before its next attempt lands.
 			info.Status = Queued
 			resetPodStatus(info)
-		} else {
+		} else if info.Status != Preempted {
+			// A server can send a JobFailedEvent after the JobPreemptedEvent
+			// of a job. The job stays Preempted, so it counts once.
 			updatePodStatus(info, typed, Failed)
 		}
 	case *api.JobSucceededEvent:
@@ -308,6 +316,8 @@ func isLifeCycleEvent(event api.Event) bool {
 		return true
 
 	case *api.JobCancelledEvent:
+		return true
+	case *api.JobPreemptedEvent:
 		return true
 	case *api.JobReprioritizedEvent:
 		return false

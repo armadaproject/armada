@@ -53,7 +53,8 @@ type SchedulingContext struct {
 	QueueSchedulingContexts map[string]*QueueSchedulingContext
 	// Total resources across all clusters in this pool available at the start of the scheduling cycle.
 	TotalResources internaltypes.ResourceList
-	// Allocated resources across all clusters in this pool
+	// Allocated resources across all clusters in this pool.
+	// Floating resources of away jobs are excluded, as they count against the limits of the pool they were scheduled from.
 	Allocated internaltypes.ResourceList
 	// Resources assigned across all queues during this scheduling cycle.
 	ScheduledResources internaltypes.ResourceList
@@ -157,6 +158,30 @@ func (sctx *SchedulingContext) AddQueueSchedulingContext(
 	shortJobPenalty internaltypes.ResourceList,
 	limiter *rate.Limiter,
 ) error {
+	return sctx.addQueueSchedulingContext(queue, weight, rawWeight, initialAllocatedByPriorityClass, demand, constrainedDemand, shortJobPenalty, limiter, false)
+}
+
+// AddAwayQueueSchedulingContext adds the context of an away queue, whose floating resources aren't added to sctx.Allocated.
+func (sctx *SchedulingContext) AddAwayQueueSchedulingContext(
+	queue string,
+	weight float64,
+	rawWeight float64,
+	initialAllocatedByPriorityClass map[string]internaltypes.ResourceList,
+) error {
+	return sctx.addQueueSchedulingContext(queue, weight, rawWeight, initialAllocatedByPriorityClass, internaltypes.ResourceList{}, map[string]internaltypes.ResourceList{}, internaltypes.ResourceList{}, nil, true)
+}
+
+func (sctx *SchedulingContext) addQueueSchedulingContext(
+	queue string,
+	weight float64,
+	rawWeight float64,
+	initialAllocatedByPriorityClass map[string]internaltypes.ResourceList,
+	demand internaltypes.ResourceList,
+	constrainedDemand map[string]internaltypes.ResourceList,
+	shortJobPenalty internaltypes.ResourceList,
+	limiter *rate.Limiter,
+	away bool,
+) error {
 	if _, ok := sctx.QueueSchedulingContexts[queue]; ok {
 		return errors.WithStack(&armadaerrors.ErrInvalidArgument{
 			Name:    "queue",
@@ -174,12 +199,17 @@ func (sctx *SchedulingContext) AddQueueSchedulingContext(
 		allocated = allocated.Add(rl)
 	}
 	sctx.WeightSum += weight
-	sctx.Allocated = sctx.Allocated.Add(allocated)
+	if away {
+		sctx.Allocated = sctx.Allocated.Add(allocated.OfType(internaltypes.Kubernetes))
+	} else {
+		sctx.Allocated = sctx.Allocated.Add(allocated)
+	}
 
 	qctx := &QueueSchedulingContext{
 		SchedulingContext:                 sctx,
 		Created:                           sctx.Started,
 		Queue:                             queue,
+		Away:                              away,
 		Weight:                            weight,
 		RawWeight:                         rawWeight,
 		Limiter:                           limiter,
@@ -646,7 +676,7 @@ func (sctx *SchedulingContext) AddJobSchedulingContext(jctx *JobSchedulingContex
 			sctx.ScheduledResources = sctx.ScheduledResources.Add(jctx.Job.AllResourceRequirements())
 			sctx.NumScheduledJobs++
 		}
-		sctx.Allocated = sctx.Allocated.Add(jctx.Job.AllResourceRequirements())
+		sctx.Allocated = sctx.Allocated.Add(poolAllocatedResources(qctx, jctx))
 	}
 	return evictedInThisRound, nil
 }
@@ -680,7 +710,7 @@ func (sctx *SchedulingContext) UnscheduleJob(jctx *JobSchedulingContext) error {
 
 	sctx.ScheduledResources = sctx.ScheduledResources.Subtract(jctx.Job.AllResourceRequirements())
 	sctx.NumScheduledJobs--
-	sctx.Allocated = sctx.Allocated.Subtract(jctx.Job.AllResourceRequirements())
+	sctx.Allocated = sctx.Allocated.Subtract(poolAllocatedResources(qctx, jctx))
 
 	return nil
 }
@@ -699,7 +729,7 @@ func (sctx *SchedulingContext) RemoveJob(jctx *JobSchedulingContext) (bool, erro
 	}
 
 	if scheduledInThisRound || rescheduledInThisRound {
-		sctx.Allocated = sctx.Allocated.Subtract(jctx.Job.AllResourceRequirements())
+		sctx.Allocated = sctx.Allocated.Subtract(poolAllocatedResources(qctx, jctx))
 	}
 
 	if evictedInRound {
@@ -762,7 +792,7 @@ func (sctx *SchedulingContext) PreemptJob(jctx *JobSchedulingContext) (bool, err
 		sctx.NumScheduledJobs--
 	}
 
-	sctx.Allocated = sctx.Allocated.Subtract(jctx.Job.AllResourceRequirements())
+	sctx.Allocated = sctx.Allocated.Subtract(poolAllocatedResources(qctx, jctx))
 	return scheduledInThisRound, nil
 }
 
@@ -785,8 +815,17 @@ func (sctx *SchedulingContext) EvictJob(jctx *JobSchedulingContext) (bool, error
 		sctx.EvictedResources = sctx.EvictedResources.Add(jctx.Job.AllResourceRequirements())
 		sctx.NumEvictedJobs++
 	}
-	sctx.Allocated = sctx.Allocated.Subtract(jctx.Job.AllResourceRequirements())
+	sctx.Allocated = sctx.Allocated.Subtract(poolAllocatedResources(qctx, jctx))
 	return scheduledInThisRound, nil
+}
+
+// poolAllocatedResources returns the resources jctx adds to sctx.Allocated. Away jobs' floating resources are excluded,
+// as they count against the limits of the pool they were scheduled from.
+func poolAllocatedResources(qctx *QueueSchedulingContext, jctx *JobSchedulingContext) internaltypes.ResourceList {
+	if qctx.Away {
+		return jctx.Job.KubernetesResourceRequirements()
+	}
+	return jctx.Job.AllResourceRequirements()
 }
 
 // IsWithinFloatingResourceLimits returns false, and the reason, if scheduling gctx would take the pool over its floating

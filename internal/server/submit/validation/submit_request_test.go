@@ -12,6 +12,7 @@ import (
 	"k8s.io/utils/pointer"
 
 	"github.com/armadaproject/armada/internal/common/constants"
+	armadaresource "github.com/armadaproject/armada/internal/common/resource"
 	"github.com/armadaproject/armada/internal/server/configuration"
 	"github.com/armadaproject/armada/pkg/api"
 )
@@ -1458,6 +1459,142 @@ func TestValidateResources_PodLevelKubernetesParity(t *testing.T) {
 				assert.NoError(t, err)
 			} else {
 				assert.Error(t, err)
+				assert.ErrorContains(t, err, tc.expectErrSubstr)
+			}
+		})
+	}
+}
+
+func TestValidateResources_HugePages(t *testing.T) {
+	rl := func(kv ...string) v1.ResourceList {
+		list := v1.ResourceList{}
+		for i := 0; i < len(kv); i += 2 {
+			list[v1.ResourceName(kv[i])] = resource.MustParse(kv[i+1])
+		}
+		return list
+	}
+	same := func(kv ...string) v1.ResourceRequirements {
+		return v1.ResourceRequirements{Requests: rl(kv...), Limits: rl(kv...)}
+	}
+
+	tests := map[string]struct {
+		resources       v1.ResourceRequirements
+		expectErrSubstr string
+	}{
+		"hugepages with cpu accepted": {
+			resources: same("cpu", "1", "hugepages-2Mi", "1Gi"),
+		},
+		"hugepages with memory accepted": {
+			resources: same("memory", "1Gi", "hugepages-1Gi", "2Gi"),
+		},
+		"zero hugepages accepted": {
+			resources: same("cpu", "1", "hugepages-2Mi", "0"),
+		},
+		"value that is not a multiple of the page size rejected": {
+			resources:       same("cpu", "1", "hugepages-2Mi", "3Mi"),
+			expectErrSubstr: "hugepages-2Mi (3Mi) that is not a multiple of the page size",
+		},
+		"page size that is not a quantity rejected": {
+			resources:       same("cpu", "1", "hugepages-large", "2Mi"),
+			expectErrSubstr: "hugepages-large (2Mi) that is not a multiple of the page size",
+		},
+		"limit above the request rejected when the config allows oversubscription": {
+			resources: v1.ResourceRequirements{
+				Requests: rl("cpu", "1", "hugepages-2Mi", "1Gi"),
+				Limits:   rl("cpu", "1", "hugepages-2Mi", "2Gi"),
+			},
+			expectErrSubstr: "hugepages-2Mi with a request (1Gi) that is not equal to the limit (2Gi)",
+		},
+	}
+
+	for name, tc := range tests {
+		cfg := configuration.SubmissionConfig{
+			PodLevelResources:                    true,
+			MaxOversubscriptionByResourceRequest: map[string]float64{"hugepages-2Mi": 2},
+		}
+		for block, spec := range map[string]*v1.PodSpec{
+			"container":      {Containers: []v1.Container{{Name: "main", Resources: tc.resources}}},
+			"init container": {InitContainers: []v1.Container{{Name: "init", Resources: tc.resources}}},
+			"pod level":      {Containers: []v1.Container{{Name: "main"}}, Resources: &tc.resources},
+		} {
+			t.Run(name+" - "+block, func(t *testing.T) {
+				err := validateResources(&api.JobSubmitRequestItem{PodSpec: spec}, cfg)
+				if tc.expectErrSubstr == "" {
+					assert.NoError(t, err)
+				} else {
+					assert.ErrorContains(t, err, tc.expectErrSubstr)
+				}
+			})
+		}
+	}
+}
+
+func TestValidateResources_HugePagesNeedCPUOrMemory(t *testing.T) {
+	rl := func(kv ...string) v1.ResourceList {
+		list := v1.ResourceList{}
+		for i := 0; i < len(kv); i += 2 {
+			list[v1.ResourceName(kv[i])] = resource.MustParse(kv[i+1])
+		}
+		return list
+	}
+	same := func(kv ...string) v1.ResourceRequirements {
+		return v1.ResourceRequirements{Requests: rl(kv...), Limits: rl(kv...)}
+	}
+	hugePagesOnly := same("hugepages-2Mi", "1Gi")
+	oneCpu := same("cpu", "1")
+
+	tests := map[string]struct {
+		spec             *v1.PodSpec
+		defaultJobLimits armadaresource.ComputeResources
+		expectErrSubstr  string
+	}{
+		"container with only hugepages rejected": {
+			spec:            &v1.PodSpec{Containers: []v1.Container{{Name: "main", Resources: hugePagesOnly}}},
+			expectErrSubstr: "container main defines hugepages without cpu or memory",
+		},
+		"init container with only hugepages rejected": {
+			spec: &v1.PodSpec{
+				Containers:     []v1.Container{{Name: "main", Resources: oneCpu}},
+				InitContainers: []v1.Container{{Name: "init", Resources: hugePagesOnly}},
+			},
+			expectErrSubstr: "container init defines hugepages without cpu or memory",
+		},
+		"default cpu accepted": {
+			spec:             &v1.PodSpec{Containers: []v1.Container{{Name: "main", Resources: hugePagesOnly}}},
+			defaultJobLimits: armadaresource.ComputeResources{"cpu": resource.MustParse("1")},
+		},
+		"default memory accepted": {
+			spec:             &v1.PodSpec{Containers: []v1.Container{{Name: "main", Resources: hugePagesOnly}}},
+			defaultJobLimits: armadaresource.ComputeResources{"memory": resource.MustParse("1Gi")},
+		},
+		"default for a different resource rejected": {
+			spec:             &v1.PodSpec{Containers: []v1.Container{{Name: "main", Resources: hugePagesOnly}}},
+			defaultJobLimits: armadaresource.ComputeResources{"ephemeral-storage": resource.MustParse("1Gi")},
+			expectErrSubstr:  "container main defines hugepages without cpu or memory",
+		},
+		"default that the pod-level block replaces rejected": {
+			spec: &v1.PodSpec{
+				Containers: []v1.Container{{Name: "main", Resources: hugePagesOnly}},
+				Resources:  &oneCpu,
+			},
+			defaultJobLimits: armadaresource.ComputeResources{"cpu": resource.MustParse("1")},
+			expectErrSubstr:  "container main defines hugepages without cpu or memory",
+		},
+		"pod-level block with only hugepages accepted": {
+			spec: &v1.PodSpec{
+				Containers: []v1.Container{{Name: "main", Resources: oneCpu}},
+				Resources:  &hugePagesOnly,
+			},
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			cfg := configuration.SubmissionConfig{PodLevelResources: true, DefaultJobLimits: tc.defaultJobLimits}
+			err := validateResources(&api.JobSubmitRequestItem{PodSpec: tc.spec}, cfg)
+			if tc.expectErrSubstr == "" {
+				assert.NoError(t, err)
+			} else {
 				assert.ErrorContains(t, err, tc.expectErrSubstr)
 			}
 		})

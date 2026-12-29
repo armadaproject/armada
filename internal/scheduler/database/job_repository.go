@@ -22,6 +22,22 @@ type hasSerial interface {
 	GetSerial() int64
 }
 
+// ExecutorRunCheck is the result of CheckExecutorRuns.
+type ExecutorRunCheck struct {
+	// RunsToCancel are the runs of the request that do not exist, have ended, or have a stop request.
+	RunsToCancel []string
+	// StoppedRuns are the runs of the executor that have a stop request, have not ended, and are not in the request.
+	StoppedRuns []StoppedRun
+}
+
+// StoppedRun is a run whose pod stopped after a stop request.
+type StoppedRun struct {
+	RunId  string
+	JobId  string
+	Queue  string
+	JobSet string
+}
+
 type JobRunLease struct {
 	RunID                  string
 	Queue                  string
@@ -53,9 +69,9 @@ type JobRepository interface {
 	// pulsar after a given point in time.
 	CountReceivedPartitions(ctx *armadacontext.Context, groupId uuid.UUID) (uint32, error)
 
-	// FindInactiveRuns returns a slice containing all dbRuns that the scheduler does not currently consider active
-	// Runs are inactive if they don't exist or if they have terminated
-	FindInactiveRuns(ctx *armadacontext.Context, runIds []string) ([]string, error)
+	// CheckExecutorRuns returns the runs of the request that the executor must cancel. It also returns the runs of
+	// the executor that have a stop request and that the executor no longer lists.
+	CheckExecutorRuns(ctx *armadacontext.Context, executor string, runIds []string) (*ExecutorRunCheck, error)
 
 	// FetchJobRunLeases fetches new job runs for a given executor.  A maximum of maxResults rows will be returned, while run
 	// in excludedRunIds will be excluded
@@ -302,10 +318,32 @@ func (r *PostgresJobRepository) FetchJobUpdates(ctx *armadacontext.Context, jobS
 	return updatedJobs, updatedRuns, errors.WithStack(err)
 }
 
-// FindInactiveRuns returns a slice containing all dbRuns that the scheduler does not currently consider active
-// Runs are inactive if they don't exist or if they have terminated
-func (r *PostgresJobRepository) FindInactiveRuns(ctx *armadacontext.Context, runIds []string) ([]string, error) {
-	var inactiveRuns []string
+// runsToCancelQuery selects the runs of the request that do not exist, have ended, or have a stop request.
+const runsToCancelQuery = `
+		SELECT tmp.run_id
+		FROM %s as tmp
+		LEFT JOIN runs ON (tmp.run_id = runs.run_id)
+		WHERE runs.run_id IS NULL
+		OR runs.terminated = true
+		OR runs.stop_request IS NOT NULL;`
+
+// stoppedRunsQuery selects the runs of an executor that have a stop request, have not ended, and are not in the
+// request. Its predicate repeats the predicate of idx_runs_awaiting_stop. Postgres can then read only the runs of
+// the executor that wait for their pod to stop.
+const stoppedRunsQuery = `
+		SELECT runs.run_id, runs.job_id, runs.queue, runs.job_set
+		FROM runs
+		LEFT JOIN %s as tmp ON (tmp.run_id = runs.run_id)
+		WHERE runs.executor = $1
+		AND runs.stop_request IS NOT NULL
+		AND NOT runs.terminated
+		AND runs.terminated_timestamp IS NULL
+		AND tmp.run_id IS NULL;`
+
+// CheckExecutorRuns returns the runs of the request that the executor must cancel. It also returns the runs of
+// the executor that have a stop request and that the executor no longer lists.
+func (r *PostgresJobRepository) CheckExecutorRuns(ctx *armadacontext.Context, executor string, runIds []string) (*ExecutorRunCheck, error) {
+	result := &ExecutorRunCheck{}
 	err := pgx.BeginTxFunc(ctx, r.db, pgx.TxOptions{
 		IsoLevel:       pgx.ReadCommitted,
 		AccessMode:     pgx.ReadWrite,
@@ -315,30 +353,34 @@ func (r *PostgresJobRepository) FindInactiveRuns(ctx *armadacontext.Context, run
 		if err != nil {
 			return err
 		}
-
-		query := `
-		SELECT tmp.run_id
-		FROM %s as tmp
-		LEFT JOIN runs ON (tmp.run_id = runs.run_id)
-		WHERE runs.run_id IS NULL
-		OR runs.terminated = true;`
-
-		rows, err := tx.Query(ctx, fmt.Sprintf(query, tmpTable))
-		if err != nil {
+		if result.RunsToCancel, err = findRunsToCancel(ctx, tx, tmpTable); err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			runId := ""
-			err = rows.Scan(&runId)
-			if err != nil {
-				return errors.WithStack(err)
-			}
-			inactiveRuns = append(inactiveRuns, runId)
-		}
-		return nil
+		result.StoppedRuns, err = findStoppedRuns(ctx, tx, tmpTable, executor)
+		return err
 	})
-	return inactiveRuns, err
+	return result, err
+}
+
+// findRunsToCancel returns the runs of the temporary table that do not exist, have ended, or have a stop request.
+func findRunsToCancel(ctx *armadacontext.Context, tx pgx.Tx, tmpTable string) ([]string, error) {
+	rows, err := tx.Query(ctx, fmt.Sprintf(runsToCancelQuery, tmpTable))
+	if err != nil {
+		return nil, errors.WithStack(err)
+	}
+	runIds, err := pgx.AppendRows([]string(nil), rows, pgx.RowTo[string])
+	return runIds, errors.WithStack(err)
+}
+
+// findStoppedRuns returns the runs of the executor that have a stop request, have not ended, and are not in the
+// temporary table.
+func findStoppedRuns(ctx *armadacontext.Context, tx pgx.Tx, tmpTable string, executor string) ([]StoppedRun, error) {
+	rows, err := tx.Query(ctx, fmt.Sprintf(stoppedRunsQuery, tmpTable), executor)
+	if err != nil {
+		return nil, errors.WithStack(err)
+	}
+	stoppedRuns, err := pgx.AppendRows([]StoppedRun(nil), rows, pgx.RowToStructByPos[StoppedRun])
+	return stoppedRuns, errors.WithStack(err)
 }
 
 // FetchJobRunLeases fetches new job runs for a given executor.  A maximum of maxResults rows will be returned, while run
@@ -368,6 +410,7 @@ func (r *PostgresJobRepository) FetchJobRunLeases(ctx *armadacontext.Context, ex
 				WHERE jr.executor = $1
 			    AND tmp.run_id IS NULL
 				AND jr.terminated = false
+				AND jr.stop_request IS NULL
 				ORDER BY jr.serial
 				LIMIT %d;
 		`, tmpTable, maxResults)

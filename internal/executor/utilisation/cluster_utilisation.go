@@ -123,7 +123,6 @@ func (cls *ClusterUtilisationService) GetAvailableClusterCapacity() (*ClusterAva
 		nodes = append(nodes, executorapi.NodeInfo{
 			Name:                        node.Name,
 			Labels:                      cls.filterTrackedLabels(node.Labels),
-			Taints:                      taints,
 			NodeTaints:                  nodeTaints,
 			AllocatableResources:        allocatable.ToProtoMap(),
 			AvailableResources:          available.ToProtoMap(),
@@ -427,7 +426,7 @@ func GetAllocationByQueue(pods []*v1.Pod) map[string]armadaresource.ComputeResou
 			continue
 		}
 
-		podAllocatedResourece := armadaresource.CalculateTotalResourceRequest([]*v1.Pod{pod})
+		podAllocatedResourece := armadaresource.TotalPodResourceRequest(&pod.Spec)
 		if _, ok := utilisationByQueue[queue]; ok {
 			utilisationByQueue[queue].Add(podAllocatedResourece)
 		} else {

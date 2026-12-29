@@ -6,6 +6,7 @@ import (
 
 	"github.com/pkg/errors"
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/sets"
 	resourcehelper "k8s.io/component-helpers/resource"
 	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
@@ -285,6 +286,20 @@ func validateResources(j *api.JobSubmitRequestItem, config configuration.Submiss
 			return err
 		}
 	}
+	// The server adds the default limits after validation. A container gets a default for a resource that is
+	// absent from the container and from the pod-level block.
+	containerDefaults := sets.New[v1.ResourceName]()
+	for name := range config.DefaultJobLimits {
+		resourceName := v1.ResourceName(name)
+		if podLevelResourcesEnabled {
+			_, podRequest := spec.Resources.Requests[resourceName]
+			_, podLimit := spec.Resources.Limits[resourceName]
+			if podRequest || podLimit {
+				continue
+			}
+		}
+		containerDefaults.Insert(resourceName)
+	}
 	for _, container := range armadaslices.Concatenate(spec.Containers, spec.InitContainers) {
 		if len(container.Resources.Requests) == 0 && len(container.Resources.Limits) == 0 {
 			if podLevelResourcesEnabled {
@@ -326,6 +341,13 @@ func validateResources(j *api.JobSubmitRequestItem, config configuration.Submiss
 			if float64(limit.MilliValue()) > maxOversubscription*float64(request.MilliValue()) {
 				return fmt.Errorf("container %v defines %s with limits great than %.2f*requests", container.Name, resource, maxOversubscription)
 			}
+		}
+
+		if err := validateHugePages(fmt.Sprintf("container %v defines", container.Name), container.Resources); err != nil {
+			return err
+		}
+		if definesHugePages(container.Resources) && !hasCPUOrMemory(container.Resources, containerDefaults) {
+			return fmt.Errorf("container %v defines hugepages without cpu or memory", container.Name)
 		}
 
 		// The pod-level budget can cover a container below the minimum.
@@ -437,6 +459,9 @@ func validatePodLevelResources(
 			return fmt.Errorf("pod-level resources define %s with limits greater than %.2f*requests", resourceName, maxOversubscription)
 		}
 	}
+	if err := validateHugePages("pod-level resources define", *resources); err != nil {
+		return err
+	}
 	// Check only declared resources, as on the container path; defaulting runs after validation.
 	effective := api.SchedulingResourceRequirementsFromPodSpec(spec).Requests
 	for rc, serverRsc := range config.MinJobResources {
@@ -448,6 +473,62 @@ func validatePodLevelResources(
 		}
 	}
 	return nil
+}
+
+// validateHugePages checks the hugepages values of one resources block against the Kubernetes rules.
+// The subject starts each error message, for example "container main defines".
+// The Kubernetes API server rejects a pod that breaks one of them, so the job would fail after it is leased.
+func validateHugePages(subject string, resources v1.ResourceRequirements) error {
+	for _, list := range []v1.ResourceList{resources.Requests, resources.Limits} {
+		for resourceName, quantity := range list {
+			if isHugePages(resourceName) && !isMultipleOfPageSize(resourceName, quantity) {
+				return fmt.Errorf("%s %s (%s) that is not a multiple of the page size", subject, resourceName, &quantity)
+			}
+		}
+	}
+	for resourceName, request := range resources.Requests {
+		limit, ok := resources.Limits[resourceName]
+		if isHugePages(resourceName) && ok && request.Cmp(limit) != 0 {
+			return fmt.Errorf("%s %s with a request (%s) that is not equal to the limit (%s)", subject, resourceName, &request, &limit)
+		}
+	}
+	return nil
+}
+
+func definesHugePages(resources v1.ResourceRequirements) bool {
+	for _, list := range []v1.ResourceList{resources.Requests, resources.Limits} {
+		for resourceName := range list {
+			if isHugePages(resourceName) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hasCPUOrMemory reports if the block has cpu or memory after the server adds the defaults.
+func hasCPUOrMemory(resources v1.ResourceRequirements, defaults sets.Set[v1.ResourceName]) bool {
+	for _, resourceName := range []v1.ResourceName{v1.ResourceCPU, v1.ResourceMemory} {
+		_, request := resources.Requests[resourceName]
+		_, limit := resources.Limits[resourceName]
+		if request || limit || defaults.Has(resourceName) {
+			return true
+		}
+	}
+	return false
+}
+
+func isHugePages(resourceName v1.ResourceName) bool {
+	return strings.HasPrefix(string(resourceName), v1.ResourceHugePagesPrefix)
+}
+
+// isMultipleOfPageSize reads the page size from the resource name, for example 2Mi from hugepages-2Mi.
+func isMultipleOfPageSize(resourceName v1.ResourceName, quantity resource.Quantity) bool {
+	pageSize, err := resource.ParseQuantity(strings.TrimPrefix(string(resourceName), v1.ResourceHugePagesPrefix))
+	if err != nil || pageSize.Sign() <= 0 || pageSize.MilliValue()%1000 != 0 {
+		return false
+	}
+	return quantity.Value()%pageSize.Value() == 0
 }
 
 // jobAdapter turns JobSubmitRequestItem into a MinimalJob
