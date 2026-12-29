@@ -127,8 +127,12 @@ func (a *App) CancelOnQueues(args *QueueQueryArgs, priorityClasses []string, poo
 	}
 	apiJobStates := armadaslices.Map(jobStates, utils.ApiJobStateFromActiveJobState)
 
+	action := "Requesting cancellation of"
+	if dryRun {
+		action = "(DRY RUN) Would cancel"
+	}
 	for _, queue := range queues {
-		fmt.Fprintf(a.Out, "Requesting cancellation of jobs matching queue: %s, priorityClasses: %s, jobStates: %s, pools: %s\n", queue.Name, priorityClassesMsg, jobStatesMsg, poolsMsg)
+		fmt.Fprintf(a.Out, "%s jobs matching queue: %s, priorityClasses: %s, jobStates: %s, pools: %s\n", action, queue.Name, priorityClassesMsg, jobStatesMsg, poolsMsg)
 		if !dryRun {
 			if err := a.Params.QueueAPI.Cancel(queue.Name, priorityClasses, apiJobStates, pools); err != nil {
 				return fmt.Errorf("error cancelling jobs on queue %s: %s", queue.Name, err)

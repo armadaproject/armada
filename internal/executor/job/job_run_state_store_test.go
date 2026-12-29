@@ -66,7 +66,6 @@ func TestReportRunLeased(t *testing.T) {
 	assert.Equal(t, allKnownJobRuns[0].KubernetesId, "")
 	assert.Equal(t, allKnownJobRuns[0].Phase, Leased)
 	assert.False(t, allKnownJobRuns[0].CancelRequested)
-	assert.False(t, allKnownJobRuns[0].PreemptionRequested)
 	assert.Equal(t, allKnownJobRuns[0].Job, job)
 }
 
@@ -79,43 +78,59 @@ func TestReportRunInvalid(t *testing.T) {
 	assert.Equal(t, allKnownJobRuns[0].Meta, defaultRunInfoMeta)
 	assert.Equal(t, allKnownJobRuns[0].KubernetesId, "")
 	assert.False(t, allKnownJobRuns[0].CancelRequested)
-	assert.False(t, allKnownJobRuns[0].PreemptionRequested)
 	assert.Equal(t, allKnownJobRuns[0].Phase, Invalid)
 }
 
-func TestReportSuccessfulSubmission(t *testing.T) {
-	jobRunStateManager, _ := setup(t, []*v1.Pod{})
-	jobRunStateManager.jobRunState = map[string]*RunState{
-		"run-1": createRunState("run-1", Leased),
+func TestMarkRunSubmitting(t *testing.T) {
+	cancelled := createRunState("run-1", Leased)
+	cancelled.CancelRequested = true
+	tests := []struct {
+		name          string
+		state         *RunState
+		expected      bool
+		expectedPhase RunPhase
+	}{
+		{name: "a leased run moves to Submitting", state: createRunState("run-1", Leased), expected: true, expectedPhase: Submitting},
+		{name: "a cancelled run stays leased", state: cancelled, expected: false, expectedPhase: Leased},
+		{name: "an active run does not change", state: createRunState("run-1", Active), expected: false, expectedPhase: Active},
+		{name: "an absent run is not marked", expected: false},
 	}
-	jobRunStateManager.ReportSuccessfulSubmission("run-1")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			jobRunStateManager, _ := setup(t, []*v1.Pod{})
+			jobRunStateManager.jobRunState = map[string]*RunState{}
+			if tc.state != nil {
+				jobRunStateManager.jobRunState["run-1"] = tc.state
+			}
 
-	allKnownJobRuns := jobRunStateManager.GetAll()
-	assert.Len(t, allKnownJobRuns, 1)
-	assert.Equal(t, allKnownJobRuns[0].Phase, SuccessfulSubmission)
+			assert.Equal(t, tc.expected, jobRunStateManager.MarkRunSubmitting("run-1"))
+			if tc.state != nil {
+				assert.Equal(t, tc.expectedPhase, jobRunStateManager.Get("run-1").Phase)
+			}
+		})
+	}
 }
 
-func TestReportFailedSubmission(t *testing.T) {
-	jobRunStateManager, _ := setup(t, []*v1.Pod{})
-	jobRunStateManager.jobRunState = map[string]*RunState{
-		"run-1": createRunState("run-1", Leased),
+func TestReportSubmissionEnd(t *testing.T) {
+	tests := []struct {
+		name          string
+		phase         RunPhase
+		report        func(store *JobRunStateStore, runId string)
+		expectedPhase RunPhase
+	}{
+		{name: "a submitting run moves to SuccessfulSubmission", phase: Submitting, report: (*JobRunStateStore).ReportSuccessfulSubmission, expectedPhase: SuccessfulSubmission},
+		{name: "a submitting run moves to FailedSubmission", phase: Submitting, report: (*JobRunStateStore).ReportFailedSubmission, expectedPhase: FailedSubmission},
+		{name: "a run that is not submitting does not change", phase: Leased, report: (*JobRunStateStore).ReportSuccessfulSubmission, expectedPhase: Leased},
 	}
-	jobRunStateManager.ReportFailedSubmission("run-1")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			jobRunStateManager, _ := setup(t, []*v1.Pod{})
+			jobRunStateManager.jobRunState = map[string]*RunState{"run-1": createRunState("run-1", tc.phase)}
 
-	allKnownJobRuns := jobRunStateManager.GetAll()
-	assert.Len(t, allKnownJobRuns, 1)
-	assert.Equal(t, allKnownJobRuns[0].Phase, FailedSubmission)
-}
-
-func TestRequestRunPreemption(t *testing.T) {
-	jobRunStateManager, _ := setup(t, []*v1.Pod{})
-	jobRunStateManager.jobRunState = map[string]*RunState{
-		"run-1": createRunState("run-1", Active),
+			tc.report(jobRunStateManager, "run-1")
+			assert.Equal(t, tc.expectedPhase, jobRunStateManager.Get("run-1").Phase)
+		})
 	}
-
-	jobRunStateManager.RequestRunPreemption("run-1")
-	result := jobRunStateManager.Get("run-1")
-	assert.True(t, result.PreemptionRequested)
 }
 
 func TestRequestRunCancellation(t *testing.T) {

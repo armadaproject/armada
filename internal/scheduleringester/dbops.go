@@ -30,9 +30,17 @@ func (d *DbOperationsWithMessageIds) GetMessageIDs() []pulsar.MessageID {
 }
 
 type JobRunFailed struct {
+	JobId         string
 	LeaseReturned bool
 	RunAttempted  bool
 	FailureTime   time.Time
+}
+
+// RunEnd is the end time of a run, with the job of the run. The ordering of operations needs the
+// job, because a job cancellation writes the end time of every run of its job.
+type RunEnd struct {
+	JobId string
+	Time  time.Time
 }
 
 type JobSchedulingInfoUpdate struct {
@@ -223,22 +231,29 @@ type (
 		cancelReason string
 		jobIds       map[JobSetKey][]string
 	}
+	// MarkJobsCancelled, MarkRunsSucceeded, and MarkRunsFailed keep the first end time of a run in a
+	// merge, because the database keeps the first end time.
 	MarkJobsCancelled              map[string]time.Time
 	MarkJobsSucceeded              map[string]bool
 	MarkJobsFailed                 map[string]bool
 	UpdateJobSchedulingInfo        map[string]*JobSchedulingInfoUpdate
 	UpdateJobQueuedState           map[string]*JobQueuedStateUpdate
-	MarkRunsSucceeded              map[string]time.Time
+	MarkRunsSucceeded              map[string]RunEnd
 	MarkRunsFailed                 map[string]*JobRunFailed
 	MarkRunsForJobPreemptRequested struct {
 		preemptUser string
 		jobSets     map[JobSetKey]map[string]string
 	}
-	MarkRunsRunning     map[string]time.Time
-	MarkRunsPending     map[string]time.Time
-	MarkRunsPreempted   map[string]time.Time
-	InsertJobRunErrors  map[string]*schedulerdb.JobRunError
-	UpdateJobPriorities struct {
+	MarkRunsRunning   map[string]time.Time
+	MarkRunsPending   map[string]time.Time
+	MarkRunsPreempted map[string]time.Time
+	// MarkRunsStopRequested holds the marshalled JobRunStopRequested of each run. MarkRunsStopRequested
+	// and MarkRunsStopped keep the first entry of a run. The first stop request decides how the job
+	// ends, and the first stop time is the time that the pod stopped.
+	MarkRunsStopRequested map[string][]byte
+	MarkRunsStopped       map[string]RunEnd
+	InsertJobRunErrors    map[string]*schedulerdb.JobRunError
+	UpdateJobPriorities   struct {
 		key       JobReprioritiseKey
 		jobIds    []string
 		Requestor string
@@ -385,7 +400,7 @@ func (a UpdateJobQueuedState) Merge(b DbOperation) bool {
 }
 
 func (a MarkJobsCancelled) Merge(b DbOperation) bool {
-	return mergeInMap(a, b)
+	return mergeInMapKeepFirst(a, b)
 }
 
 func (a MarkJobsSucceeded) Merge(b DbOperation) bool {
@@ -408,11 +423,30 @@ func (a *UpdateJobPriorities) Merge(b DbOperation) bool {
 }
 
 func (a MarkRunsSucceeded) Merge(b DbOperation) bool {
-	return mergeInMap(a, b)
+	return mergeInMapKeepFirst(a, b)
 }
 
+// Merge gives the result of two separate writes: the first failure time stays, and a run is
+// returned or attempted when any report says so.
 func (a MarkRunsFailed) Merge(b DbOperation) bool {
-	return mergeInMap(a, b)
+	op, ok := b.(MarkRunsFailed)
+	if !ok {
+		return false
+	}
+	for runId, later := range op {
+		first, ok := a[runId]
+		if !ok {
+			a[runId] = later
+			continue
+		}
+		a[runId] = &JobRunFailed{
+			JobId:         first.JobId,
+			LeaseReturned: first.LeaseReturned || later.LeaseReturned,
+			RunAttempted:  first.RunAttempted || later.RunAttempted,
+			FailureTime:   first.FailureTime,
+		}
+	}
+	return true
 }
 
 func (a MarkRunsRunning) Merge(b DbOperation) bool {
@@ -425,6 +459,14 @@ func (a MarkRunsPending) Merge(b DbOperation) bool {
 
 func (a MarkRunsPreempted) Merge(b DbOperation) bool {
 	return mergeInMap(a, b)
+}
+
+func (a MarkRunsStopRequested) Merge(b DbOperation) bool {
+	return mergeInMapKeepFirst(a, b)
+}
+
+func (a MarkRunsStopped) Merge(b DbOperation) bool {
+	return mergeInMapKeepFirst(a, b)
 }
 
 func (a InsertJobRunErrors) Merge(b DbOperation) bool {
@@ -494,6 +536,21 @@ func mergeInMap[M ~map[K]V, K comparable, V any](a M, b DbOperation) bool {
 	return false
 }
 
+// mergeInMapKeepFirst merges an op b into a, as mergeInMap does, but keeps the entry of a
+// for a key that both ops hold.
+func mergeInMapKeepFirst[M ~map[K]V, K comparable, V any](a M, b DbOperation) bool {
+	switch op := b.(type) {
+	case M:
+		for k, v := range op {
+			if _, ok := a[k]; !ok {
+				a[k] = v
+			}
+		}
+		return true
+	}
+	return false
+}
+
 func (a InsertJobs) CanBeAppliedBefore(b DbOperation) bool {
 	// We don't check for job and run ops here,
 	// since job and run ops can never appear before the corresponding InsertJobs.
@@ -554,7 +611,16 @@ func (a MarkJobsFailed) CanBeAppliedBefore(b DbOperation) bool {
 	return !definesJob(a, b)
 }
 
+// CanBeAppliedBefore keeps a job cancellation after every write of an end time, because the
+// cancellation writes the end time of every run of the job. A check of the jobs would scan every run
+// of the older, merged operation for each cancellation. The run ends move before the cancellations of
+// other jobs instead. A run end that waits behind the insert of its run splits the cancellations of
+// the batch into two operations.
 func (a MarkJobsCancelled) CanBeAppliedBefore(b DbOperation) bool {
+	switch b.(type) {
+	case MarkRunsStopped, MarkRunsSucceeded, MarkRunsFailed:
+		return false
+	}
 	return !definesJob(a, b)
 }
 
@@ -575,10 +641,26 @@ func (a *UpdateJobPriorities) CanBeAppliedBefore(b DbOperation) bool {
 }
 
 func (a MarkRunsSucceeded) CanBeAppliedBefore(b DbOperation) bool {
+	switch op := b.(type) {
+	case MarkRunsStopped:
+		return !sharesKey(a, op)
+	case MarkRunsFailed:
+		return !sharesKey(a, op)
+	case MarkJobsCancelled:
+		return !endsRunOfJob(a, func(e RunEnd) string { return e.JobId }, op)
+	}
 	return !definesRun(a, b)
 }
 
 func (a MarkRunsFailed) CanBeAppliedBefore(b DbOperation) bool {
+	switch op := b.(type) {
+	case MarkRunsStopped:
+		return !sharesKey(a, op)
+	case MarkRunsSucceeded:
+		return !sharesKey(a, op)
+	case MarkJobsCancelled:
+		return !endsRunOfJob(a, func(f *JobRunFailed) string { return f.JobId }, op)
+	}
 	return !definesRun(a, b)
 }
 
@@ -591,6 +673,25 @@ func (a MarkRunsPending) CanBeAppliedBefore(b DbOperation) bool {
 }
 
 func (a MarkRunsPreempted) CanBeAppliedBefore(b DbOperation) bool {
+	return !definesRun(a, b)
+}
+
+func (a MarkRunsStopRequested) CanBeAppliedBefore(b DbOperation) bool {
+	return !definesRun(a, b)
+}
+
+// CanBeAppliedBefore keeps the order of the writes of the end time of a run. Each write keeps an
+// existing value, so the first write in the stream decides the stored time. Each check loops over
+// the runs of the new operation, which come from one event, and not over the older, merged operation.
+func (a MarkRunsStopped) CanBeAppliedBefore(b DbOperation) bool {
+	switch op := b.(type) {
+	case MarkRunsSucceeded:
+		return !sharesKey(a, op)
+	case MarkRunsFailed:
+		return !sharesKey(a, op)
+	case MarkJobsCancelled:
+		return !endsRunOfJob(a, func(e RunEnd) string { return e.JobId }, op)
+	}
 	return !definesRun(a, b)
 }
 
@@ -758,6 +859,26 @@ func definesJob[M ~map[string]V, V any](a M, b DbOperation) bool {
 	return false
 }
 
+// endsRunOfJob reports whether one of the runs in runs belongs to a job in cancelled.
+func endsRunOfJob[M ~map[string]V, V any](runs M, jobOf func(V) string, cancelled MarkJobsCancelled) bool {
+	for _, run := range runs {
+		if _, ok := cancelled[jobOf(run)]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// sharesKey reports whether the two maps have a key in common.
+func sharesKey[M ~map[string]V, N ~map[string]W, V, W any](a M, b N) bool {
+	for key := range a {
+		if _, ok := b[key]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 // definesRun returns true if b is an InsertRuns operation
 // that inserts at least one run with id equal to any of the keys of a.
 func definesRun[M ~map[string]V, V any](a M, b DbOperation) bool {
@@ -836,6 +957,14 @@ func (a MarkRunsPending) GetOperation() Operation {
 }
 
 func (a MarkRunsPreempted) GetOperation() Operation {
+	return JobDataImpactingOperation
+}
+
+func (a MarkRunsStopRequested) GetOperation() Operation {
+	return JobDataImpactingOperation
+}
+
+func (a MarkRunsStopped) GetOperation() Operation {
 	return JobDataImpactingOperation
 }
 

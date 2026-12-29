@@ -6,7 +6,7 @@ description: 'See at a glance why a job failed, whether the fix is yours or the 
 When a job fails, the first question is usually: is the problem in my job, or in the platform? An **error category** answers it at a glance. Armada gives each failed run a short label, such as `oom` (ran out of memory) or `user_error` (your program exited with an error), and can add a **hint** with a known fix. Lookout, job events and metrics call it the **failure category**.
 
 Your platform team (the operators) decides the categories. Categories are also what retry policies use to decide whether to run a job again.
-{/* See [Retry policies](/docs/retry-policies). */}
+See [Retry policies](/docs/retry_policies).
 
 ## How categories work
 
@@ -54,7 +54,6 @@ Armada sets two categories of its own.
 | `issue-handler-error` | The pod changed state while the executor was handling a problem.                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 An `internal` failure has no hint. For `job-rejected`, fix the job first. Otherwise submit the job again, and tell your operator if it keeps happening.
-{/* See [Retry policies](/docs/retry-policies). */}
 
 **`preemption`** means Armada stopped the run to give its resources to other work. The subcategory is the kind of preemption, for example `fairshare`. Lookout shows the job as **Preempted**, and Armada doesn't retry it.
 See [Priority and preemption](/docs/priority-and-preemption).
@@ -103,7 +102,7 @@ The job ran out of memory. Increase the memory request, or use a retry policy th
 | `preemption`                                                            | Nobody            | Armada gave the resources to other work. Submit again, or use a priority class that isn't preemptible.                                                                               |
 | `unknown`, `uncategorized` or your operator's own default               | Unknown           | Read the failure message. Ask your operator to add a rule for it.                                                                                                                    |
 
-{/* See [Retry policies](/docs/retry-policies). */}
+See [Retry policies](/docs/retry_policies).
 
 ## Set up error categories
 
@@ -275,7 +274,7 @@ It checks for:
 The action only applies to pods that failed. A pod that never started is always deleted after its failure is reported.
 
 Retry policies need `Delete` on every category they retry; otherwise the retry's pod name collides with the kept pod. Keep `Retain` on categories you don't retry, such as `user_error`, so people can read their logs.
-{/* See [Retry policies](/docs/retry-policies). */}
+See [Retry policies](/docs/retry_policies).
 
 ### Write useful hints
 

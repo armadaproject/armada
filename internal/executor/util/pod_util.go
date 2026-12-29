@@ -270,6 +270,27 @@ func HasAppContainerStarted(pod *v1.Pod) bool {
 	return false
 }
 
+// sigtermExitCode is the exit code of a container whose process SIGTERM ended: 128 plus the signal number.
+const sigtermExitCode = 128 + 15
+
+// IsShutdownClean returns true when every app container ended with exit code 0 or sigtermExitCode.
+// SIGTERM is the normal end of a stop request, so its exit code is clean. A container that still runs
+// makes the shutdown not clean.
+func IsShutdownClean(pod *v1.Pod) bool {
+	for _, container := range pod.Status.ContainerStatuses {
+		terminated := container.State.Terminated
+		if terminated == nil {
+			return false
+		}
+		exitedNormally := terminated.ExitCode == 0
+		exitedOnSigterm := terminated.ExitCode == sigtermExitCode
+		if !exitedNormally && !exitedOnSigterm {
+			return false
+		}
+	}
+	return true
+}
+
 // LongestAppContainerRunDuration returns how long the pod's longest-running app container ran for, or
 // zero if none of them ran to completion - only terminated containers have a measurable runtime. Init
 // containers are ignored, matching HasAppContainerStarted.
@@ -292,11 +313,6 @@ func LongestAppContainerRunDuration(pod *v1.Pod) time.Duration {
 
 func IsMarkedForDeletion(pod *v1.Pod) bool {
 	_, exists := pod.Annotations[domain.MarkedForDeletion]
-	return exists
-}
-
-func IsReportedPreempted(pod *v1.Pod) bool {
-	_, exists := pod.Annotations[domain.JobPreemptedAnnotation]
 	return exists
 }
 

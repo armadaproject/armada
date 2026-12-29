@@ -119,15 +119,19 @@ func TestCordonNode_InvalidNodeName(t *testing.T) {
 }
 
 func TestCordonNode_Unauthenticated(t *testing.T) {
-	cordonService, _ := setupTest(t, defaultCordonConfig, FakePermissionChecker{ReturnValue: false})
+	cordonService, client := setupTest(t, defaultCordonConfig, FakePermissionChecker{ReturnValue: false})
 	err := cordonService.CordonNode(armadacontext.Background(), &binoculars.CordonRequest{
 		NodeName: defaultNode.Name,
 	})
 
-	assert.Error(t, err)
-	statusError, ok := status.FromError(err)
-	assert.True(t, ok)
-	assert.Equal(t, statusError.Code(), codes.PermissionDenied)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	for _, action := range client.Actions() {
+		assert.False(t, action.Matches("patch", "nodes"), "unexpected node patch on denied cordon: %v", action)
+	}
+	node, err := client.CoreV1().Nodes().Get(armadacontext.Background(), defaultNode.Name, metav1.GetOptions{})
+	require.NoError(t, err)
+	assert.False(t, node.Spec.Unschedulable)
 }
 
 func setupTest(t *testing.T, config configuration.CordonConfiguration, permissionChecker auth.PermissionChecker) (CordonService, *fake.Clientset) {

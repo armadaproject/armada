@@ -108,6 +108,9 @@ func (n *FairnessOptimisingGangScheduler) tryKeepGang(ctx *armadacontext.Context
 			if ctx.Err() != nil {
 				return false, nil, nil
 			}
+			if !n.nodeDb.CrossPoolPlacementAllowed(originalNode.GetPool(), toPlace.jctx.Job) {
+				continue
+			}
 			node, err := n.nodeDb.GetNodeWithTxn(txn, originalNode.GetId())
 			if err != nil {
 				return false, nil, err

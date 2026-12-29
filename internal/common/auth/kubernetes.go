@@ -18,9 +18,14 @@ import (
 
 	"github.com/armadaproject/armada/internal/common/armadaerrors"
 	"github.com/armadaproject/armada/internal/common/auth/configuration"
+	log "github.com/armadaproject/armada/internal/common/logging"
 )
 
 const KubernetesAuthServiceName = "KubernetesNative"
+
+// invalidTokenMessage is what a caller is told when its token can't be checked. The reason, which can name a file
+// on the server or the address of a cluster, goes to the server's log instead.
+const invalidTokenMessage = "invalid token"
 
 type TokenReviewer interface {
 	ReviewToken(ctx context.Context, clusterUrl string, token string, ca []byte) (*authv1.TokenReview, error)
@@ -90,10 +95,7 @@ func (authService *KubernetesNativeAuthService) Authenticate(ctx context.Context
 	// Get token time
 	expirationTime, err := parseTime(token)
 	if err != nil {
-		return nil, &armadaerrors.ErrInvalidCredentials{
-			AuthService: KubernetesAuthServiceName,
-			Message:     err.Error(),
-		}
+		return nil, invalidToken("could not read the token's expiry time", err)
 	}
 
 	if authService.Clock.Now().After(expirationTime) {
@@ -121,20 +123,13 @@ func (authService *KubernetesNativeAuthService) Authenticate(ctx context.Context
 	// Get URL from token KID
 	url, err := authService.getClusterURL(token)
 	if err != nil {
-		return nil, &armadaerrors.ErrInvalidCredentials{
-			AuthService: KubernetesAuthServiceName,
-			Message:     err.Error(),
-		}
+		return nil, invalidToken("could not find the cluster for the token's kid", err)
 	}
 
 	// Make request to token review endpoint
 	name, err := authService.reviewToken(ctx, url, token, []byte(ca))
 	if err != nil {
-		// reviewToken returns appropriate armadaerrors.
-		return nil, &armadaerrors.ErrInvalidCredentials{
-			AuthService: KubernetesAuthServiceName,
-			Message:     err.Error(),
-		}
+		return nil, invalidToken("the token review failed", err)
 	}
 
 	// Add to cache
@@ -220,6 +215,15 @@ func parseAuth(auth string) (string, string, error) {
 	}
 
 	return uMbody.Token, string(ca), nil
+}
+
+// invalidToken logs why a token was rejected at the given step and returns the fixed message for the caller.
+func invalidToken(step string, err error) error {
+	log.WithError(err).Warnf("Kubernetes token auth: %s", step)
+	return &armadaerrors.ErrInvalidCredentials{
+		AuthService: KubernetesAuthServiceName,
+		Message:     invalidTokenMessage,
+	}
 }
 
 func parseTime(token string) (time.Time, error) {

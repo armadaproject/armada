@@ -350,7 +350,7 @@ func createSctx(t *testing.T, totalResource internaltypes.ResourceList, queues [
 	require.NoError(t, err)
 
 	sctx := context.NewSchedulingContext(
-		testfixtures.TestPool,
+		configuration.PoolConfig{Name: testfixtures.TestPool},
 		fairnessCostProvider,
 		nil,
 		nil,

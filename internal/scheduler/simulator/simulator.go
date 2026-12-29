@@ -16,7 +16,7 @@ import (
 	"golang.org/x/exp/slices"
 	"golang.org/x/time/rate"
 	v1 "k8s.io/api/core/v1"
-	"k8s.io/utils/clock"
+	clocktesting "k8s.io/utils/clock/testing"
 
 	"github.com/armadaproject/armada/internal/common/armadacontext"
 	serverconfig "github.com/armadaproject/armada/internal/common/constants"
@@ -149,7 +149,8 @@ func NewSimulator(
 		resourceListFactory,
 	)
 	jobDb.SetRespectNodePodLimits(schedulingConfig.RespectNodePodLimits)
-	jobDb.SetAggregateEnabled(schedulingConfig.ExperimentalAggregateDemand.Compare || schedulingConfig.ExperimentalAggregateDemand.Use)
+	jobDb.SetQueuedAggregateEnabled(schedulingConfig.ExperimentalAggregateDemand.Compare || schedulingConfig.ExperimentalAggregateDemand.Use)
+	jobDb.SetRunningAggregateEnabled(schedulingConfig.ExperimentalRunningAggregate.Compare || schedulingConfig.ExperimentalRunningAggregate.Use)
 	randomSeed := workloadSpec.RandomSeed
 	if randomSeed == 0 {
 		// Seed the RNG using the local time if no explicit random seed is provided.
@@ -562,16 +563,20 @@ func (s *Simulator) handleScheduleEvent(ctx *armadacontext.Context) error {
 		if err != nil {
 			return err
 		}
-		sctx := schedulercontext.NewSchedulingContext(
-			pool,
+		poolConfig := s.schedulingConfig.GetPoolConfig(pool)
+		if poolConfig == nil {
+			// A pool in the cluster spec need not have a scheduling config entry.
+			poolConfig = &configuration.PoolConfig{Name: pool}
+		}
+		sctx := schedulercontext.NewSchedulingContextAt(
+			*poolConfig,
 			fairnessCostProvider,
 			s.limiter,
 			nil, // no fairshare preemption rate limit in the simulator
 			totalResources,
 			s.schedulingConfig.PriorityClasses,
+			s.time,
 		)
-
-		sctx.Started = s.time
 		for _, queue := range s.WorkloadSpec.Queues {
 			demand, hasDemand := s.accounting.demandByQueueAndPriorityClass[queue.Name]
 			if !hasDemand {
@@ -608,7 +613,7 @@ func (s *Simulator) handleScheduleEvent(ctx *armadacontext.Context) error {
 			txn,
 			nodeDb,
 			shouldRunOptimiser,
-			clock.RealClock{},
+			clocktesting.NewFakeClock(s.time),
 		)
 
 		schedulerCtx := ctx

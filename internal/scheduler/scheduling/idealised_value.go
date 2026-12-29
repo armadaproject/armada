@@ -32,8 +32,8 @@ func CalculateIdealisedValue(
 	resourceUnit internaltypes.ResourceList,
 ) error {
 	// We only calculate optimum placement for market driven pools
-	marketConfig := config.GetMarketConfig(sctx.Pool)
-	if marketConfig == nil || !marketConfig.Enabled {
+	poolConfig := config.GetPoolConfig(sctx.Pool)
+	if poolConfig == nil || poolConfig.ExperimentalMarketScheduling == nil || !poolConfig.ExperimentalMarketScheduling.Enabled {
 		return nil
 	}
 
@@ -44,7 +44,7 @@ func CalculateIdealisedValue(
 	// - it's mutable
 	// - it is initialised with queue usage, whereas we want to schedule on an empty cluster
 	dummySchedulingContext := schedulercontext.NewSchedulingContext(
-		sctx.Pool,
+		*poolConfig,
 		sctx.FairnessCostProvider,
 		noOpRateLimiter,
 		nil, // no fairshare preemption rate limit for idealised (dry-run) scheduling
@@ -68,7 +68,7 @@ func CalculateIdealisedValue(
 	}
 
 	// set up nodes
-	runningJobs := make([]*jobdb.Job, 0)
+	runningJobs := make([]*jobdb.Job, 0, len(nodes))
 	for _, node := range nodes {
 		for _, jobId := range node.GetRunningJobIds() {
 			job := jobDb.GetById(jobId)

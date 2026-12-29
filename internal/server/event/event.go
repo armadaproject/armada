@@ -60,7 +60,7 @@ func (s *EventServer) GetJobSetEvents(request *api.JobSetRequest, stream api.Eve
 		if err != nil {
 			return errors.Wrapf(err, "Could not convert legacy message id over to new message id for request for queue %s, jobset %s", request.Queue, request.Id)
 		}
-		log.Warnf("Converted legacy sequene id [%s] for queues %s, jobset %s to new sequenceId [%s]", request.Id, request.Queue, request.Id, convertedSeqId)
+		log.Warnf("Converted legacy sequene id [%q] for queues %q, jobset %q to new sequenceId [%s]", request.Id, request.Queue, request.Id, convertedSeqId)
 		request.FromMessageId = convertedSeqId.String()
 	}
 
@@ -104,7 +104,9 @@ func (s *EventServer) serveEventsFromRepository(request *api.JobSetRequest, even
 	fromId := request.FromMessageId
 
 	var timeout time.Duration = -1
-	stopAfter := ""
+	// stopAfter is the end of the stream at the start of a read without a watch. The event with this ID can be one
+	// that the conversion drops, so the stream compares positions and does not wait for this exact ID.
+	var stopAfter *sequence.ExternalSeqNo
 	if request.Watch {
 		timeout = 5 * time.Second
 	} else {
@@ -112,7 +114,14 @@ func (s *EventServer) serveEventsFromRepository(request *api.JobSetRequest, even
 		if err != nil {
 			return status.Errorf(codes.Unavailable, "[GetJobSetEvents] error getting ID of last message: %s", err)
 		}
-		stopAfter = lastId
+		// The repository gives "0" for a stream without events.
+		stopAfter = &sequence.ExternalSeqNo{Last: true}
+		if lastId != "0" {
+			stopAfter, err = sequence.Parse(lastId)
+			if err != nil {
+				return status.Errorf(codes.Internal, "[GetJobSetEvents] error parsing ID of last message: %s", err)
+			}
+		}
 	}
 
 	for {
@@ -134,15 +143,26 @@ func (s *EventServer) serveEventsFromRepository(request *api.JobSetRequest, even
 			}
 		} else {
 			for _, msg := range messages {
-				fromId = msg.Id
-				if fromId == stopAfter {
-					stop = true
+				if stopAfter != nil {
+					msgId, err := sequence.Parse(msg.Id)
+					if err != nil {
+						return status.Errorf(codes.Internal, "[GetJobSetEvents] error parsing event ID: %s", err)
+					}
+					if msgId.IsAfter(stopAfter) {
+						stop = true
+						break
+					}
 				}
+				fromId = msg.Id
 				err = stream.Send(msg)
 				if err != nil {
 					return status.Errorf(codes.Unavailable, "[GetJobSetEvents] error sending event: %s", err)
 				}
 			}
+		}
+		// The read reached the end of the stream at the start, so no later read can give an event before it.
+		if stopAfter != nil && lastMessageId != nil && !stopAfter.IsAfter(lastMessageId) {
+			stop = true
 		}
 
 		if !request.Watch && stop {

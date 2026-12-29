@@ -7,6 +7,8 @@ import (
 	"github.com/hashicorp/go-multierror"
 	"github.com/pkg/errors"
 	"k8s.io/utils/ptr"
+
+	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
 // JobRun is the scheduler-internal representation of a job run.
@@ -53,12 +55,6 @@ type JobRun struct {
 	preemptReason *string
 	// True if the run has been reported as preempted by the executor.
 	preempted bool
-	// True if the run was ever preempted, even after another terminal state
-	// takes precedence over preempted during reconciliation. Job.FailureCount
-	// reads this to exclude a run that is both failed and preempted (the
-	// API-preemption path marks preempted runs failed to terminate them on the
-	// executor) from the job's genuine-failure count.
-	everPreempted bool
 	// The time at which the run was reported as preempted by the executor.
 	preemptedTime *time.Time
 	// True if the job has been reported as succeeded by the executor.
@@ -73,6 +69,36 @@ type JobRun struct {
 	returned bool
 	// True if the job has been returned and the job was given a chance to run.
 	runAttempted bool
+	// The first request to stop this run, or nil. The run and the job end after the pod stops.
+	stopRequest *StopRequest
+}
+
+// StopRequest is the request of the scheduler to stop a run of a job that it preempts or cancels.
+// It holds all the data that ends the job after the pod of the run stops.
+type StopRequest struct {
+	Cause           armadaevents.StopCause
+	Reason          string
+	Requestor       string
+	PreemptionType  string
+	PreemptingJobId string
+}
+
+// stopRequestFromProto converts a stored stop request.
+func stopRequestFromProto(stopRequest *armadaevents.JobRunStopRequested) *StopRequest {
+	return &StopRequest{
+		Cause:           stopRequest.Cause,
+		Reason:          stopRequest.Reason,
+		Requestor:       stopRequest.Requestor,
+		PreemptionType:  stopRequest.PreemptionType,
+		PreemptingJobId: stopRequest.PreemptingJobId,
+	}
+}
+
+func (r *StopRequest) equal(other *StopRequest) bool {
+	if r == nil || other == nil {
+		return r == other
+	}
+	return *r == *other
 }
 
 func (run *JobRun) String() string {
@@ -168,9 +194,6 @@ func (run *JobRun) Equal(other *JobRun) bool {
 	if run.id != other.id {
 		return false
 	}
-	if run.everPreempted != other.everPreempted {
-		return false
-	}
 	if run.jobId != other.jobId {
 		return false
 	}
@@ -204,6 +227,9 @@ func (run *JobRun) Equal(other *JobRun) bool {
 	if run.failed != other.failed {
 		return false
 	}
+	if run.preempted != other.preempted {
+		return false
+	}
 	if run.cancelled != other.cancelled {
 		return false
 	}
@@ -214,6 +240,11 @@ func (run *JobRun) Equal(other *JobRun) bool {
 		return false
 	}
 	if !ptr.Equal(run.preemptUser, other.preemptUser) {
+		return false
+	}
+	// A decision that only adds a stop request must count as a change, so that the
+	// scheduler stores the job.
+	if !run.stopRequest.equal(other.stopRequest) {
 		return false
 	}
 	return true
@@ -269,7 +300,6 @@ func (jobDb *JobDb) CreateRun(
 		preemptRequested:    preemptRequested,
 		preemptReason:       preemptReason,
 		preempted:           preempted,
-		everPreempted:       preempted,
 		succeeded:           succeeded,
 		failed:              failed,
 		cancelled:           cancelled,
@@ -454,6 +484,18 @@ func (run *JobRun) WithPreemptRequested(preemptRequested bool) *JobRun {
 	return run
 }
 
+// StopRequest returns the first request to stop this run, or nil.
+func (run *JobRun) StopRequest() *StopRequest {
+	return run.stopRequest
+}
+
+// WithStopRequest returns a copy of the job run with the stop request updated.
+func (run *JobRun) WithStopRequest(stopRequest *StopRequest) *JobRun {
+	run = run.DeepCopy()
+	run.stopRequest = stopRequest
+	return run
+}
+
 // PreemptUser returns the user who requested this run be preempted, or nil if no user was provided.
 func (run *JobRun) PreemptUser() *string {
 	return run.preemptUser
@@ -491,17 +533,7 @@ func (run *JobRun) PreemptedTime() *time.Time {
 func (run *JobRun) WithPreempted(preempted bool) *JobRun {
 	run = run.DeepCopy()
 	run.preempted = preempted
-	if preempted {
-		run.everPreempted = true
-	}
 	return run
-}
-
-// EverPreempted returns true if the run was preempted at any point, even when
-// a later terminal state (typically failed) replaced preempted as the run's
-// single terminal state. Unlike Preempted, this survives WithoutTerminal.
-func (run *JobRun) EverPreempted() bool {
-	return run.everPreempted
 }
 
 func (run *JobRun) WithPreemptedTime(preemptedTime *time.Time) *JobRun {

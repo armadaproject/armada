@@ -51,7 +51,7 @@ func (l *KubernetesLogService) GetLogs(ctx *armadacontext.Context, params *LogPa
 		params.LogOptions.SinceTime = &metav1.Time{Time: since}
 	} else {
 		if params.SinceTime != "" {
-			log.Warnf("failed to parse since time for pod %s: %v", params.PodName, err)
+			log.Warnf("failed to parse since time for pod %q: %q", params.PodName, err)
 		}
 	}
 

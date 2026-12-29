@@ -1102,12 +1102,9 @@ func (s *Scheduler) evaluateRetryPolicy(
 		return retry.Result{}, "", false
 	}
 
-	// Lease returns are not categorized pod failures: a run whose lease is
-	// returned (node drain, image-pull return, recoverable submit error) never
-	// genuinely ran and carries no failure category. The engine only decides
-	// categorized pod failures, so defer these to the legacy lease-return retry
-	// path rather than letting them match no rule and take the policy's
-	// defaultAction.
+	// Lease returns bypass the retry engine even when they carry a failure
+	// category: attempted returns use the legacy attempt limit, not policy
+	// budgets. A returned lease does not guarantee that no containers ran.
 	if _, ok := runError.Reason.(*armadaevents.Error_PodLeaseReturned); ok {
 		return retry.Result{}, "", false
 	}
@@ -1225,7 +1222,7 @@ func (s *Scheduler) generateUpdateMessagesFromJob(ctx *armadacontext.Context, jo
 		}
 		if job.HasRuns() {
 			lastRun := job.LatestRun()
-			job = job.WithUpdatedRun(lastRun.WithoutTerminal().WithCancelled(true))
+			job = job.WithUpdatedRun(lastRun.WithoutTerminal().WithRunning(false).WithCancelled(true))
 
 			events = append(events, &armadaevents.EventSequence_Event{
 				Created: s.now(),
@@ -1270,7 +1267,7 @@ func (s *Scheduler) generateUpdateMessagesFromJob(ctx *armadacontext.Context, jo
 
 		if job.HasRuns() {
 			lastRun := job.LatestRun()
-			job = job.WithUpdatedRun(lastRun.WithoutTerminal().WithCancelled(true))
+			job = job.WithUpdatedRun(lastRun.WithoutTerminal().WithRunning(false).WithCancelled(true))
 
 			events = append(events, &armadaevents.EventSequence_Event{
 				Created: s.now(),
@@ -1487,7 +1484,7 @@ func (s *Scheduler) generateUpdateMessagesFromJob(ctx *armadacontext.Context, jo
 			}
 		} else if lastRun.PreemptRequested() && job.PriorityClass().Preemptible {
 			now := s.clock.Now()
-			job = job.WithQueued(false).WithFailed(true).WithUpdatedRun(lastRun.WithoutTerminal().WithFailed(true).WithPreemptedTime(&now))
+			job = job.WithQueued(false).WithFailed(true).WithUpdatedRun(lastRun.WithoutTerminal().WithRunning(false).WithFailed(true).WithPreemptedTime(&now))
 			reason := "Preempted - preemption requested via API"
 			if lastRun.PreemptReason() != nil && *lastRun.PreemptReason() != "" {
 				reason = *lastRun.PreemptReason()
@@ -1578,7 +1575,7 @@ func (s *Scheduler) expireJobsIfNecessary(ctx *armadacontext.Context, txn *jobdb
 				// tallies include the run being evaluated. evaluateRetryPolicy
 				// skips gang jobs internally, so gangs always take the
 				// terminal path below.
-				jobWithFailedRun := job.WithUpdatedRun(run.WithFailed(true))
+				jobWithFailedRun := job.WithUpdatedRun(run.WithRunning(false).WithFailed(true))
 				result, policyName, decided := s.evaluateRetryPolicy(ctx, jobWithFailedRun, leaseExpiredError, queueRetryPolicies)
 				if decided {
 					// The expiry path applies no mutations, so the verdict is
@@ -1616,7 +1613,7 @@ func (s *Scheduler) expireJobsIfNecessary(ctx *armadacontext.Context, txn *jobdb
 			}
 
 			ctx.Warnf("Cancelling job %s as it is running on lost executor %s", job.Id(), run.Executor())
-			expiredJob := job.WithQueued(false).WithFailed(true).WithUpdatedRun(run.WithFailed(true))
+			expiredJob := job.WithQueued(false).WithFailed(true).WithUpdatedRun(run.WithRunning(false).WithFailed(true))
 			s.shortJobPenalty.ReportFinishedJob(expiredJob)
 			jobsToUpdate = append(jobsToUpdate, expiredJob)
 

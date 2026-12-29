@@ -134,7 +134,7 @@ func convertIngressesAndServices(
 					serviceName = serviceConfig.Name
 					serviceNameCustomized = true
 				} else {
-					log.Warnf("Feature flag to allow customized service name %s is not enabled. "+
+					log.Warnf("Feature flag to allow customized service name %q is not enabled. "+
 						"Using generated service name %s", serviceConfig.Name, serviceName)
 				}
 			}

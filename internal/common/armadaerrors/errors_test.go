@@ -4,7 +4,9 @@ import (
 	"context"
 	goerrors "errors"
 	"fmt"
+	"net"
 	"regexp"
+	"syscall"
 	"testing"
 	"time"
 
@@ -179,9 +181,15 @@ func TestStreamServerInterceptor(t *testing.T) {
 
 func TestIsNetworkErrorRedis(t *testing.T) {
 	client := redis.NewClient(&redis.Options{
-		Addr: "localhost:637", // Assume nothing is listening on this port
+		Dialer: func(_ context.Context, network, _ string) (net.Conn, error) {
+			return nil, &net.OpError{Op: "dial", Net: network, Err: syscall.ECONNREFUSED}
+		},
+		DialerRetries: 1,
+		MaxRetries:    -1,
 	})
+	t.Cleanup(func() { assert.NoError(t, client.Close()) })
 	cmd := client.Ping(context.TODO())
+	assert.ErrorIs(t, cmd.Err(), syscall.ECONNREFUSED)
 
 	err := errors.Wrap(cmd.Err(), "foo")
 	assert.True(t, IsNetworkError(err))

@@ -1,14 +1,22 @@
 package processors
 
 import (
+	"fmt"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	v1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
+	util2 "github.com/armadaproject/armada/internal/common/util"
 
 	"github.com/armadaproject/armada/internal/executor/configuration"
 	fakecontext "github.com/armadaproject/armada/internal/executor/context/fake"
+	"github.com/armadaproject/armada/internal/executor/domain"
 	"github.com/armadaproject/armada/internal/executor/job"
 	"github.com/armadaproject/armada/internal/executor/reporter"
 	"github.com/armadaproject/armada/internal/executor/reporter/mocks"
@@ -178,6 +186,7 @@ func TestRun_RemoveRunProcessor_NoDebugWhenDisabled(t *testing.T) {
 		job.NewJobRunStateStoreWithInitialState([]*job.RunState{cancelledJobRun}),
 		eventReporter,
 		reporter.NewDebugMessageRenderer(executorContext, disabledDebugConfig()),
+		newFakeStopRecorder(),
 	)
 
 	runProcessor.Run()
@@ -199,8 +208,79 @@ func setupRemoveRunProcessorTest(
 	}
 
 	eventReporter := mocks.NewFakeEventReporter()
-	removeRunProcessor := NewRemoveRunProcessor(executorContext, jobRunState, eventReporter, reporter.NewDebugMessageRenderer(executorContext, testDebugConfig()))
+	removeRunProcessor := NewRemoveRunProcessor(executorContext, jobRunState, eventReporter, reporter.NewDebugMessageRenderer(executorContext, testDebugConfig()), newFakeStopRecorder())
 	return removeRunProcessor, executorContext, jobRunState, eventReporter
+}
+
+type fakeStopRecorder struct {
+	recordedRunIds []string
+}
+
+func newFakeStopRecorder() *fakeStopRecorder {
+	return &fakeStopRecorder{recordedRunIds: []string{}}
+}
+
+func (r *fakeStopRecorder) RecordStopRequested(pod *v1.Pod) {
+	r.recordedRunIds = append(r.recordedRunIds, util.ExtractJobRunId(pod))
+}
+
+func TestRun_RemoveRunProcessor_RecordsAPodThatItStops(t *testing.T) {
+	running := v1.ContainerStatus{Name: "main", State: v1.ContainerState{Running: &v1.ContainerStateRunning{}}}
+	tests := map[string]struct {
+		statuses          []v1.ContainerStatus
+		phase             v1.PodPhase
+		deletionRequested bool
+		expectedRecorded  bool
+	}{
+		"a pod whose app container started is recorded": {
+			statuses:         []v1.ContainerStatus{running},
+			phase:            v1.PodRunning,
+			expectedRecorded: true,
+		},
+		"a pod whose app container never started is not recorded": {
+			phase: v1.PodPending,
+		},
+		"a pod that already has a delete request is not recorded": {
+			statuses:          []v1.ContainerStatus{running},
+			phase:             v1.PodRunning,
+			deletionRequested: true,
+		},
+		"a pod that already ended is not recorded": {
+			statuses: []v1.ContainerStatus{{Name: "main", State: v1.ContainerState{Terminated: &v1.ContainerStateTerminated{ExitCode: 1}}}},
+			phase:    v1.PodFailed,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			pod := createPod()
+			pod.Status.Phase = tc.phase
+			pod.Status.ContainerStatuses = tc.statuses
+			if tc.deletionRequested {
+				pod.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+			}
+			runMeta, err := job.ExtractJobRunMeta(pod)
+			require.NoError(t, err)
+			executorContext := fakecontext.NewSyncFakeClusterContext()
+			_, err = executorContext.SubmitPod(pod, "test", []string{})
+			require.NoError(t, err)
+			recorder := newFakeStopRecorder()
+			processor := NewRemoveRunProcessor(
+				executorContext,
+				job.NewJobRunStateStoreWithInitialState([]*job.RunState{{Meta: runMeta, Phase: job.Active, CancelRequested: true}}),
+				mocks.NewFakeEventReporter(),
+				reporter.NewDebugMessageRenderer(executorContext, testDebugConfig()),
+				recorder,
+			)
+
+			processor.Run()
+
+			if tc.expectedRecorded {
+				assert.Equal(t, []string{runMeta.RunId}, recorder.recordedRunIds)
+			} else {
+				assert.Empty(t, recorder.recordedRunIds)
+			}
+		})
+	}
 }
 
 func testDebugConfig() configuration.DebugEventsConfig {
@@ -213,4 +293,60 @@ func testDebugConfig() configuration.DebugEventsConfig {
 
 func disabledDebugConfig() configuration.DebugEventsConfig {
 	return configuration.DebugEventsConfig{Enabled: false}
+}
+
+func createPod() *v1.Pod {
+	jobId := util2.NewULID()
+	return &v1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			UID:       types.UID(util2.NewULID()),
+			Name:      fmt.Sprintf("armada-%s-0", jobId),
+			Namespace: util2.NewULID(),
+			Labels: map[string]string{
+				domain.JobId:    jobId,
+				domain.JobRunId: uuid.New().String(),
+				domain.Queue:    util2.NewULID(),
+			},
+			Annotations: map[string]string{
+				domain.JobSetId: fmt.Sprintf("job-set-%s", util2.NewULID()),
+			},
+		},
+	}
+}
+
+// submitDuringPodRead is a cluster context that ends the submission of a run while the processor
+// reads the pods. The returned pod list is the one from before the submission.
+type submitDuringPodRead struct {
+	*fakecontext.SyncFakeClusterContext
+	submit func()
+}
+
+func (c *submitDuringPodRead) GetBatchPods() ([]*v1.Pod, error) {
+	pods, err := c.SyncFakeClusterContext.GetBatchPods()
+	if c.submit != nil {
+		c.submit()
+		c.submit = nil
+	}
+	return pods, err
+}
+
+// TestRun_RemoveRunProcessor_KeepsACancelledRunWhoseSubmissionEndsDuringThePodRead provokes the race
+// in which a submission ends between the read of the runs and the read of the pods.
+func TestRun_RemoveRunProcessor_KeepsACancelledRunWhoseSubmissionEndsDuringThePodRead(t *testing.T) {
+	pod := createPod()
+	runMeta, err := job.ExtractJobRunMeta(pod)
+	require.NoError(t, err)
+	jobRunState := job.NewJobRunStateStoreWithInitialState([]*job.RunState{{Meta: runMeta, Phase: job.Submitting, CancelRequested: true}})
+	clusterContext := &submitDuringPodRead{SyncFakeClusterContext: fakecontext.NewSyncFakeClusterContext()}
+	clusterContext.submit = func() {
+		_, err := clusterContext.SubmitPod(pod, "test", []string{})
+		require.NoError(t, err)
+		jobRunState.ReportSuccessfulSubmission(runMeta.RunId)
+	}
+	processor := NewRemoveRunProcessor(clusterContext, jobRunState, mocks.NewFakeEventReporter(), reporter.NewDebugMessageRenderer(clusterContext, testDebugConfig()), newFakeStopRecorder())
+
+	processor.Run()
+
+	require.NotNil(t, jobRunState.Get(runMeta.RunId), "the run keeps its cancellation, so the next pass deletes the new pod")
+	assert.Equal(t, job.SuccessfulSubmission, jobRunState.Get(runMeta.RunId).Phase)
 }

@@ -719,7 +719,7 @@ func TestMarketDrivenPreemptingQueueScheduler(t *testing.T) {
 				)
 				require.NoError(t, err)
 				sctx := context.NewSchedulingContext(
-					testfixtures.TestPool,
+					*tc.SchedulingConfig.GetPoolConfig(testfixtures.TestPool),
 					fairnessCostProvider,
 					limiter,
 					nil,

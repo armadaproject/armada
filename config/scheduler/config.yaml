@@ -65,6 +65,8 @@ grpc:
     permitWithoutStream: true
   tls:
     enabled: false
+  serverOptions:
+    maxReceiveMessageSizeBytes: 8388608 # 1024 * 1024 * 8
 # You may want to configure indexedNodeLabels and indexedTaints to speed up scheduling.
 scheduling:
   pools:

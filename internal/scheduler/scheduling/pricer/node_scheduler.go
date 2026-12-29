@@ -113,7 +113,8 @@ func (n *MinPriceNodeScheduler) getJobDetails(
 		if job == nil {
 			return nil, fmt.Errorf("job %s not found in jobDb", jobId)
 		}
-		if job.InTerminalState() {
+		// The scheduler does not preempt a job that waits for its pod to stop, so the job is not a price candidate.
+		if job.InTerminalState() || job.Stopping() {
 			continue
 		}
 		queue := job.Queue()

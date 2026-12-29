@@ -39,7 +39,7 @@ executorApiConnection:
   armadaUrl: "server:50052"
   forceNoTls: false
 client:
-  maxMessageSizeBytes: 8388608 # 1024 * 1024 * 8
+  maxMessageSizeBytes: 4194304 # 1024 * 1024 * 4
 metric:
   port: 9001
   exposeQueueUsageMetrics: false

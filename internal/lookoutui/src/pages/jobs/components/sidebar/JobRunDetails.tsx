@@ -17,6 +17,7 @@ import {
 import { ErrorBoundary } from "react-error-boundary"
 
 import { Analytics, ANALYTICS_EVENTS } from "../../../../analytics"
+import { tryFormatJson } from "../../../../common/formatJson"
 import { formatDuration, TimestampFormat } from "../../../../common/formatTime"
 import { formatJobRunState } from "../../../../common/jobsTableFormatters"
 import { SPACING } from "../../../../common/spacing"
@@ -30,6 +31,7 @@ import { useGetJobRunDebugMessage } from "../../../../services/lookout/useGetJob
 import { useGetJobRunError } from "../../../../services/lookout/useGetJobRunError"
 import { useGetJobRunSchedulerTerminationReason } from "../../../../services/lookout/useGetJobRunSchedulerTerminationReason"
 
+import { DebugInfo } from "./DebugInfo"
 import { KeyValuePairTable } from "./KeyValuePairTable"
 import { SidebarTabSubheading } from "./sidebarTabContentComponents"
 
@@ -39,8 +41,16 @@ const MarkNodeUnschedulableButtonContainer = styled("div")(({ theme }) => ({
   padding: theme.spacing(SPACING.sm),
 }))
 
+// When a run started waiting in the queue. Lookout stores no per-run requeue time, so for a run that follows another
+// this is the end of the previous run, the closest value available.
+export interface QueuedSince {
+  label: "Submitted" | "Requeued"
+  timestamp: string
+}
+
 const makeKeyValuePairsData = (
   formatIsoTimestamp: (isoTimestampString: string | undefined, format: TimestampFormat) => string,
+  queuedSince: QueuedSince | undefined,
   {
     runId,
     jobRunState,
@@ -77,6 +87,9 @@ const makeKeyValuePairsData = (
   }
   if (jobRunState) {
     d.push({ key: "State", value: formatJobRunState(jobRunState) })
+  }
+  if (queuedSince) {
+    d.push({ key: queuedSince.label, value: formatIsoTimestamp(queuedSince.timestamp, "full") })
   }
   if (leased) {
     d.push({ key: "Leased", value: formatIsoTimestamp(leased, "full") })
@@ -131,6 +144,7 @@ const makeIngressAddressEntries = (ingressAddresses?: JobRun["ingressAddresses"]
 
 export interface JobRunDetailsProps {
   run: JobRun
+  queuedSince?: QueuedSince
   runIndex: number
   defaultExpanded: boolean
   setRunError: undefined | ((runError: string) => void)
@@ -152,6 +166,7 @@ export const JobRunDetails = ({
     failureCategory,
     failureSubcategory,
   },
+  queuedSince,
   runIndex,
   defaultExpanded,
   setRunError,
@@ -186,13 +201,10 @@ export const JobRunDetails = ({
   // Ignore any errors from this call - the API returns an error if there is no scheduler termination reason, which is happy-path
   const { data: schedulerTerminationReason, status: schedulerTerminationReasonStatus } =
     useGetJobRunSchedulerTerminationReason(runId)
-  const prettyTerminationReason = useMemo(() => {
-    try {
-      return JSON.stringify(JSON.parse(schedulerTerminationReason ?? ""), undefined, 2)
-    } catch {
-      return schedulerTerminationReason ?? ""
-    }
-  }, [schedulerTerminationReason])
+  const prettyTerminationReason = useMemo(
+    () => tryFormatJson(schedulerTerminationReason ?? "") ?? schedulerTerminationReason ?? "",
+    [schedulerTerminationReason],
+  )
 
   const headingTextParts = ["Run", (runIndex + 1).toString()]
   const runIndicativeTimestamp = started || pending || leased || ""
@@ -205,7 +217,7 @@ export const JobRunDetails = ({
   const ingressAddressEntries = useMemo(() => makeIngressAddressEntries(ingressAddresses), [ingressAddresses])
 
   const tableData = useMemo(() => {
-    const baseRows = makeKeyValuePairsData(formatIsoTimestamp, {
+    const baseRows = makeKeyValuePairsData(formatIsoTimestamp, queuedSince, {
       runId,
       jobRunState,
       leased,
@@ -229,6 +241,7 @@ export const JobRunDetails = ({
     return [...baseRows, ...ingressRows]
   }, [
     formatIsoTimestamp,
+    queuedSince,
     runId,
     jobRunState,
     leased,
@@ -323,17 +336,11 @@ export const JobRunDetails = ({
               </AccordionSummary>
             </Accordion>
           )}
-          {debugMessageStatus === "success" && debugMessage && (
+          {debugMessageStatus === "success" && (debugMessage.errorString || debugMessage.debugInfo) && (
             <Accordion variant="elevation" square>
               <AccordionSummary>Debug</AccordionSummary>
               <AccordionDetails>
-                <CodeBlock
-                  code={debugMessage}
-                  language="text"
-                  downloadable={false}
-                  showLineNumbers={false}
-                  loading={false}
-                />
+                <DebugInfo debugMessage={debugMessage} formatIsoTimestamp={formatIsoTimestamp} />
               </AccordionDetails>
             </Accordion>
           )}

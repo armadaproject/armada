@@ -25,6 +25,7 @@ type Submitter interface {
 
 type SubmitService struct {
 	clusterContext           context.ClusterContext
+	runStateStore            RunStateStore
 	podDefaults              *configuration.PodDefaults
 	submissionThreadCount    int
 	fatalPodSubmissionErrors []string
@@ -32,12 +33,14 @@ type SubmitService struct {
 
 func NewSubmitter(
 	clusterContext context.ClusterContext,
+	runStateStore RunStateStore,
 	podDefaults *configuration.PodDefaults,
 	submissionThreadCount int,
 	fatalPodSubmissionErrors []string,
 ) *SubmitService {
 	return &SubmitService{
 		clusterContext:           clusterContext,
+		runStateStore:            runStateStore,
 		podDefaults:              podDefaults,
 		submissionThreadCount:    submissionThreadCount,
 		fatalPodSubmissionErrors: fatalPodSubmissionErrors,
@@ -85,6 +88,11 @@ func (submitService *SubmitService) submitWorker(wg *sync.WaitGroup, jobsToSubmi
 	defer wg.Done()
 
 	for job := range jobsToSubmitChannel {
+		// A cancellation can arrive after the cluster allocation service selects the run for submission.
+		// The mark fails for a cancelled run, so the submitter creates no pod for it.
+		if !submitService.runStateStore.MarkRunSubmitting(job.Meta.RunMeta.RunId) {
+			continue
+		}
 		jobPods := []*v1.Pod{}
 		pod, err := submitService.submitPod(job)
 		jobPods = append(jobPods, pod)
