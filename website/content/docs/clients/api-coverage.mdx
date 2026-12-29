@@ -1,0 +1,158 @@
+---
+title: 'API coverage'
+description: 'Which Armada gRPC calls each client library supports, and how.'
+---
+
+This page shows which parts of Armada's gRPC API each [client library](/docs/clients) supports. It describes the clients on the `master` branch; a published package can be behind it.
+
+## How to read the tables
+
+Each client has two layers: a hand-written client with convenience methods, and the gRPC stubs generated from Armada's `.proto` files. A call can be available in either layer, or in neither.
+
+| Value       | Meaning                                                                                                              |
+| ----------- | -------------------------------------------------------------------------------------------------------------------- |
+| ✅ Method   | The client library has a ready-made method for this call, such as `submit_jobs` in Python.                           |
+| ⚙️ Raw gRPC | No ready-made method, but the call still works: build the request yourself and send it with the generated gRPC stub. |
+| ❌ Missing  | The client has no code for this service, so you can't make the call with it.                                         |
+
+The .NET client is the generated stubs only, so it has no ✅ Method values. The Go column covers `github.com/armadaproject/armada/pkg/client` and the packages under it; the Go stubs are in `pkg/api`.
+
+## Summary
+
+Which services each client can call at all:
+
+| Service              | Python      | Go          | Java        | Scala       | .NET        | Rust        |
+| -------------------- | ----------- | ----------- | ----------- | ----------- | ----------- | ----------- |
+| `Submit`             | ✅ Method   | ✅ Method   | ✅ Method   | ✅ Method   | ⚙️ Raw gRPC | ✅ Method   |
+| `Event`              | ✅ Method   | ✅ Method   | ✅ Method   | ✅ Method   | ⚙️ Raw gRPC | ✅ Method   |
+| `Jobs`               | ✅ Method   | ⚙️ Raw gRPC | ✅ Method   | ✅ Method   | ❌ Missing  | ⚙️ Raw gRPC |
+| `QueueService`       | ✅ Method   | ✅ Method   | ✅ Method   | ✅ Method   | ⚙️ Raw gRPC | ⚙️ Raw gRPC |
+| `RetryPolicyService` | ⚙️ Raw gRPC | ✅ Method   | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC |
+| `Executor`           | ❌ Missing  | ✅ Method   | ⚙️ Raw gRPC | ❌ Missing  | ⚙️ Raw gRPC | ❌ Missing  |
+| `Node`               | ❌ Missing  | ✅ Method   | ⚙️ Raw gRPC | ❌ Missing  | ⚙️ Raw gRPC | ❌ Missing  |
+| `Binoculars`         | ✅ Method   | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ❌ Missing  | ❌ Missing  |
+| `SchedulerReporting` | ❌ Missing  | ⚙️ Raw gRPC | ❌ Missing  | ❌ Missing  | ❌ Missing  | ❌ Missing  |
+
+Here, ✅ Method means the client has a ready-made method for at least one call of the service, and ⚙️ Raw gRPC means every call needs the generated stub. The sections below list every call.
+
+## Submit
+
+Submitting jobs and acting on them.
+
+| Call               | Python    | Go          | Java        | Scala       | .NET        | Rust        |
+| ------------------ | --------- | ----------- | ----------- | ----------- | ----------- | ----------- |
+| `SubmitJobs`       | ✅ Method | ✅ Method   | ✅ Method   | ✅ Method   | ⚙️ Raw gRPC | ✅ Method   |
+| `CancelJobs`       | ✅ Method | ⚙️ Raw gRPC | ✅ Method   | ✅ Method   | ⚙️ Raw gRPC | ✅ Method   |
+| `CancelJobSet`     | ✅ Method | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ✅ Method   | ⚙️ Raw gRPC | ✅ Method   |
+| `ReprioritizeJobs` | ✅ Method | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC |
+| `PreemptJobs`      | ✅ Method | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC |
+| `Health`           | ✅ Method | ⚙️ Raw gRPC | ✅ Method   | ✅ Method   | ⚙️ Raw gRPC | ⚙️ Raw gRPC |
+
+`Submit` also has `CreateQueue`, `CreateQueues`, `UpdateQueue`, `UpdateQueues`, `DeleteQueue`, `GetQueue` and `GetQueues`. They do the same as the calls of that name in [QueueService](#queueservice), which is where this page lists them.
+
+## Event
+
+Following the events of a job set.
+
+| Call              | Python      | Go          | Java        | Scala       | .NET        | Rust        |
+| ----------------- | ----------- | ----------- | ----------- | ----------- | ----------- | ----------- |
+| `GetJobSetEvents` | ✅ Method   | ✅ Method   | ✅ Method   | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ✅ Method   |
+| `Watch`           | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ✅ Method   | ⚙️ Raw gRPC | ⚙️ Raw gRPC |
+| `Health`          | ✅ Method   | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ✅ Method   | ⚙️ Raw gRPC | ⚙️ Raw gRPC |
+
+`Watch` is deprecated: use `GetJobSetEvents`. The Scala client's `jobWatcher` method still calls `Watch`. The Rust client's `watch` method calls `GetJobSetEvents`, despite its name.
+
+## Jobs
+
+Looking up jobs.
+
+| Call                              | Python      | Go          | Java        | Scala       | .NET       | Rust        |
+| --------------------------------- | ----------- | ----------- | ----------- | ----------- | ---------- | ----------- |
+| `GetJobStatus`                    | ✅ Method   | ⚙️ Raw gRPC | ✅ Method   | ✅ Method   | ❌ Missing | ⚙️ Raw gRPC |
+| `GetJobStatusUsingExternalJobUri` | ✅ Method   | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ❌ Missing | ⚙️ Raw gRPC |
+| `GetJobDetails`                   | ✅ Method   | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ❌ Missing | ⚙️ Raw gRPC |
+| `GetJobErrors`                    | ✅ Method   | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ❌ Missing | ⚙️ Raw gRPC |
+| `GetJobRunDetails`                | ✅ Method   | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ❌ Missing | ⚙️ Raw gRPC |
+| `GetActiveQueues`                 | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ❌ Missing | ⚙️ Raw gRPC |
+
+## QueueService
+
+Managing queues, and acting on all the jobs of a queue.
+
+| Call             | Python      | Go          | Java        | Scala       | .NET        | Rust        |
+| ---------------- | ----------- | ----------- | ----------- | ----------- | ----------- | ----------- |
+| `CreateQueue`    | ✅ Method   | ✅ Method   | ⚙️ Raw gRPC | ✅ Method   | ⚙️ Raw gRPC | ⚙️ Raw gRPC |
+| `CreateQueues`   | ✅ Method   | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC |
+| `UpdateQueue`    | ✅ Method   | ✅ Method   | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC |
+| `UpdateQueues`   | ✅ Method   | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC |
+| `DeleteQueue`    | ✅ Method   | ✅ Method   | ⚙️ Raw gRPC | ✅ Method   | ⚙️ Raw gRPC | ⚙️ Raw gRPC |
+| `GetQueue`       | ✅ Method   | ✅ Method   | ✅ Method   | ✅ Method   | ⚙️ Raw gRPC | ⚙️ Raw gRPC |
+| `GetQueues`      | ✅ Method   | ✅ Method   | ✅ Method   | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC |
+| `CordonQueue`    | ⚙️ Raw gRPC | ✅ Method   | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC |
+| `UncordonQueue`  | ⚙️ Raw gRPC | ✅ Method   | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC |
+| `PreemptOnQueue` | ⚙️ Raw gRPC | ✅ Method   | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC |
+| `CancelOnQueue`  | ⚙️ Raw gRPC | ✅ Method   | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC |
+
+The Java and Scala methods call the `Submit` service's queue calls, and so do the Go methods for creating, updating, deleting and getting queues. The Scala client's `createQueue` takes only a name, and always sets the priority factor to 1.
+
+## RetryPolicyService
+
+Managing [retry policies](/docs/retry_policies).
+
+| Call                | Python      | Go        | Java        | Scala       | .NET        | Rust        |
+| ------------------- | ----------- | --------- | ----------- | ----------- | ----------- | ----------- |
+| `CreateRetryPolicy` | ⚙️ Raw gRPC | ✅ Method | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC |
+| `UpdateRetryPolicy` | ⚙️ Raw gRPC | ✅ Method | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC |
+| `DeleteRetryPolicy` | ⚙️ Raw gRPC | ✅ Method | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC |
+| `GetRetryPolicy`    | ⚙️ Raw gRPC | ✅ Method | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC |
+| `GetRetryPolicies`  | ⚙️ Raw gRPC | ✅ Method | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC |
+
+## Executor
+
+Operator calls that act on a whole executor (a cluster that runs jobs).
+
+| Call                     | Python     | Go          | Java        | Scala      | .NET        | Rust       |
+| ------------------------ | ---------- | ----------- | ----------- | ---------- | ----------- | ---------- |
+| `UpsertExecutorSettings` | ❌ Missing | ✅ Method   | ⚙️ Raw gRPC | ❌ Missing | ⚙️ Raw gRPC | ❌ Missing |
+| `DeleteExecutorSettings` | ❌ Missing | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ❌ Missing | ⚙️ Raw gRPC | ❌ Missing |
+| `PreemptOnExecutor`      | ❌ Missing | ✅ Method   | ⚙️ Raw gRPC | ❌ Missing | ⚙️ Raw gRPC | ❌ Missing |
+| `CancelOnExecutor`       | ❌ Missing | ✅ Method   | ⚙️ Raw gRPC | ❌ Missing | ⚙️ Raw gRPC | ❌ Missing |
+| `DeleteExecutor`         | ❌ Missing | ✅ Method   | ⚙️ Raw gRPC | ❌ Missing | ⚙️ Raw gRPC | ❌ Missing |
+
+The Go client reaches `UpsertExecutorSettings` through `CordonExecutor` and `UncordonExecutor`.
+
+## Node
+
+Operator calls that act on every job of a node.
+
+| Call            | Python     | Go        | Java        | Scala      | .NET        | Rust       |
+| --------------- | ---------- | --------- | ----------- | ---------- | ----------- | ---------- |
+| `PreemptOnNode` | ❌ Missing | ✅ Method | ⚙️ Raw gRPC | ❌ Missing | ⚙️ Raw gRPC | ❌ Missing |
+| `CancelOnNode`  | ❌ Missing | ✅ Method | ⚙️ Raw gRPC | ❌ Missing | ⚙️ Raw gRPC | ❌ Missing |
+
+## Binoculars
+
+Binoculars is a separate service with its own address. It reads job logs and cordons nodes.
+
+| Call     | Python    | Go          | Java        | Scala       | .NET       | Rust       |
+| -------- | --------- | ----------- | ----------- | ----------- | ---------- | ---------- |
+| `Logs`   | ✅ Method | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ❌ Missing | ❌ Missing |
+| `Cordon` | ✅ Method | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ⚙️ Raw gRPC | ❌ Missing | ❌ Missing |
+
+In Python, read logs with `JobLogClient` from `armada_client.log_client`. `Cordon` is only on `BinocularsClient` in `armada_client.internal.binoculars_client`.
+
+## SchedulerReporting
+
+Reports on why the scheduler did or didn't schedule a job or a queue.
+
+| Call                  | Python     | Go          | Java       | Scala      | .NET       | Rust       |
+| --------------------- | ---------- | ----------- | ---------- | ---------- | ---------- | ---------- |
+| `GetSchedulingReport` | ❌ Missing | ⚙️ Raw gRPC | ❌ Missing | ❌ Missing | ❌ Missing | ❌ Missing |
+| `GetQueueReport`      | ❌ Missing | ⚙️ Raw gRPC | ❌ Missing | ❌ Missing | ❌ Missing | ❌ Missing |
+| `GetJobReport`        | ❌ Missing | ⚙️ Raw gRPC | ❌ Missing | ❌ Missing | ❌ Missing | ❌ Missing |
+
+`armadactl` makes these calls with `armadactl get scheduling-report`, `get queue-report` and `get job-report`.
+
+## Keeping this page up to date
+
+When you add a call to a `.proto` file in `pkg/api`, or a method to a client, update the tables here in the same pull request.

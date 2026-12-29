@@ -151,6 +151,8 @@ We'd love your contributions — code, docs, bug reports, or ideas. All are welc
 | Quickstart | [armadaproject.io/getting-started](https://armadaproject.io/getting-started) |
 | Architecture | [armadaproject.io/docs/architecture](https://armadaproject.io/docs/architecture) |
 | API reference | [armadaproject.io/docs/api](https://armadaproject.io/docs/api) |
+| Client libraries | [armadaproject.io/docs/clients](https://armadaproject.io/docs/clients) |
+| Client API coverage | [armadaproject.io/docs/clients/api-coverage](https://armadaproject.io/docs/clients/api-coverage) |
 | Developer guide | [armadaproject.io/docs/developer-guide](https://armadaproject.io/docs/developer-guide) |
 | Release notes | [github.com/armadaproject/armada/releases](https://github.com/armadaproject/armada/releases) |
 
@@ -266,6 +268,7 @@ For documentation, see the following:
 - [Development guide](https://armadaproject.io/docs/developer-guide)
 - [Release notes/Version history](https://github.com/armadaproject/armada/releases)
 - [API Documentation](https://armadaproject.io/docs/api)
+- [Client libraries](https://armadaproject.io/docs/clients) and their [API coverage](https://armadaproject.io/docs/clients/api-coverage)
 
 We expect readers of the documentation to have a basic understanding of Docker and Kubernetes; see, e.g., the following links:
 
