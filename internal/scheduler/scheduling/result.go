@@ -27,6 +27,36 @@ type QueueStats struct {
 	Time                             time.Duration
 }
 
+const QueueMaxLookbackTerminationReason = "queue max lookback exceeded"
+
+type QueueSchedulingTerminationReason string
+
+const (
+	QueueSchedulingTerminationReasonCompleted    QueueSchedulingTerminationReason = "completed"
+	QueueSchedulingTerminationReasonRateLimit    QueueSchedulingTerminationReason = "rate_limit"
+	QueueSchedulingTerminationReasonSoftTimeout  QueueSchedulingTerminationReason = "soft_timeout"
+	QueueSchedulingTerminationReasonMaxResources QueueSchedulingTerminationReason = "max_resources"
+	QueueSchedulingTerminationReasonCordoned     QueueSchedulingTerminationReason = "cordoned"
+	QueueSchedulingTerminationReasonMaxLookback  QueueSchedulingTerminationReason = "max_lookback"
+)
+
+func QueueSchedulingTerminationReasonFromString(reason string) QueueSchedulingTerminationReason {
+	switch reason {
+	case constraints.GlobalRateLimitExceededUnschedulableReason, constraints.QueueRateLimitExceededUnschedulableReason:
+		return QueueSchedulingTerminationReasonRateLimit
+	case constraints.GlobalNewJobSchedulingDurationExceededUnschedulableReason, constraints.QueueNewJobSchedulingDurationExceededUnschedulableReason:
+		return QueueSchedulingTerminationReasonSoftTimeout
+	case constraints.MaximumResourcesScheduledUnschedulableReason:
+		return QueueSchedulingTerminationReasonMaxResources
+	case constraints.QueueCordonedUnschedulableReason:
+		return QueueSchedulingTerminationReasonCordoned
+	case QueueMaxLookbackTerminationReason:
+		return QueueSchedulingTerminationReasonMaxLookback
+	default:
+		return QueueSchedulingTerminationReasonCompleted
+	}
+}
+
 type PoolSchedulingTerminationReason string
 
 const (

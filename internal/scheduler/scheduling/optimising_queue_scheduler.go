@@ -217,7 +217,7 @@ func (q *OptimisingQueueScheduler) createCandidateGangIterator(
 
 	gangIteratorsByQueue := make(map[string]*QueuedGangIterator, len(jobIteratorByQueue))
 	for queue, it := range jobIteratorByQueue {
-		gangIteratorsByQueue[queue] = NewQueuedGangIterator(sctx, it, q.maxQueueLookBack, true)
+		gangIteratorsByQueue[queue] = NewQueuedGangIterator(sctx, queue, it, q.maxQueueLookBack, true)
 	}
 
 	candidateGangIterator, err := NewCostBasedCandidateGangIterator(sctx.Pool, sctx, sctx.FairnessCostProvider, gangIteratorsByQueue, false, q.prioritiseLargerJobs, false)

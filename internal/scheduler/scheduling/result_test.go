@@ -30,3 +30,20 @@ func TestPoolSchedulingResult_GetDuration(t *testing.T) {
 	noTime := PoolSchedulingResult{}
 	assert.True(t, noTime.GetDuration() == 0)
 }
+
+func TestQueueSchedulingTerminationReasonFromString(t *testing.T) {
+	tests := map[string]QueueSchedulingTerminationReason{
+		"":                                      QueueSchedulingTerminationReasonCompleted,
+		"no remaining candidate jobs":           QueueSchedulingTerminationReasonCompleted,
+		"queue scheduling rate limit exceeded":  QueueSchedulingTerminationReasonRateLimit,
+		"global scheduling rate limit exceeded": QueueSchedulingTerminationReasonRateLimit,
+		"queue new job scheduling duration exceeded":  QueueSchedulingTerminationReasonSoftTimeout,
+		"global new job scheduling duration exceeded": QueueSchedulingTerminationReasonSoftTimeout,
+		"maximum resources scheduled":                 QueueSchedulingTerminationReasonMaxResources,
+		"queue cordoned":                              QueueSchedulingTerminationReasonCordoned,
+		QueueMaxLookbackTerminationReason:             QueueSchedulingTerminationReasonMaxLookback,
+	}
+	for reason, expected := range tests {
+		assert.Equal(t, expected, QueueSchedulingTerminationReasonFromString(reason), reason)
+	}
+}

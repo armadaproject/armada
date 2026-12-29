@@ -141,6 +141,12 @@ func (sctx *SchedulingContext) ClearUnfeasibleSchedulingKeys() {
 	sctx.UnfeasibleSchedulingKeys = make(map[internaltypes.SchedulingKey]*JobSchedulingContext)
 }
 
+func (sctx *SchedulingContext) SetQueueTerminationReason(reason string) {
+	for _, qctx := range sctx.QueueSchedulingContexts {
+		qctx.SetTerminationReason(reason)
+	}
+}
+
 func (sctx *SchedulingContext) GetSpotPrice() float64 {
 	if sctx.SpotPrice == nil {
 		return 0

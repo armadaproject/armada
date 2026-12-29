@@ -271,6 +271,9 @@ func (sch *PreemptingQueueScheduler) Schedule(ctx *armadacontext.Context) (*Sche
 	schedulercontext.PrintJobSummary(ctx, "Scheduling new jobs;", scheduledJobs)
 	// TODO: Show failed jobs.
 
+	// Fill queues that never hit a limit once, after all scheduling passes are done.
+	sch.schedulingContext.SetQueueTerminationReason(noRemainingCandidateJobsTerminationReason)
+
 	schedulingStats := &SchedulingInformation{
 		StatsPerQueue:                schedulerResult.AdditionalSchedulingInfo.StatsPerQueue,
 		LoopNumber:                   schedulerResult.AdditionalSchedulingInfo.LoopNumber,
@@ -590,6 +593,7 @@ func (sch *PreemptingQueueScheduler) addEvictedJobsToNodeDb(_ *armadacontext.Con
 	for _, qctx := range sch.schedulingContext.QueueSchedulingContexts {
 		gangItByQueue[qctx.Queue] = NewQueuedGangIterator(
 			sch.schedulingContext,
+			qctx.Queue,
 			inMemoryJobRepo.GetJobIterator(qctx.Queue),
 			0,
 			false,

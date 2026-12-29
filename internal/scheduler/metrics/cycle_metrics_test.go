@@ -101,6 +101,9 @@ func TestReportStateTransitions(t *testing.T) {
 
 	fairnessError := testutil.ToFloat64(m.latestCycleMetrics.Load().fairnessError.WithLabelValues("pool1"))
 	assert.InDelta(t, 0.05, fairnessError, epsilon, "fairnessError")
+
+	queueOutcome := testutil.ToFloat64(m.queueSchedulingOutcome.WithLabelValues("pool1", "queue1", SchedulingOutcomeSuccess, string(scheduling.QueueSchedulingTerminationReasonCompleted)))
+	assert.Equal(t, 1.0, queueOutcome, "queue scheduling outcome should be reported once per queue per round")
 }
 
 func TestReportQueueHierarchyShares(t *testing.T) {
