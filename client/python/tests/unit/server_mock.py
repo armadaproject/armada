@@ -164,6 +164,17 @@ class QueryAPIService(job_pb2_grpc.JobsServicer):
             }
         )
 
+    def ListJobs(self, request, context):
+        return job_pb2.ListJobsResponse(
+            jobs=[job_pb2.JobSummary(job_id="job-1", queue="test_queue")]
+        )
+
+    def GetJob(self, request, context):
+        return job_pb2.GetJobResponse(
+            job=job_pb2.JobSummary(job_id=request.job_id, queue="test_queue"),
+            details=job_pb2.JobDetails(job_id=request.job_id, queue="test_queue"),
+        )
+
 
 class BinocularsService(binoculars_pb2_grpc.BinocularsServicer):
     def Logs(self, request, context):

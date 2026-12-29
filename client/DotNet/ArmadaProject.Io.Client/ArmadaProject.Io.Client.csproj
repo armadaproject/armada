@@ -24,7 +24,7 @@
 
   <ItemGroup>
     <Protobuf Include="&#xA;        ../../../proto/k8s.io/apimachinery/pkg/api/resource/generated.proto;&#xA;        ../../../proto/k8s.io/apimachinery/pkg/apis/meta/v1/generated.proto;&#xA;        ../../../proto/k8s.io/apimachinery/pkg/runtime/generated.proto;&#xA;        ../../../proto/k8s.io/apimachinery/pkg/runtime/schema/generated.proto;&#xA;        ../../../proto/k8s.io/apimachinery/pkg/util/intstr/generated.proto;&#xA;        ../../../proto/k8s.io/api/networking/v1/generated.proto;&#xA;        ../../../proto/k8s.io/api/core/v1/generated.proto;&#xA;        ../../../proto/github.com/gogo/protobuf/gogoproto/gogo.proto;&#xA;        ../../../proto/google/api/*.proto&#xA;      " ProtoRoot="../../../proto/" GrpcServices="None" />
-    <Protobuf Include="../../../pkg/api/*.proto" Exclude="../../../pkg/api/job.proto" AdditionalProtocArguments="--proto_path=../../../proto" ProtoRoot="../../../" GrpcServices="Client" />
+    <Protobuf Include="../../../pkg/api/*.proto" AdditionalProtocArguments="--proto_path=../../../proto" ProtoRoot="../../../" GrpcServices="Client" />
   </ItemGroup>
 
 </Project>

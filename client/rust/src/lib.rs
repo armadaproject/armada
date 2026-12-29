@@ -185,8 +185,9 @@ pub mod error;
 
 // Convenience re-exports for the public API surface
 pub use api::{
-    CancellationResult, EventMessage, EventStreamMessage, JobCancelRequest, JobSetCancelRequest,
-    JobSetFilter, JobState, JobSubmitRequest, JobSubmitRequestItem, JobSubmitResponse,
+    CancellationResult, EventMessage, EventStreamMessage, GetJobRequest, GetJobResponse,
+    JobCancelRequest, JobSetCancelRequest, JobSetFilter, JobState, JobSubmitRequest,
+    JobSubmitRequestItem, JobSubmitResponse, JobSummary, ListJobsRequest, ListJobsResponse,
 };
 pub use auth::{BasicAuthProvider, StaticTokenProvider, TokenProvider};
 pub use builder::JobRequestItemBuilder;

@@ -351,3 +351,18 @@ async def test_job_run_details(aio_client):
     assert run_details["run-1"].state == JobRunState.RUN_STATE_RUNNING
     assert run_details["run-1"].run_id == "run-1"
     assert run_details["run-1"].cluster == "test_cluster"
+
+
+@pytest.mark.asyncio
+async def test_list_jobs(aio_client):
+    response = await aio_client.list_jobs(take=10)
+    assert [job.job_id for job in response.jobs] == ["job-1"]
+    assert response.jobs[0].queue == "test_queue"
+
+
+@pytest.mark.asyncio
+async def test_get_job(aio_client):
+    response = await aio_client.get_job("job-1")
+    assert response.job.job_id == "job-1"
+    assert response.details.job_id == "job-1"
+    assert response.details.queue == "test_queue"

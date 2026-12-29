@@ -321,3 +321,16 @@ def test_job_run_details():
     assert run_details["run-1"].state == JobRunState.RUN_STATE_RUNNING
     assert run_details["run-1"].run_id == "run-1"
     assert run_details["run-1"].cluster == "test_cluster"
+
+
+def test_list_jobs():
+    jobs = tester.list_jobs(take=10).jobs
+    assert [job.job_id for job in jobs] == ["job-1"]
+    assert jobs[0].queue == "test_queue"
+
+
+def test_get_job():
+    response = tester.get_job("job-1")
+    assert response.job.job_id == "job-1"
+    assert response.details.job_id == "job-1"
+    assert response.details.queue == "test_queue"
