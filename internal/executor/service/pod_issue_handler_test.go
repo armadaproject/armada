@@ -316,39 +316,32 @@ func TestPodIssueService_DetectAndRegisterFailedPodIssue(t *testing.T) {
 		issueAlreadyExists       bool
 		shouldErrorGettingEvents bool
 		expectIssueAdded         bool
-		expectError              bool
 	}{
 		"FailedPodWithIssue": {
 			pod:              failedPodWithRetryableIssue,
 			expectIssueAdded: true,
-			expectError:      false,
 		},
 		"FailedPodWithoutIssue": {
 			pod:              failedPodWithNonRetryableIssue,
 			expectIssueAdded: false,
-			expectError:      false,
 		},
 		"FailedPodWithIssue_IssueAlreadyRegistered": {
 			pod:                failedPodWithRetryableIssue,
 			issueAlreadyExists: true,
 			expectIssueAdded:   false,
-			expectError:        false,
 		},
 		"FailedPodWithIssue_EventErrors_StillDetectsFromPodStatus": {
 			pod:                      failedPodWithRetryableIssue,
 			shouldErrorGettingEvents: true,
 			expectIssueAdded:         true,
-			expectError:              false,
 		},
 		"UnmanagedPod": {
 			pod:              &v1.Pod{},
 			expectIssueAdded: false,
-			expectError:      false,
 		},
 		"RunningPod": {
 			pod:              makeRunningPod(),
 			expectIssueAdded: false,
-			expectError:      false,
 		},
 	}
 
@@ -371,11 +364,7 @@ func TestPodIssueService_DetectAndRegisterFailedPodIssue(t *testing.T) {
 			issueAdded, err := podIssueService.DetectAndRegisterFailedPodIssue(newFailedPod(podIssueService.clusterContext, podIssueService.classifier, tc.pod))
 
 			assert.Equal(t, tc.expectIssueAdded, issueAdded)
-			if tc.expectError {
-				assert.Error(t, err)
-			} else {
-				assert.NoError(t, err)
-			}
+			assert.NoError(t, err)
 		})
 	}
 }

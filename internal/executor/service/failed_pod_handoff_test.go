@@ -75,6 +75,8 @@ func TestJobStateReporter_FailedPodDeleteActionHandoff(t *testing.T) {
 		require.Empty(t, events.GetReceivedEvents(), "an owned, still visible pod must not report failure")
 	}
 
+	assert.Equal(t, 1, cluster.podEventReads, "the reporter and the issue handler must share one read of the pod events")
+
 	// Later cluster observation sees the pod gone. Its events are no longer available;
 	// the terminal report must retain the classification captured at registration.
 	cluster.DeletePods([]*v1.Pod{pod})
@@ -106,6 +108,12 @@ func TestJobStateReporter_FailedPodDeleteActionHandoff(t *testing.T) {
 type deferredDeleteClusterContext struct {
 	*fakecontext.SyncFakeClusterContext
 	deleteRequests []*v1.Pod
+	podEventReads  int
+}
+
+func (c *deferredDeleteClusterContext) GetPodEvents(pod *v1.Pod) ([]*v1.Event, error) {
+	c.podEventReads++
+	return c.SyncFakeClusterContext.GetPodEvents(pod)
 }
 
 func (c *deferredDeleteClusterContext) DeletePodWithCondition(pod *v1.Pod, condition func(*v1.Pod) bool, pessimistic bool) error {
