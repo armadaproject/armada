@@ -26,6 +26,8 @@ import (
 
 const disallowedResourceRequested = "job requests disallowed resource and therefore cannot be scheduled"
 
+const notEligibleForCrossPoolScheduling = "node belongs to another pool and job is not eligible for cross-pool scheduling"
+
 // Names of the memdb tables and their indexes.
 const (
 	NodesTable       = "nodes"
@@ -192,12 +194,7 @@ type NodeDb struct {
 
 	defaultTolerations []v1.Toleration
 
-	// pool is the pool this NodeDb is scheduling for.
-	// When set (non-empty), jobs whose run pool differs from it (cross-pool "away" jobs)
-	// are accounted at CrossPoolPriority so any home job can urgency-preempt them ahead of home jobs.
-	// Empty string disables cross-pool detection (all jobs treated as home)
-	//  - Callers leave it unset to fall back to the legacy behaviour (see DisablePreemptCrossPoolJobsFirst config).
-	pool string
+	crossPoolScheduling CrossPoolScheduling
 }
 
 func NewNodeDb(
@@ -275,14 +272,6 @@ func NewNodeDb(
 	}
 
 	return &nodeDb, nil
-}
-
-func (nodeDb *NodeDb) SetPool(pool string) {
-	nodeDb.pool = pool
-}
-
-func (nodeDb *NodeDb) GetPool() string {
-	return nodeDb.pool
 }
 
 func makeIndexedResourceResolution(indexedResourceTypes []configuration.ResourceType, resourceListFactory *internaltypes.ResourceListFactory) ([]int64, error) {
@@ -398,6 +387,54 @@ type SchedulingOptions struct {
 	// UrgencyBeforeFairsharePreemption tries urgency-based preemption before fair-share preemption.
 	// Must be set before nodes are inserted, as it decides whether they are added to the urgency index.
 	UrgencyBeforeFairsharePreemption bool
+	// CrossPoolScheduling must be set before nodes are inserted, as it decides the priority jobs are bound to nodes at.
+	CrossPoolScheduling CrossPoolScheduling
+}
+
+// CrossPoolScheduling describes how a NodeDb treats the nodes and job runs of pools other than its own (cross-pool).
+// The zero value has no cross-pool behaviour: any job may be placed on any node, and no job is bound at CrossPoolPriority.
+type CrossPoolScheduling struct {
+	// Pool is the pool this NodeDb is scheduling for; nodes and job runs of any other pool are cross-pool.
+	Pool string
+	// PreemptCrossPoolJobsFirst binds cross-pool jobs at CrossPoolPriority, so any home job can urgency-preempt them first.
+	PreemptCrossPoolJobsFirst bool
+	// Eligibility restricts which jobs may be placed on cross-pool nodes. If nil, any job may (deprecated awayPools).
+	Eligibility *CrossPoolEligibility
+}
+
+// CrossPoolEligibility determines which jobs may be placed on cross-pool nodes.
+type CrossPoolEligibility struct {
+	// Rules match the eligible jobs; a job is eligible if it matches any rule.
+	Rules []configuration.CrossPoolSchedulingEligibilityRule
+	// Tolerations are added to eligible jobs, so they can be placed on (tainted) cross-pool nodes.
+	Tolerations []v1.Toleration
+}
+
+// PlacementAllowed reports whether job may be placed on a node of nodePool.
+func (c CrossPoolScheduling) PlacementAllowed(nodePool string, job *jobdb.Job) bool {
+	return nodePool == c.Pool || c.Eligibility == nil || c.Eligibility.matches(job)
+}
+
+// TolerationsFor returns the tolerations to add to job.
+func (c CrossPoolScheduling) TolerationsFor(job *jobdb.Job) []v1.Toleration {
+	if c.Eligibility == nil || !c.Eligibility.matches(job) {
+		return nil
+	}
+	return c.Eligibility.Tolerations
+}
+
+// BindsAtCrossPoolPriority reports whether job is a cross-pool job to be bound at CrossPoolPriority.
+func (c CrossPoolScheduling) BindsAtCrossPoolPriority(job *jobdb.Job) bool {
+	return c.PreemptCrossPoolJobsFirst && !context.IsHomeJob(job, c.Pool)
+}
+
+func (e *CrossPoolEligibility) matches(job *jobdb.Job) bool {
+	for _, rule := range e.Rules {
+		if rule.PriorityClass == job.PriorityClassName() {
+			return true
+		}
+	}
+	return false
 }
 
 func (nodeDb *NodeDb) ConfigureScheduling(opts SchedulingOptions) {
@@ -409,6 +446,7 @@ func (nodeDb *NodeDb) ConfigureScheduling(opts SchedulingOptions) {
 	nodeDb.disallowedJobResources = opts.DisallowedJobResources
 	nodeDb.defaultTolerations = opts.DefaultTolerations
 	nodeDb.urgencyBeforeFairsharePreemption = opts.UrgencyBeforeFairsharePreemption
+	nodeDb.crossPoolScheduling = opts.CrossPoolScheduling
 }
 
 func (nodeDb *NodeDb) GetNodes() ([]*internaltypes.Node, error) {
@@ -577,12 +615,7 @@ func (nodeDb *NodeDb) SelectNodeForJobWithTxn(txn *memdb.Txn, jctx *context.JobS
 		NumExcludedNodesByReason: make(map[string]int),
 	}
 	originalNumberOfTolerations := len(jctx.AdditionalTolerations)
-	if needed := len(nodeDb.defaultTolerations); cap(jctx.AdditionalTolerations)-len(jctx.AdditionalTolerations) < needed {
-		grown := make([]v1.Toleration, len(jctx.AdditionalTolerations), len(jctx.AdditionalTolerations)+needed)
-		copy(grown, jctx.AdditionalTolerations)
-		jctx.AdditionalTolerations = grown
-	}
-	jctx.AdditionalTolerations = append(jctx.AdditionalTolerations, nodeDb.defaultTolerations...)
+	jctx.AdditionalTolerations = append(jctx.AdditionalTolerations, nodeDb.TolerationsForJob(jctx.Job)...)
 	jctx.PodSchedulingContext = pctx
 
 	// For pods that failed to schedule, add an exclusion reason for implicitly excluded nodes.
@@ -649,6 +682,17 @@ func (nodeDb *NodeDb) SelectNodeForJobWithTxn(txn *memdb.Txn, jctx *context.JobS
 	}
 
 	return nil, nil, nil
+}
+
+// CrossPoolPlacementAllowed reports whether job may be placed on a node of nodePool.
+func (nodeDb *NodeDb) CrossPoolPlacementAllowed(nodePool string, job *jobdb.Job) bool {
+	return nodeDb.crossPoolScheduling.PlacementAllowed(nodePool, job)
+}
+
+// TolerationsForJob returns, as a new slice, the tolerations NodeDb adds to job wherever it is placed:
+// the default tolerations, then any cross-pool tolerations.
+func (nodeDb *NodeDb) TolerationsForJob(job *jobdb.Job) []v1.Toleration {
+	return slices.Concatenate(nodeDb.defaultTolerations, nodeDb.crossPoolScheduling.TolerationsFor(job))
 }
 
 func matchesCondition(conditions []types.AwayNodeTypeCondition, jobResources internaltypes.ResourceList) bool {
@@ -968,6 +1012,12 @@ func (nodeDb *NodeDb) selectNodeForPodWithItAtPriority(
 			return nil, nil
 		}
 
+		// Node types already exclude other pools' nodes for non-eligible jobs; this covers the assigned-node path.
+		if !nodeDb.CrossPoolPlacementAllowed(node.GetPool(), jctx.Job) {
+			jctx.PodSchedulingContext.NumExcludedNodesByReason[notEligibleForCrossPoolScheduling] += 1
+			continue
+		}
+
 		var matches bool
 		var reason PodRequirementsNotMetReason
 		var err error
@@ -1071,6 +1121,10 @@ func (nodeDb *NodeDb) selectNodeForJobWithFairPreemption(txn *memdb.Txn, jctx *c
 				staticRequirementsNotMet: false,
 				evictedJobs:              []*EvictedJobSchedulingContext{},
 			}
+			if !nodeDb.CrossPoolPlacementAllowed(nodeFromDb.GetPool(), jctx.Job) {
+				node.staticRequirementsNotMet = true
+				pctx.NumExcludedNodesByReason[notEligibleForCrossPoolScheduling] += 1
+			}
 
 			nodesById[nodeId] = node
 		}
@@ -1162,10 +1216,9 @@ func (nodeDb *NodeDb) BindJobToNode(node *internaltypes.Node, job *jobdb.Job, pr
 
 // BindJobToNode returns a copy of node with job bound to it.
 func (nodeDb *NodeDb) bindJobToNodeInPlace(node *internaltypes.Node, job *jobdb.Job, priority int32) error {
-	if nodeDb.pool != "" && !context.IsHomeJob(job, nodeDb.pool) {
-		// Cross-pool ("away") jobs are accounted at CrossPoolPriority so any home job can
+	if nodeDb.crossPoolScheduling.BindsAtCrossPoolPriority(job) {
+		// Cross-pool jobs are accounted at CrossPoolPriority so any home job can
 		// urgency-preempt them first, regardless of their configured away priority.
-		// A cross-pool NodeDb leaves pool unset to opt out of this (legacy behaviour).
 		priority = internaltypes.CrossPoolPriority
 	}
 	err := node.AddJob(job, priorityCutoffFor(job, priority))
@@ -1228,6 +1281,10 @@ func (nodeDb *NodeDb) NodeTypesMatchingJob(jctx *context.JobSchedulingContext) (
 	matchingNodeTypeIds := make([]uint64, 0, len(nodeDb.nodeTypes))
 	numExcludedNodesByReason := make(map[string]int)
 	for _, nodeType := range nodeDb.nodeTypes {
+		if !nodeDb.CrossPoolPlacementAllowed(nodeType.GetPool(), jctx.Job) {
+			numExcludedNodesByReason[notEligibleForCrossPoolScheduling] += nodeDb.numNodesByNodeType[nodeType.GetId()]
+			continue
+		}
 		matches, reason := NodeTypeJobRequirementsMet(nodeType, jctx)
 		if matches {
 			matchingNodeTypeIds = append(matchingNodeTypeIds, nodeType.GetId())
@@ -1414,6 +1471,7 @@ func (nodeDb *NodeDb) nodeDbKey(out []byte, nodeTypeId uint64, allocatable inter
 // cutoffJob is the subset of a job needed to determine its priority cutoff.
 type cutoffJob interface {
 	PriorityClass() types.PriorityClass
+	Stopping() bool
 }
 
 // nonPreemptibleCutoff is a sentinel value (not a real priority) passed to the
@@ -1427,7 +1485,9 @@ const nonPreemptibleCutoff = math.MaxInt32
 // already saturated by non-preemptible incumbents, since both the rebalance and
 // oversubscribed evictors refuse to evict non-preemptible jobs.
 func priorityCutoffFor(job cutoffJob, scheduledPriority int32) int32 {
-	if job.PriorityClass().Preemptible {
+	// The scheduler does not preempt a job again while it waits for its pod to stop. The job holds
+	// its resources at every priority until the pod stops.
+	if job.PriorityClass().Preemptible && !job.Stopping() {
 		return scheduledPriority
 	}
 	return nonPreemptibleCutoff

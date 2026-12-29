@@ -224,6 +224,11 @@ func Proto() {
 	mg.Deps(protoGenerate)
 }
 
+// CheckProto regenerates the Go protos and builds the .NET client.
+func CheckProto() {
+	mg.Deps(Proto, Dotnet)
+}
+
 // Ensures the Protobuf dependencies are installed.
 func BootstrapProto() {
 	mg.Deps(protocCheck)

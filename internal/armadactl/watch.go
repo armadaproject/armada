@@ -27,18 +27,7 @@ func (a *App) Watch(queue string, jobSetId string, raw bool, exitOnInactive bool
 					fmt.Fprintf(a.Out, "%s %s\n", reflect.TypeOf(event), string(data))
 				}
 			} else {
-				switch event2 := event.(type) {
-				case *api.JobUtilisationEvent:
-					// no print
-				case *api.JobFailedEvent:
-					a.printSummary(state, event)
-					fmt.Fprintf(a.Out, "Job failed: %s\n", event2.Reason)
-					if hint := kubectlLogsHint(event2, state.GetJobInfo(event2.JobId)); hint != "" {
-						fmt.Fprintf(a.Out, "To see the logs, try '%s --tail=50'\n", hint)
-					}
-				default:
-					a.printSummary(state, event)
-				}
+				a.printEvent(state, event)
 			}
 			if exitOnInactive && state.GetNumberOfJobs() == state.GetNumberOfFinishedJobs() {
 				return true
@@ -47,6 +36,24 @@ func (a *App) Watch(queue string, jobSetId string, raw bool, exitOnInactive bool
 		})
 		return nil
 	})
+}
+
+func (a *App) printEvent(state *domain.WatchContext, event api.Event) {
+	switch event2 := event.(type) {
+	case *api.JobUtilisationEvent:
+		// no print
+	case *api.JobFailedEvent:
+		a.printSummary(state, event)
+		fmt.Fprintf(a.Out, "Job failed: %s\n", event2.Reason)
+		if hint := kubectlLogsHint(event2, state.GetJobInfo(event2.JobId)); hint != "" {
+			fmt.Fprintf(a.Out, "To see the logs, try '%s --tail=50'\n", hint)
+		}
+	case *api.JobPreemptedEvent:
+		a.printSummary(state, event)
+		fmt.Fprintf(a.Out, "Job preempted: %s\n", event2.Reason)
+	default:
+		a.printSummary(state, event)
+	}
 }
 
 func (a *App) printSummary(state *domain.WatchContext, e api.Event) {

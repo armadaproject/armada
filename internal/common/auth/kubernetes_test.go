@@ -12,9 +12,11 @@ import (
 	grpc_metadata "github.com/grpc-ecosystem/go-grpc-middleware/v2/metadata"
 	"github.com/patrickmn/go-cache"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	authv1 "k8s.io/api/authentication/v1"
 	clock "k8s.io/utils/clock/testing"
 
+	"github.com/armadaproject/armada/internal/common/armadaerrors"
 	"github.com/armadaproject/armada/internal/common/auth/configuration"
 )
 
@@ -96,9 +98,13 @@ func TestGetClusterURL(t *testing.T) {
 type MockTokenReviewer struct {
 	Authenticated bool
 	Username      string
+	Err           error
 }
 
 func (reviewer *MockTokenReviewer) ReviewToken(ctx context.Context, clusterUrl string, token string, ca []byte) (*authv1.TokenReview, error) {
+	if reviewer.Err != nil {
+		return nil, reviewer.Err
+	}
 	return &authv1.TokenReview{
 		Status: authv1.TokenReviewStatus{
 			Authenticated: reviewer.Authenticated,
@@ -162,4 +168,34 @@ func TestAuthenticateKubernetes(t *testing.T) {
 	expected := NewStaticPrincipal(testName, KubernetesAuthServiceName, []string{testName})
 	assert.NoError(t, err)
 	assert.Equal(t, expected, principal)
+}
+
+func TestAuthenticateKubernetesHidesInternalErrors(t *testing.T) {
+	tempdir := t.TempDir()
+	assert.NoError(t, os.WriteFile(filepath.Join(tempdir, testKid), []byte(testUrl), 0o600))
+	emptyDir := t.TempDir()
+
+	unreachable := createTestAuthService(tempdir+"/", true, testName, testTokenIss)
+	unreachable.TokenReviewer = &MockTokenReviewer{Err: fmt.Errorf("Post \"%s/apis\": dial tcp: connection refused", testUrl)}
+
+	for name, c := range map[string]struct {
+		service KubernetesNativeAuthService
+		token   string
+		hidden  string
+	}{
+		"not a JWT":          {createTestAuthService(tempdir+"/", true, testName, testTokenIss), "not-a-jwt", "3 parts"},
+		"no expiry":          {createTestAuthService(tempdir+"/", true, testName, testTokenIss), testTokenNoExp, "expiry"},
+		"no mapping for kid": {createTestAuthService(emptyDir+"/", true, testName, testTokenIss), testToken, emptyDir},
+		"review failed":      {unreachable, testToken, testUrl},
+		"review rejected":    {createTestAuthService(tempdir+"/", false, testName, testTokenIss), testToken, "TokenReview"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			principal, err := c.service.Authenticate(context.Background(), createKubernetesAuthPayload(c.token, testCA))
+			assert.Nil(t, principal)
+			var invalid *armadaerrors.ErrInvalidCredentials
+			require.ErrorAs(t, err, &invalid)
+			assert.Equal(t, invalidTokenMessage, invalid.Message)
+			assert.NotContains(t, err.Error(), c.hidden)
+		})
+	}
 }

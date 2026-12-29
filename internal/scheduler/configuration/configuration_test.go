@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	commonconfig "github.com/armadaproject/armada/internal/common/config"
@@ -227,7 +228,40 @@ pools:
 			require.Len(t, sc.Pools, 1)
 			assert.Equal(t, "home", sc.Pools[0].Name)
 			assert.Equal(t, expected, sc.Pools[0].AwayPools)
-			assert.Equal(t, []string{"poolA", "poolB"}, sc.Pools[0].AwayPoolNames())
+			assert.Equal(t, []string{"poolA", "poolB"}, sc.Pools[0].GetCrossPoolSchedulingPools())
 		})
 	}
+}
+
+func TestCrossPoolSchedulingDecoding(t *testing.T) {
+	yamlConfig := `
+pools:
+  - name: cpu
+    crossPoolScheduling:
+      pools:
+        - l4
+        - gpu
+      tolerations:
+        - key: example.com/l4
+          operator: Exists
+          effect: NoSchedule
+      eligibility:
+        - priorityClass: armada-preemptible
+        - priorityClass: armada-resilient
+`
+	v := viper.NewWithOptions(viper.KeyDelimiter("::"))
+	v.SetConfigType("yaml")
+	require.NoError(t, v.ReadConfig(bytes.NewBufferString(yamlConfig)))
+
+	var sc SchedulingConfig
+	require.NoError(t, v.Unmarshal(&sc, commonconfig.CustomHooks...))
+
+	require.Len(t, sc.Pools, 1)
+	pool := sc.Pools[0]
+	assert.Equal(t, []string{"l4", "gpu"}, pool.GetCrossPoolSchedulingPools())
+	assert.Equal(t, &CrossPoolSchedulingConfig{
+		Pools:       []string{"l4", "gpu"},
+		Tolerations: []v1.Toleration{{Key: "example.com/l4", Operator: v1.TolerationOpExists, Effect: v1.TaintEffectNoSchedule}},
+		Eligibility: []CrossPoolSchedulingEligibilityRule{{PriorityClass: "armada-preemptible"}, {PriorityClass: "armada-resilient"}},
+	}, pool.CrossPoolScheduling)
 }

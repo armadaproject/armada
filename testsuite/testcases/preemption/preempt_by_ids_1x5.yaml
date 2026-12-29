@@ -1,6 +1,6 @@
 numBatches: 1
 batchSize: 5
-queue: e2e-test-queue
+queue: e2e-preemption
 jobSetId: job-set-preemptible
 jobs:
   - namespace: default

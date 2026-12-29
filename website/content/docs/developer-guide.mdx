@@ -286,11 +286,11 @@ Success: 17
 Failure: 0
 ```
 
-`mage testsuite` runs the test groups CI runs (`basic`, `categorization`, `retry`, `preemption`, `reprioritization`, `queue` and two `node` tests), but only against the containerised stack from [`mage dev:full`](#run-the-whole-stack-in-containers). Against `mage dev:up`, it waits a minute and fails with `Error: timed out waiting for scheduler to start`.
+[The full-stack test command](#run-the-whole-stack-in-containers) runs the same suites as CI against the real executor.
 
 ## Run the whole stack in containers
 
-`mage dev:full` builds container images of every component and runs the whole stack in Docker against the Kind cluster, the same way CI does. Use it to check a change the way CI will, and to run `mage testsuite`. For day-to-day work, `mage dev:up` is faster.
+`mage dev:integration` builds the Armada images and test tools and runs the whole stack in Docker against Kind. Use it with Docker Compose 2.22 or later to test a change the same way CI does. For day-to-day work, `mage dev:up` is faster.
 
 Stop `mage dev:up` and run `mage dev:down` first, because both start the same services.
 
@@ -298,10 +298,10 @@ Stop `mage dev:up` and run `mage dev:down` first, because both start the same se
 
 ```bash
 export DOCKER_CONTEXT=default
-mage dev:full
+mage dev:integration
 ```
 
-Without it, the build fails with `docker buildx is not set to default context - please switch with 'docker context use default'`. `mage dev:full` also runs `mage kind`, so do the image download loop from [Step 3](#step-3-create-the-kubernetes-cluster) first if you haven't.
+Without it, the build fails with `docker buildx is not set to default context - please switch with 'docker context use default'`. `mage dev:integration` also runs `mage kind`, so do the image download loop from [Step 3](#step-3-create-the-kubernetes-cluster) first if you haven't.
 
 The first run compiles for about 5 minutes before building the images; later runs took about 1.5 minutes.
 
@@ -310,12 +310,12 @@ The first run compiles for about 5 minutes before building the images; later run
 Then run the same tests as CI:
 
 ```bash
-mage -v testsuite
+mage -v dev:integrationTests
 ```
 
 **Success:** after about 5.5 minutes, each group reports `Failure: 0`, and the last line is `(Real) Total time to run all tests: ...`. (Tested: 34 tests in 8 groups, all passed.)
 
-`testsuite` waits for the full-stack containers and real executor; it does not start them or provide a generic readiness check for the Goreman or fake-executor setup. The manual basic-case command above runs only a subset of these suites. See [Full-stack integration tests](https://github.com/armadaproject/armada/blob/master/docs/developer_guide.md#full-stack-integration-tests) for build tools, resources and cleanup details.
+`dev:integrationTests` waits for the full-stack containers and real executor. The manual basic-case command above runs only a subset of these suites. See [Full-stack integration tests](https://github.com/armadaproject/armada/blob/master/docs/developer_guide.md#full-stack-integration-tests) for build tools, resources and cleanup details.
 
 To stop your disposable stack, remove its volumes and **delete the `armada-test` cluster**:
 

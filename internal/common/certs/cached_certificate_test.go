@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -91,19 +92,29 @@ func TestCachedCertificateService_HandlesPartialUpdates(t *testing.T) {
 
 func TestCachedCertificateService_ReloadsCertPeriodically_WhenUsingRun(t *testing.T) {
 	defer cleanup()
-	cert, certData, keyData := createCerts(t)
-	writeCerts(t, certData, keyData)
-	cachedCertService := NewCachedCertificateService(certFilePath, keyFilePath, time.Second)
-	assert.Equal(t, cert, cachedCertService.GetCertificate())
+	synctest.Test(t, func(t *testing.T) {
+		cert, certData, keyData := createCerts(t)
+		writeCerts(t, certData, keyData)
+		info, err := os.Stat(certFilePath)
+		require.NoError(t, err)
 
-	go func() {
-		cachedCertService.Run(armadacontext.Background())
-	}()
+		cachedCertService := NewCachedCertificateService(certFilePath, keyFilePath, time.Second)
+		assert.Equal(t, cert, cachedCertService.GetCertificate())
+		ctx, cancel := armadacontext.WithCancel(armadacontext.Background())
+		defer cancel()
+		go cachedCertService.Run(ctx)
+		synctest.Wait()
 
-	newCert, certData, keyData := createCerts(t)
-	writeCerts(t, certData, keyData)
-	time.Sleep(time.Second * 2)
-	assert.Equal(t, newCert, cachedCertService.GetCertificate())
+		newCert, certData, keyData := createCerts(t)
+		writeCerts(t, certData, keyData)
+		updated := info.ModTime().Add(time.Second)
+		require.NoError(t, os.Chtimes(certFilePath, updated, updated))
+		assert.Equal(t, cert, cachedCertService.GetCertificate())
+
+		time.Sleep(time.Second)
+		synctest.Wait()
+		assert.Equal(t, newCert, cachedCertService.GetCertificate())
+	})
 }
 
 func writeCerts(t *testing.T, certData *bytes.Buffer, keyData *bytes.Buffer) {

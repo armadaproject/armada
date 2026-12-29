@@ -53,7 +53,8 @@ type SchedulingContext struct {
 	QueueSchedulingContexts map[string]*QueueSchedulingContext
 	// Total resources across all clusters in this pool available at the start of the scheduling cycle.
 	TotalResources internaltypes.ResourceList
-	// Allocated resources across all clusters in this pool
+	// Allocated resources across all clusters in this pool.
+	// Floating resources of away jobs are excluded, as they count against the limits of the pool they were scheduled from.
 	Allocated internaltypes.ResourceList
 	// Resources assigned across all queues during this scheduling cycle.
 	ScheduledResources internaltypes.ResourceList
@@ -83,6 +84,8 @@ type SchedulingContext struct {
 	TotalNewJobSchedulingTime time.Duration
 	// QueueHierarchy defines the queue hierarchy for this Pool. nil if no hierarchy is set.
 	QueueHierarchy *queueHierarchyNode
+	// QueueHierarchyShares is set by UpdateFairShares. nil if no hierarchy is set.
+	QueueHierarchyShares []QueueHierarchyShare
 }
 
 func NewSchedulingContext(
@@ -155,6 +158,30 @@ func (sctx *SchedulingContext) AddQueueSchedulingContext(
 	shortJobPenalty internaltypes.ResourceList,
 	limiter *rate.Limiter,
 ) error {
+	return sctx.addQueueSchedulingContext(queue, weight, rawWeight, initialAllocatedByPriorityClass, demand, constrainedDemand, shortJobPenalty, limiter, false)
+}
+
+// AddAwayQueueSchedulingContext adds the context of an away queue, whose floating resources aren't added to sctx.Allocated.
+func (sctx *SchedulingContext) AddAwayQueueSchedulingContext(
+	queue string,
+	weight float64,
+	rawWeight float64,
+	initialAllocatedByPriorityClass map[string]internaltypes.ResourceList,
+) error {
+	return sctx.addQueueSchedulingContext(queue, weight, rawWeight, initialAllocatedByPriorityClass, internaltypes.ResourceList{}, map[string]internaltypes.ResourceList{}, internaltypes.ResourceList{}, nil, true)
+}
+
+func (sctx *SchedulingContext) addQueueSchedulingContext(
+	queue string,
+	weight float64,
+	rawWeight float64,
+	initialAllocatedByPriorityClass map[string]internaltypes.ResourceList,
+	demand internaltypes.ResourceList,
+	constrainedDemand map[string]internaltypes.ResourceList,
+	shortJobPenalty internaltypes.ResourceList,
+	limiter *rate.Limiter,
+	away bool,
+) error {
 	if _, ok := sctx.QueueSchedulingContexts[queue]; ok {
 		return errors.WithStack(&armadaerrors.ErrInvalidArgument{
 			Name:    "queue",
@@ -172,12 +199,17 @@ func (sctx *SchedulingContext) AddQueueSchedulingContext(
 		allocated = allocated.Add(rl)
 	}
 	sctx.WeightSum += weight
-	sctx.Allocated = sctx.Allocated.Add(allocated)
+	if away {
+		sctx.Allocated = sctx.Allocated.Add(allocated.OfType(internaltypes.Kubernetes))
+	} else {
+		sctx.Allocated = sctx.Allocated.Add(allocated)
+	}
 
 	qctx := &QueueSchedulingContext{
 		SchedulingContext:                 sctx,
 		Created:                           sctx.Started,
 		Queue:                             queue,
+		Away:                              away,
 		Weight:                            weight,
 		RawWeight:                         rawWeight,
 		Limiter:                           limiter,
@@ -267,12 +299,15 @@ func (sctx *SchedulingContext) UpdateFairShares() {
 	var queueInfos []*queueInfo
 	// TODO we'll want to merge these code paths eventually
 	if sctx.QueueHierarchy != nil {
-		queueInfos = sctx.updateFairSharesViaHierarchy(sctx.QueueSchedulingContexts)
+		hierarchy := sctx.updateFairSharesViaHierarchy(sctx.QueueSchedulingContexts)
+		sctx.QueueHierarchyShares = hierarchy.toQueueHierarchyShares()
+		queueInfos = hierarchy.toQueueInfos()
 	} else {
 		queueInfos = sctx.updateFairShares(sctx.QueueSchedulingContexts)
 	}
 	for _, q := range queueInfos {
 		qtx := sctx.QueueSchedulingContexts[q.queueName]
+		qtx.Weight = q.weight
 		qtx.FairShare = q.fairShare
 		qtx.DemandCappedAdjustedFairShare = armadaslices.Sum(maps.Values(q.demandCappedAdjustedFairShareByPriorityClassLevel))
 		qtx.UncappedAdjustedFairShare = q.uncappedAdjustedFairShare
@@ -364,8 +399,7 @@ func (sctx *SchedulingContext) defaultQueueInfoWithHierarchy(
 		if _, ok := hierarchyNode.shareOverrides[name]; childNode.isQueue && !ok {
 			qctx, ok := qctxs[name]
 			if !ok {
-				// Can safely continue with 0 share for queue, since it doesn't exist
-				log.Warnf("Queue %s defined in hierarchy for pool %s, but has no queue context", name, sctx.Pool)
+				// Can safely continue with 0 share for queue, since it doesn't have a context
 				continue
 			}
 			queuesWithNoShareOverride[name] = qctx.Weight
@@ -398,7 +432,7 @@ func (sctx *SchedulingContext) defaultQueueInfoWithHierarchy(
 		if _, ok := qctxs[name]; !ok && childNode.isQueue {
 			// We want to exclude queues that are defined in the hierarchy but don't have a queue definition
 			// - This can happen if a queue was deleted and the hierarchy was not subsequently updated
-			log.Warnf("Queue %s defined in hierarchy for pool %s, but has no queue context", name, sctx.Pool)
+			// - OR if a queue is inactive/has no demand
 			continue
 		}
 		node.children[sctx.defaultQueueInfoWithHierarchy(qctxs, childNode, distinctQueuesInHierarchy, priorityClassLevels, remainingShare*share)] = share
@@ -464,11 +498,11 @@ func (sctx *SchedulingContext) defaultQueueInfoWithHierarchy(
 	return node
 }
 
-func (sctx *SchedulingContext) updateFairSharesViaHierarchy(qctxs map[string]*QueueSchedulingContext) []*queueInfo {
+func (sctx *SchedulingContext) updateFairSharesViaHierarchy(qctxs map[string]*QueueSchedulingContext) *queueInfoWithHierarchy {
 	priorityClassLevels := sctx.distinctPriorityClassLevelsDescending()
 	hierarchy := sctx.defaultQueueInfoWithHierarchy(qctxs, sctx.QueueHierarchy, sctx.QueueHierarchy.distinctQueues(), priorityClassLevels, 1.0)
 	hierarchy.updateFairShares(priorityClassLevels)
-	return hierarchy.toQueueInfos(qctxs)
+	return hierarchy
 }
 
 // UpdateFairShares updates FairShare/DemandCappedAdjustedFairShare/UncappedAdjustedFairShare for every
@@ -642,7 +676,7 @@ func (sctx *SchedulingContext) AddJobSchedulingContext(jctx *JobSchedulingContex
 			sctx.ScheduledResources = sctx.ScheduledResources.Add(jctx.Job.AllResourceRequirements())
 			sctx.NumScheduledJobs++
 		}
-		sctx.Allocated = sctx.Allocated.Add(jctx.Job.AllResourceRequirements())
+		sctx.Allocated = sctx.Allocated.Add(poolAllocatedResources(qctx, jctx))
 	}
 	return evictedInThisRound, nil
 }
@@ -676,7 +710,7 @@ func (sctx *SchedulingContext) UnscheduleJob(jctx *JobSchedulingContext) error {
 
 	sctx.ScheduledResources = sctx.ScheduledResources.Subtract(jctx.Job.AllResourceRequirements())
 	sctx.NumScheduledJobs--
-	sctx.Allocated = sctx.Allocated.Subtract(jctx.Job.AllResourceRequirements())
+	sctx.Allocated = sctx.Allocated.Subtract(poolAllocatedResources(qctx, jctx))
 
 	return nil
 }
@@ -695,7 +729,7 @@ func (sctx *SchedulingContext) RemoveJob(jctx *JobSchedulingContext) (bool, erro
 	}
 
 	if scheduledInThisRound || rescheduledInThisRound {
-		sctx.Allocated = sctx.Allocated.Subtract(jctx.Job.AllResourceRequirements())
+		sctx.Allocated = sctx.Allocated.Subtract(poolAllocatedResources(qctx, jctx))
 	}
 
 	if evictedInRound {
@@ -758,7 +792,7 @@ func (sctx *SchedulingContext) PreemptJob(jctx *JobSchedulingContext) (bool, err
 		sctx.NumScheduledJobs--
 	}
 
-	sctx.Allocated = sctx.Allocated.Subtract(jctx.Job.AllResourceRequirements())
+	sctx.Allocated = sctx.Allocated.Subtract(poolAllocatedResources(qctx, jctx))
 	return scheduledInThisRound, nil
 }
 
@@ -781,8 +815,17 @@ func (sctx *SchedulingContext) EvictJob(jctx *JobSchedulingContext) (bool, error
 		sctx.EvictedResources = sctx.EvictedResources.Add(jctx.Job.AllResourceRequirements())
 		sctx.NumEvictedJobs++
 	}
-	sctx.Allocated = sctx.Allocated.Subtract(jctx.Job.AllResourceRequirements())
+	sctx.Allocated = sctx.Allocated.Subtract(poolAllocatedResources(qctx, jctx))
 	return scheduledInThisRound, nil
+}
+
+// poolAllocatedResources returns the resources jctx adds to sctx.Allocated. Away jobs' floating resources are excluded,
+// as they count against the limits of the pool they were scheduled from.
+func poolAllocatedResources(qctx *QueueSchedulingContext, jctx *JobSchedulingContext) internaltypes.ResourceList {
+	if qctx.Away {
+		return jctx.Job.KubernetesResourceRequirements()
+	}
+	return jctx.Job.AllResourceRequirements()
 }
 
 // IsWithinFloatingResourceLimits returns false, and the reason, if scheduling gctx would take the pool over its floating

@@ -6,6 +6,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/armadaproject/armada/pkg/api"
 	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
@@ -33,9 +34,9 @@ func TestEngine_Evaluate(t *testing.T) {
 			policy: &Policy{
 				Name:          "test",
 				RetryLimit:    10,
-				DefaultAction: ActionRetry,
+				DefaultAction: api.RetryAction_RETRY_ACTION_RETRY,
 				Rules: []Rule{
-					{Action: ActionFail, OnCategory: "gpu"},
+					{Action: api.RetryAction_RETRY_ACTION_FAIL, OnCategory: "gpu"},
 				},
 			},
 			runError: &armadaevents.Error{
@@ -53,9 +54,9 @@ func TestEngine_Evaluate(t *testing.T) {
 			policy: &Policy{
 				Name:          "test",
 				RetryLimit:    10,
-				DefaultAction: ActionRetry,
+				DefaultAction: api.RetryAction_RETRY_ACTION_RETRY,
 				Rules: []Rule{
-					{Action: ActionFail, OnCategory: "gpu", OnSubcategory: "transient"},
+					{Action: api.RetryAction_RETRY_ACTION_FAIL, OnCategory: "gpu", OnSubcategory: "transient"},
 				},
 			},
 			runError: &armadaevents.Error{
@@ -73,9 +74,9 @@ func TestEngine_Evaluate(t *testing.T) {
 			policy: &Policy{
 				Name:          "test",
 				RetryLimit:    10,
-				DefaultAction: ActionFail,
+				DefaultAction: api.RetryAction_RETRY_ACTION_FAIL,
 				Rules: []Rule{
-					{Action: ActionRetry, OnCategory: "oom", Mutation: Mutation{Affinity: AffinityMutation{AvoidSameNode: true}}},
+					{Action: api.RetryAction_RETRY_ACTION_RETRY, OnCategory: "oom", Mutation: Mutation{Affinity: AffinityMutation{AvoidSameNode: true}}},
 				},
 			},
 			runError: &armadaevents.Error{
@@ -92,9 +93,9 @@ func TestEngine_Evaluate(t *testing.T) {
 			policy: &Policy{
 				Name:          "test",
 				RetryLimit:    10,
-				DefaultAction: ActionRetry,
+				DefaultAction: api.RetryAction_RETRY_ACTION_RETRY,
 				Rules: []Rule{
-					{Action: ActionFail, OnCategory: "user-error"},
+					{Action: api.RetryAction_RETRY_ACTION_FAIL, OnCategory: "user-error"},
 				},
 			},
 			runError: makeAppError(1, "crash"), // no category, no rule matches
@@ -106,9 +107,9 @@ func TestEngine_Evaluate(t *testing.T) {
 			policy: &Policy{
 				Name:          "test",
 				RetryLimit:    10,
-				DefaultAction: ActionFail,
+				DefaultAction: api.RetryAction_RETRY_ACTION_FAIL,
 				Rules: []Rule{
-					{Action: ActionRetry, OnCategory: "transient"},
+					{Action: api.RetryAction_RETRY_ACTION_RETRY, OnCategory: "transient"},
 				},
 			},
 			runError: &armadaevents.Error{
@@ -125,9 +126,9 @@ func TestEngine_Evaluate(t *testing.T) {
 			policy: &Policy{
 				Name:          "test",
 				RetryLimit:    10,
-				DefaultAction: ActionRetry,
+				DefaultAction: api.RetryAction_RETRY_ACTION_RETRY,
 				Rules: []Rule{
-					{Action: ActionFail, OnCategory: "gpu", OnSubcategory: "permanent"},
+					{Action: api.RetryAction_RETRY_ACTION_FAIL, OnCategory: "gpu", OnSubcategory: "permanent"},
 				},
 			},
 			runError: &armadaevents.Error{
@@ -145,9 +146,9 @@ func TestEngine_Evaluate(t *testing.T) {
 			policy: &Policy{
 				Name:          "test",
 				RetryLimit:    10,
-				DefaultAction: ActionRetry,
+				DefaultAction: api.RetryAction_RETRY_ACTION_RETRY,
 				Rules: []Rule{
-					{Action: ActionFail, OnCategory: "network"},
+					{Action: api.RetryAction_RETRY_ACTION_FAIL, OnCategory: "network"},
 				},
 			},
 			runError: &armadaevents.Error{
@@ -165,7 +166,7 @@ func TestEngine_Evaluate(t *testing.T) {
 			policy: &Policy{
 				Name:          "test",
 				RetryLimit:    10,
-				DefaultAction: ActionRetry,
+				DefaultAction: api.RetryAction_RETRY_ACTION_RETRY,
 			},
 			runError: makeAppError(1, "crash"),
 			// This job has failed six times, so five retries have already been
@@ -178,7 +179,7 @@ func TestEngine_Evaluate(t *testing.T) {
 			policy: &Policy{
 				Name:          "test",
 				RetryLimit:    3,
-				DefaultAction: ActionRetry,
+				DefaultAction: api.RetryAction_RETRY_ACTION_RETRY,
 			},
 			runError: makeAppError(1, "crash"),
 			// This job has failed four times, so three retries have already been
@@ -191,7 +192,7 @@ func TestEngine_Evaluate(t *testing.T) {
 			policy: &Policy{
 				Name:          "test",
 				RetryLimit:    0,
-				DefaultAction: ActionRetry,
+				DefaultAction: api.RetryAction_RETRY_ACTION_RETRY,
 			},
 			runError: makeAppError(1, "crash"),
 			counts:   Counts{Failures: 1},
@@ -202,7 +203,7 @@ func TestEngine_Evaluate(t *testing.T) {
 			policy: &Policy{
 				Name:          "test",
 				RetryLimit:    10,
-				DefaultAction: ActionRetry,
+				DefaultAction: api.RetryAction_RETRY_ACTION_RETRY,
 			},
 			runError: nil,
 			counts:   Counts{Failures: 1},
@@ -213,7 +214,7 @@ func TestEngine_Evaluate(t *testing.T) {
 			policy: &Policy{
 				Name:          "test",
 				RetryLimit:    10,
-				DefaultAction: ActionFail,
+				DefaultAction: api.RetryAction_RETRY_ACTION_FAIL,
 				Rules:         []Rule{},
 			},
 			runError: makeAppError(1, "crash"),
@@ -225,7 +226,7 @@ func TestEngine_Evaluate(t *testing.T) {
 			policy: &Policy{
 				Name:          "test",
 				RetryLimit:    10,
-				DefaultAction: ActionRetry,
+				DefaultAction: api.RetryAction_RETRY_ACTION_RETRY,
 			},
 			runError: makeAppError(1, "crash"),
 			counts:   Counts{Failures: 1},
@@ -236,10 +237,10 @@ func TestEngine_Evaluate(t *testing.T) {
 			policy: &Policy{
 				Name:          "test",
 				RetryLimit:    10,
-				DefaultAction: ActionRetry,
+				DefaultAction: api.RetryAction_RETRY_ACTION_RETRY,
 				Rules: []Rule{
-					{Action: ActionFail, OnCategory: "gpu"},
-					{Action: ActionRetry, OnCategory: "gpu", OnSubcategory: "transient"},
+					{Action: api.RetryAction_RETRY_ACTION_FAIL, OnCategory: "gpu"},
+					{Action: api.RetryAction_RETRY_ACTION_RETRY, OnCategory: "gpu", OnSubcategory: "transient"},
 				},
 			},
 			runError: &armadaevents.Error{
@@ -257,9 +258,9 @@ func TestEngine_Evaluate(t *testing.T) {
 			policy: &Policy{
 				Name:          "test",
 				RetryLimit:    10,
-				DefaultAction: ActionFail,
+				DefaultAction: api.RetryAction_RETRY_ACTION_FAIL,
 				Rules: []Rule{
-					{Action: ActionRetry, OnCategory: "gpu"},
+					{Action: api.RetryAction_RETRY_ACTION_RETRY, OnCategory: "gpu"},
 				},
 			},
 			runError: makeAppError(1, "crash"), // no FailureCategory set
@@ -285,35 +286,35 @@ func TestValidatePolicy(t *testing.T) {
 		"valid policy with Retry default": {
 			policy: Policy{
 				Name:          "test",
-				DefaultAction: ActionRetry,
+				DefaultAction: api.RetryAction_RETRY_ACTION_RETRY,
 			},
 		},
 		"valid policy with OnCategory rule": {
 			policy: Policy{
 				Name:          "test",
-				DefaultAction: ActionFail,
+				DefaultAction: api.RetryAction_RETRY_ACTION_FAIL,
 				Rules: []Rule{
-					{Action: ActionRetry, OnCategory: "transient"},
+					{Action: api.RetryAction_RETRY_ACTION_RETRY, OnCategory: "transient"},
 				},
 			},
 		},
 		"empty name rejected": {
-			policy:      Policy{Name: "", DefaultAction: ActionRetry},
+			policy:      Policy{Name: "", DefaultAction: api.RetryAction_RETRY_ACTION_RETRY},
 			expectError: "policy name must not be empty",
 		},
-		"empty DefaultAction rejected": {
-			policy:      Policy{Name: "test", DefaultAction: ""},
-			expectError: "DefaultAction must be",
+		"unspecified DefaultAction rejected": {
+			policy:      Policy{Name: "test", DefaultAction: api.RetryAction_RETRY_ACTION_UNSPECIFIED},
+			expectError: "unknown action RETRY_ACTION_UNSPECIFIED for DefaultAction",
 		},
 		"unknown DefaultAction rejected": {
-			policy:      Policy{Name: "test", DefaultAction: "Skip"},
-			expectError: "DefaultAction must be",
+			policy:      Policy{Name: "test", DefaultAction: api.RetryAction(99)},
+			expectError: "unknown action 99 for DefaultAction",
 		},
 		"rule without OnCategory rejected": {
 			policy: Policy{
 				Name:          "test",
-				DefaultAction: ActionRetry,
-				Rules:         []Rule{{Action: ActionRetry, OnCategory: ""}},
+				DefaultAction: api.RetryAction_RETRY_ACTION_RETRY,
+				Rules:         []Rule{{Action: api.RetryAction_RETRY_ACTION_RETRY, OnCategory: ""}},
 			},
 			expectError: "rule 0: OnCategory must be set",
 		},

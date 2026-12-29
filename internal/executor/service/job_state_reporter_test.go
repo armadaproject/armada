@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -167,20 +168,21 @@ func TestJobStateReporter_HandlesPodUpdateEvents(t *testing.T) {
 }
 
 // Drives the update through the registered informer handler, covering the
-// UpdateFunc wiring. The wait works as in the add-handler test above.
+// UpdateFunc wiring. Wait for the handler goroutine before inspecting its effects.
 func TestJobStateReporter_PodUpdateEventHandlerReportsAsync(t *testing.T) {
-	_, _, eventReporter, fakeClusterContext := setUpJobStateReporterTest(t)
+	synctest.Test(t, func(t *testing.T) {
+		_, _, eventReporter, fakeClusterContext := setUpJobStateReporterTest(t)
 
-	before := makeTestPod(v1.PodStatus{Phase: v1.PodPending})
-	after := copyWithUpdatedPhase(before, v1.PodRunning)
-	jobId := util.ExtractJobId(after)
-	addPod(t, fakeClusterContext, before)
-	fakeClusterContext.SimulateUpdateAddEvent(before, after)
+		before := makeTestPod(v1.PodStatus{Phase: v1.PodPending})
+		after := copyWithUpdatedPhase(before, v1.PodRunning)
+		jobId := util.ExtractJobId(after)
+		addPod(t, fakeClusterContext, before)
+		fakeClusterContext.SimulateUpdateAddEvent(before, after)
 
-	assert.Eventually(t, func() bool {
-		return len(fakeClusterContext.GetAnnotationsAdded()[jobId]) > 0
-	}, time.Second, 10*time.Millisecond, "the update handler goroutine must report and annotate the pod")
-	assertExpectedEvents(t, after, eventReporter.GetReceivedEvents(), reflect.TypeOf(&armadaevents.EventSequence_Event_JobRunRunning{}))
+		synctest.Wait()
+		require.NotEmpty(t, fakeClusterContext.GetAnnotationsAdded()[jobId])
+		assertExpectedEvents(t, after, eventReporter.GetReceivedEvents(), reflect.TypeOf(&armadaevents.EventSequence_Event_JobRunRunning{}))
+	})
 }
 
 func TestJobStateReporter_HandlesPodUpdateEvents_IgnoreUnmanagedPods(t *testing.T) {
@@ -245,25 +247,24 @@ func TestJobStateReporter_FailedPod_DebugMessage(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			_, _, eventReporter, fakeClusterContext := setUpJobStateReporterTest(t)
+			synctest.Test(t, func(t *testing.T) {
+				_, _, eventReporter, fakeClusterContext := setUpJobStateReporterTest(t)
 
-			pod := makeTestPod(tc.status)
-			addPod(t, fakeClusterContext, pod)
-			addPodEvents(fakeClusterContext, pod, []*v1.Event{{Message: "Image pull has failed", Type: "Warning"}})
+				pod := makeTestPod(tc.status)
+				addPod(t, fakeClusterContext, pod)
+				addPodEvents(fakeClusterContext, pod, []*v1.Event{{Message: "Image pull has failed", Type: "Warning"}})
 
-			fakeClusterContext.SimulatePodAddEvent(pod)
-			assert.Eventually(t, func() bool {
-				return len(eventReporter.GetReceivedEvents()) == 1
-			}, time.Second, 10*time.Millisecond, "the add handler goroutine must report the failed pod")
-
-			events := eventReporter.GetReceivedEvents()
-			require.Len(t, events, 1)
-			podError := extractPodError(t, events[0])
-			if tc.expectedDebugMessage == "" {
-				assert.Empty(t, podError.DebugMessage)
-			} else {
-				assert.Contains(t, podError.DebugMessage, tc.expectedDebugMessage)
-			}
+				fakeClusterContext.SimulatePodAddEvent(pod)
+				synctest.Wait()
+				events := eventReporter.GetReceivedEvents()
+				require.Len(t, events, 1)
+				podError := extractPodError(t, events[0])
+				if tc.expectedDebugMessage == "" {
+					assert.Empty(t, podError.DebugMessage)
+				} else {
+					assert.Contains(t, podError.DebugMessage, tc.expectedDebugMessage)
+				}
+			})
 		})
 	}
 }
@@ -289,27 +290,28 @@ func TestJobStateReporter_PodFailed_ClassifiesWithPodMatchersInRetainCategory(t 
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			classifier, err := categorizer.NewClassifier(categorizer.ErrorCategoriesConfig{
-				Enabled:         true,
-				DefaultCategory: "uncategorized",
-				Categories: []categorizer.CategoryConfig{
-					{Name: "admission", Action: categorizer.PodFailureActionRetain, Rules: []categorizer.CategoryRule{tc.rule}},
-				},
+			synctest.Test(t, func(t *testing.T) {
+				classifier, err := categorizer.NewClassifier(categorizer.ErrorCategoriesConfig{
+					Enabled:         true,
+					DefaultCategory: "uncategorized",
+					Categories: []categorizer.CategoryConfig{
+						{Name: "admission", Action: categorizer.PodFailureActionRetain, Rules: []categorizer.CategoryRule{tc.rule}},
+					},
+				})
+				require.NoError(t, err)
+				_, _, eventReporter, fakeClusterContext := setUpJobStateReporterTestWithClassifier(t, classifier, &stubIssueHandler{})
+
+				pod := makeTestPod(v1.PodStatus{Phase: v1.PodFailed, Reason: "UnexpectedAdmissionError", Message: rejection})
+				addPod(t, fakeClusterContext, pod)
+				addPodEvents(fakeClusterContext, pod, []*v1.Event{{Message: rejection, Reason: "UnexpectedAdmissionError", Type: "Warning"}})
+				fakeClusterContext.GetPodEventsErr = tc.eventsErr
+
+				fakeClusterContext.SimulatePodAddEvent(pod)
+				synctest.Wait()
+				events := eventReporter.GetReceivedEvents()
+				require.Len(t, events, 1)
+				assert.Equal(t, "admission", extractRunError(t, events[0]).FailureCategory)
 			})
-			require.NoError(t, err)
-			_, _, eventReporter, fakeClusterContext := setUpJobStateReporterTestWithClassifier(t, classifier, &stubIssueHandler{})
-
-			pod := makeTestPod(v1.PodStatus{Phase: v1.PodFailed, Reason: "UnexpectedAdmissionError", Message: rejection})
-			addPod(t, fakeClusterContext, pod)
-			addPodEvents(fakeClusterContext, pod, []*v1.Event{{Message: rejection, Reason: "UnexpectedAdmissionError", Type: "Warning"}})
-			fakeClusterContext.GetPodEventsErr = tc.eventsErr
-
-			fakeClusterContext.SimulatePodAddEvent(pod)
-			require.Eventually(t, func() bool {
-				return len(eventReporter.GetReceivedEvents()) == 1
-			}, time.Second, 10*time.Millisecond, "the add handler goroutine must report the failed pod")
-
-			assert.Equal(t, "admission", extractRunError(t, eventReporter.GetReceivedEvents()[0]).FailureCategory)
 		})
 	}
 }
@@ -423,22 +425,22 @@ func classifierForExitCode(t *testing.T, category, subcategory string, exitCode 
 // advanced: a JobFailedEvent must be emitted (not a ReturnLease or a no-op).
 
 // Drives the pod event through the registered informer handler, covering the
-// AddFunc wiring. The state annotation is the handler goroutine's final write,
-// so waiting for it through the locked accessor orders the assertions after
-// everything the handler did.
+// AddFunc wiring. Wait for the handler goroutine before checking both the
+// emitted event and the state annotation.
 func TestJobStateReporter_PodFailed_EmitsJobFailedEventWhenClassifierMatches(t *testing.T) {
-	classifier := classifierForExitCode(t, "jsr-emit-cat", "jsr-emit-sub", 42, false)
-	_, _, eventReporter, fakeClusterContext := setUpJobStateReporterTestWithClassifier(t, classifier, &stubIssueHandler{})
+	synctest.Test(t, func(t *testing.T) {
+		classifier := classifierForExitCode(t, "jsr-emit-cat", "jsr-emit-sub", 42, false)
+		_, _, eventReporter, fakeClusterContext := setUpJobStateReporterTestWithClassifier(t, classifier, &stubIssueHandler{})
 
-	pod := makeFailedPodWithExitCode(t, 42)
-	jobId := util.ExtractJobId(pod)
-	addPod(t, fakeClusterContext, pod)
-	fakeClusterContext.SimulatePodAddEvent(pod)
+		pod := makeFailedPodWithExitCode(t, 42)
+		jobId := util.ExtractJobId(pod)
+		addPod(t, fakeClusterContext, pod)
+		fakeClusterContext.SimulatePodAddEvent(pod)
 
-	assert.Eventually(t, func() bool {
-		return len(fakeClusterContext.GetAnnotationsAdded()[jobId]) > 0
-	}, time.Second, 10*time.Millisecond, "the handler goroutine must report and annotate the failed pod")
-	assertExpectedEvents(t, pod, eventReporter.GetReceivedEvents(), reflect.TypeOf(&armadaevents.EventSequence_Event_JobRunErrors{}))
+		synctest.Wait()
+		require.NotEmpty(t, fakeClusterContext.GetAnnotationsAdded()[jobId])
+		assertExpectedEvents(t, pod, eventReporter.GetReceivedEvents(), reflect.TypeOf(&armadaevents.EventSequence_Event_JobRunErrors{}))
+	})
 }
 
 // A failed pod normally results in the reporter emitting the terminal failed

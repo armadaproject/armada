@@ -15,6 +15,7 @@ import (
 type RunStateStore interface {
 	ReportRunLeased(runMeta *RunMeta, job *SubmitJob)
 	ReportRunInvalid(runMeta *RunMeta)
+	MarkRunSubmitting(runId string) bool
 	ReportSuccessfulSubmission(runId string)
 	ReportFailedSubmission(runId string)
 	RequestRunCancellation(runId string)
@@ -151,29 +152,47 @@ func (stateStore *JobRunStateStore) ReportRunInvalid(runMeta *RunMeta) {
 	}
 }
 
-func (stateStore *JobRunStateStore) ReportSuccessfulSubmission(runId string) {
+// MarkRunSubmitting moves a leased run to Submitting, so that the submitter can create its pod.
+// It returns false, and changes nothing, for a run that is absent, not leased, or cancelled.
+func (stateStore *JobRunStateStore) MarkRunSubmitting(runId string) bool {
 	stateStore.lock.Lock()
 	defer stateStore.lock.Unlock()
 
 	currentState, present := stateStore.jobRunState[runId]
-	if !present {
-		log.Warnf("run %s unexpectedly reported as successful submission, no run with that id exists", runId)
-		return
+	if !present || currentState.Phase != Leased || currentState.CancelRequested {
+		return false
 	}
-	currentState.Phase = SuccessfulSubmission
+	currentState.Phase = Submitting
 	currentState.LastPhaseTransitionTime = time.Now()
+	return true
 }
 
+// ReportSuccessfulSubmission moves a Submitting run to SuccessfulSubmission. A run in another phase
+// does not change, because the pod watcher already moved it or the submitter skipped it.
+func (stateStore *JobRunStateStore) ReportSuccessfulSubmission(runId string) {
+	stateStore.reportSubmissionEnd(runId, SuccessfulSubmission)
+}
+
+// ReportFailedSubmission moves a Submitting run to FailedSubmission. A run in another phase
+// does not change.
 func (stateStore *JobRunStateStore) ReportFailedSubmission(runId string) {
+	stateStore.reportSubmissionEnd(runId, FailedSubmission)
+}
+
+func (stateStore *JobRunStateStore) reportSubmissionEnd(runId string, phase RunPhase) {
 	stateStore.lock.Lock()
 	defer stateStore.lock.Unlock()
 
 	currentState, present := stateStore.jobRunState[runId]
 	if !present {
-		log.Warnf("run %s unexpectedly reported as failed submission, no run with that id exists", runId)
+		log.Warnf("run %s unexpectedly reported as %s, no run with that id exists", runId, phase)
 		return
 	}
-	currentState.Phase = FailedSubmission
+	if currentState.Phase != Submitting {
+		log.Debugf("run %s reported as %s in phase %s, so its phase does not change", runId, phase, currentState.Phase)
+		return
+	}
+	currentState.Phase = phase
 	currentState.LastPhaseTransitionTime = time.Now()
 }
 

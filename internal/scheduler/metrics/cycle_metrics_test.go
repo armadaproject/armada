@@ -103,6 +103,82 @@ func TestReportStateTransitions(t *testing.T) {
 	assert.InDelta(t, 0.05, fairnessError, epsilon, "fairnessError")
 }
 
+func TestReportQueueHierarchyShares(t *testing.T) {
+	fairnessCostProvider, err := fairness.NewDominantResourceFairness(
+		cpu(100),
+		poolLabel,
+		configuration.SchedulingConfig{DominantResourceFairnessResourcesToConsider: []string{"cpu"}},
+	)
+	require.NoError(t, err)
+	poolResult := func(pool string, shares []context.QueueHierarchyShare) *scheduling.PoolSchedulingResult {
+		return &scheduling.PoolSchedulingResult{
+			Name: pool,
+			SchedulingResult: &scheduling.SchedulingResult{
+				SchedulingContext: &context.SchedulingContext{
+					Pool:                 pool,
+					FairnessCostProvider: fairnessCostProvider,
+					QueueHierarchyShares: shares,
+				},
+			},
+		}
+	}
+	type series struct {
+		labelValues []string
+		value       float64
+	}
+	tests := map[string]struct {
+		poolResults []*scheduling.PoolSchedulingResult
+		expected    []series
+	}{
+		"one series per row": {
+			poolResults: []*scheduling.PoolSchedulingResult{
+				poolResult("pool1", []context.QueueHierarchyShare{
+					{Group: "pool1", Queue: "a", PathRootToGroup: "/pool1", PathGroupToQueue: "/pool1/team/a", Share: 0.25},
+					{Group: "team", Queue: "a", PathRootToGroup: "/pool1/team", PathGroupToQueue: "/team/a", Share: 0.5},
+					{Group: "team", Queue: "b", PathRootToGroup: "/pool1/team", PathGroupToQueue: "/team/b", Share: 0.5},
+				}),
+			},
+			expected: []series{
+				{labelValues: []string{"pool1", "pool1", "a", "/pool1", "/pool1/team/a"}, value: 0.25},
+				{labelValues: []string{"pool1", "team", "a", "/pool1/team", "/team/a"}, value: 0.5},
+				{labelValues: []string{"pool1", "team", "b", "/pool1/team", "/team/b"}, value: 0.5},
+			},
+		},
+		"pools are published separately": {
+			poolResults: []*scheduling.PoolSchedulingResult{
+				poolResult("pool1", []context.QueueHierarchyShare{
+					{Group: "team", Queue: "a", PathRootToGroup: "/pool1/team", PathGroupToQueue: "/team/a", Share: 0.5},
+				}),
+				poolResult("pool2", []context.QueueHierarchyShare{
+					{Group: "team", Queue: "a", PathRootToGroup: "/pool2/team", PathGroupToQueue: "/team/a", Share: 0.8},
+				}),
+			},
+			expected: []series{
+				{labelValues: []string{"pool1", "team", "a", "/pool1/team", "/team/a"}, value: 0.5},
+				{labelValues: []string{"pool2", "team", "a", "/pool2/team", "/team/a"}, value: 0.8},
+			},
+		},
+		"no rows publishes no series": {
+			poolResults: []*scheduling.PoolSchedulingResult{poolResult("pool1", nil)},
+			expected:    nil,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			m := newCycleMetrics(pulsarutils.NoOpPublisher[*metricevents.Event]{}, "")
+			m.ReportSchedulerResult(armadacontext.Background(), scheduling.SchedulerResult{PoolResults: tc.poolResults})
+
+			gauge := m.latestCycleMetrics.Load().queueHierarchyRelativeShare
+			// Count first: reading a series with WithLabelValues creates it if it is missing.
+			require.Equal(t, len(tc.expected), testutil.CollectAndCount(gauge))
+			for _, expected := range tc.expected {
+				value := testutil.ToFloat64(gauge.WithLabelValues(expected.labelValues...))
+				assert.InDelta(t, expected.value, value, epsilon, "queueHierarchyRelativeShare %v", expected.labelValues)
+			}
+		})
+	}
+}
+
 func TestReportOutcomes(t *testing.T) {
 	now := time.Now()
 	ctx := armadacontext.Background()
@@ -203,6 +279,7 @@ func TestResetLeaderMetrics_ResetsLatestCycleMetrics(t *testing.T) {
 	poolQueueLabelValues := []string{"pool1", "queue1"}
 	poolQueueResourceLabelValues := []string{"pool1", "queue1", "cpu"}
 	nodeResourceLabelValues := []string{"pool1", "node1", "cluster1", "type1", "cpu", "", "true", "false", "pool1", CapacityClassDedicated, "", "none"}
+	queueHierarchyLabelValues := []string{"pool1", "pool1", "queue1", "/pool1", "/pool1/queue1"}
 
 	testResetGauge := func(getVec func(metrics *cycleMetrics) *prometheus.GaugeVec, labelValues []string) {
 		vec := getVec(m)
@@ -242,6 +319,9 @@ func TestResetLeaderMetrics_ResetsLatestCycleMetrics(t *testing.T) {
 		return m.latestCycleMetrics.Load().nodeAllocatedResource
 	}, nodeResourceLabelValues)
 	testResetGauge(func(metrics *cycleMetrics) *prometheus.GaugeVec { return m.latestCycleMetrics.Load().nodePoolSize }, poolLabelValues)
+	testResetGauge(func(metrics *cycleMetrics) *prometheus.GaugeVec {
+		return m.latestCycleMetrics.Load().queueHierarchyRelativeShare
+	}, queueHierarchyLabelValues)
 }
 
 func TestDisableLeaderMetrics(t *testing.T) {
@@ -278,6 +358,7 @@ func TestDisableLeaderMetrics(t *testing.T) {
 		m.latestCycleMetrics.Load().nodeAllocatableResource.WithLabelValues("pool1", "node1", "cluster1", "type1", "cpu", "", "true", "false", "pool1", CapacityClassDedicated, "", "none").Inc()
 		m.latestCycleMetrics.Load().nodeAllocatedResource.WithLabelValues("pool1", "node1", "cluster1", "type1", "cpu", "", "true", "false", "pool1", CapacityClassDedicated, "", "none").Inc()
 		m.latestCycleMetrics.Load().nodePoolSize.WithLabelValues("pool1").Inc()
+		m.latestCycleMetrics.Load().queueHierarchyRelativeShare.WithLabelValues("pool1", "pool1", "queue1", "/pool1", "/pool1/queue1").Inc()
 
 		ch := make(chan prometheus.Metric, 1000)
 		m.collect(ch)

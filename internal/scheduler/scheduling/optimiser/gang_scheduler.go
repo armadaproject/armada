@@ -53,7 +53,34 @@ func NewFairnessOptimisingScheduler(
 // Schedule
 // It will group nodes by the nodeUniformity of the gang
 // Attempt to schedule against each group of nodes independently and then pick the best result
+// Like SelectNodeForJobWithTxn, it adds the default and cross-pool tolerations to the gang's jobs, keeping them only if the gang is scheduled.
 func (n *FairnessOptimisingGangScheduler) Schedule(ctx *armadacontext.Context, gctx *context.GangSchedulingContext, sctx *context.SchedulingContext) (bool, []*context.JobSchedulingContext, string, error) {
+	numOriginalTolerations := n.addImplicitTolerations(gctx)
+	scheduled, preemptedJobs, reason, err := n.schedule(ctx, gctx, sctx)
+	if !scheduled {
+		removeImplicitTolerations(gctx, numOriginalTolerations)
+	}
+	return scheduled, preemptedJobs, reason, err
+}
+
+// addImplicitTolerations returns the number of additional tolerations each job had before.
+func (n *FairnessOptimisingGangScheduler) addImplicitTolerations(gctx *context.GangSchedulingContext) []int {
+	numOriginalTolerations := make([]int, len(gctx.JobSchedulingContexts))
+	for i, jctx := range gctx.JobSchedulingContexts {
+		numOriginalTolerations[i] = len(jctx.AdditionalTolerations)
+		jctx.AdditionalTolerations = append(jctx.AdditionalTolerations, n.nodeDb.TolerationsForJob(jctx.Job)...)
+	}
+	return numOriginalTolerations
+}
+
+// removeImplicitTolerations keeps an unscheduled job's scheduling key valid, as any additional toleration invalidates it.
+func removeImplicitTolerations(gctx *context.GangSchedulingContext, numOriginalTolerations []int) {
+	for i, jctx := range gctx.JobSchedulingContexts {
+		jctx.AdditionalTolerations = jctx.AdditionalTolerations[:numOriginalTolerations[i]]
+	}
+}
+
+func (n *FairnessOptimisingGangScheduler) schedule(ctx *armadacontext.Context, gctx *context.GangSchedulingContext, sctx *context.SchedulingContext) (bool, []*context.JobSchedulingContext, string, error) {
 	if ctx.Err() != nil {
 		return false, nil, "", nil
 	}

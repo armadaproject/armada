@@ -71,11 +71,10 @@ func TestRequestJobsRuns_ConstructsCorrectLeaseRequest(t *testing.T) {
 	}
 
 	tests := map[string]struct {
-		hasExistingLeasedRun bool
-		expectedRequest      *LeaseRequest
+		existingRun     *job.RunState
+		expectedRequest *LeaseRequest
 	}{
 		"has no leased jobs - should request more": {
-			hasExistingLeasedRun: false,
 			expectedRequest: &LeaseRequest{
 				AvailableResource: *capacityReport.AvailableCapacity,
 				Nodes:             []*executorapi.NodeInfo{&capacityReport.Nodes[0]},
@@ -85,11 +84,20 @@ func TestRequestJobsRuns_ConstructsCorrectLeaseRequest(t *testing.T) {
 			},
 		},
 		"has existing leased jobs - should not request more": {
-			hasExistingLeasedRun: true,
+			existingRun: leasedRun,
 			expectedRequest: &LeaseRequest{
 				AvailableResource: *capacityReport.AvailableCapacity,
 				Nodes:             []*executorapi.NodeInfo{&capacityReport.Nodes[0]},
 				// Should add any ids in the state but not in the capacity report into unassigned job run ids
+				UnassignedJobRunIds: []string{leasedRunId},
+				MaxJobsToLease:      0,
+			},
+		},
+		"has a job that is submitting - should not request more": {
+			existingRun: createRun(leasedRunId, job.Submitting),
+			expectedRequest: &LeaseRequest{
+				AvailableResource:   *capacityReport.AvailableCapacity,
+				Nodes:               []*executorapi.NodeInfo{&capacityReport.Nodes[0]},
 				UnassignedJobRunIds: []string{leasedRunId},
 				MaxJobsToLease:      0,
 			},
@@ -99,8 +107,8 @@ func TestRequestJobsRuns_ConstructsCorrectLeaseRequest(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			initialRuns := []*job.RunState{activeRun}
-			if tc.hasExistingLeasedRun {
-				initialRuns = append(initialRuns, leasedRun)
+			if tc.existingRun != nil {
+				initialRuns = append(initialRuns, tc.existingRun)
 			}
 
 			jobRequester, _, leaseRequester, _, utilisationService := setupJobRequesterTest(initialRuns)

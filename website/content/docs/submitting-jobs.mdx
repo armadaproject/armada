@@ -125,8 +125,7 @@ Oct  2 18:34:59 | ... | JobSucceededEvent, job id: 01m3... pod: 0
 **Success:** the last event is `JobSucceededEvent`.
 
 A job moves through this sequence:
-**Queued** (waiting for the scheduler), **Leased** (cluster and node chosen), **Pending** (pod being created), **Running**, then Succeeded, Failed, or Cancelled.
-{/* see [When jobs fail or don't start](/docs/when-jobs-fail). */}
+**Queued** (waiting for the scheduler), **Leased** (cluster and node chosen), **Pending** (pod being created), **Running**, then Succeeded, Failed, or Cancelled. See [When jobs fail or do not start](/docs/when-jobs-fail).
 
 **`watch` keeps running until you press Ctrl-C.** To stop it when every job in the job set has finished, add `--exit-if-inactive`. It counts only the jobs it has seen so far, so in a job set with older finished jobs it can stop before a newer job ends. If it's still running after the last job finishes, press Ctrl-C.
 

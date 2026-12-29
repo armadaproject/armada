@@ -123,7 +123,6 @@ func (cls *ClusterUtilisationService) GetAvailableClusterCapacity() (*ClusterAva
 		nodes = append(nodes, executorapi.NodeInfo{
 			Name:                        node.Name,
 			Labels:                      cls.filterTrackedLabels(node.Labels),
-			Taints:                      taints,
 			NodeTaints:                  nodeTaints,
 			AllocatableResources:        allocatable.ToProtoMap(),
 			AvailableResources:          available.ToProtoMap(),

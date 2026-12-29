@@ -657,7 +657,7 @@ func (js *JobSimulator) LeaseExpired(runId string, timestamp time.Time, _ clock.
 	return js
 }
 
-func (js *JobSimulator) Build() *JobSimulator {
+func (js *JobSimulator) eventSequences() []*armadaevents.EventSequence {
 	// Cancelled job events must be part of a different event sequence, as they can be initiated by a user which is not the owner of the job
 	eventSequences := []*armadaevents.EventSequence{}
 	eventsInCurrentSequence := make([]*armadaevents.EventSequence_Event, 0, len(js.events))
@@ -696,6 +696,11 @@ func (js *JobSimulator) Build() *JobSimulator {
 		)
 	}
 
+	return eventSequences
+}
+
+func (js *JobSimulator) Build() *JobSimulator {
+	eventSequences := js.eventSequences()
 	messageIds := make([]pulsar.MessageID, len(eventSequences))
 	for i := 0; i < len(eventSequences); i++ {
 		messageIds[i] = pulsarutils.NewMessageId(i + 1)

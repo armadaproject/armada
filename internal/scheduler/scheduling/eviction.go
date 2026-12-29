@@ -225,7 +225,9 @@ func (evi *Evictor) Evict(ctx *armadacontext.Context, nodeDbTxn *memdb.Txn) (*Ev
 		for jobId := range allocatedByJobId {
 			if !node.IsJobEvicted(jobId) {
 				job := evi.jobRepo.GetById(jobId)
-				if job != nil && !job.InTerminalState() {
+				if job != nil && job.Stopping() {
+					reasons["job_stopping"] = true
+				} else if job != nil && !job.InTerminalState() {
 					shouldEvict, dontEvictReason := evi.jobFilter(ctx, job)
 					if shouldEvict {
 						jobs = append(jobs, job)
