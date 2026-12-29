@@ -16,6 +16,8 @@ on:
       - 'makefile'
       - './magefiles/java.go'
       - 'magefiles/proto.go'
+      # The k8s.io protos are taken from the versions that go.mod selects (mage BootstrapProto).
+      - 'go.mod'
 
   pull_request:
     branches-ignore:
@@ -30,6 +32,8 @@ on:
       - 'makefile'
       - './magefiles/java.go'
       - 'magefiles/proto.go'
+      # The k8s.io protos are taken from the versions that go.mod selects (mage BootstrapProto).
+      - 'go.mod'
 
 jobs:
   java-client-test:

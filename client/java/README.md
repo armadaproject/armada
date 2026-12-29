@@ -26,11 +26,17 @@ mvn exec:java -Dexec.mainClass="io.armadaproject.examples.SubmitJob"
 ## Development
 
 ### Local Build
+The client is built from the protos of this checkout. The `k8s.io` ones that they import are not in it:
+fetch them first, from the root of the Armada repository (this needs Go and `protoc`). The build fails with a
+message that says so when they are missing.
 ```bash
+mage BootstrapProto
+cd client/java
 mvn clean package
 ```
 
 ### Run Tests
+After `mage BootstrapProto`, as above:
 ```bash
 mvn clean test
 ```
