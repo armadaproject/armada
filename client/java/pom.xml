@@ -25,6 +25,7 @@
     <org.junit.jupiter.version>5.11.1</org.junit.jupiter.version>
     <maven-resources-plugin.version>3.3.1</maven-resources-plugin.version>
     <maven-clean-plugin.version>3.2.0</maven-clean-plugin.version>
+    <maven-antrun-plugin.version>3.1.0</maven-antrun-plugin.version>
     <mockito.version>5.5.0</mockito.version>
   </properties>
 
@@ -75,6 +76,33 @@
                 </fileset>
               </filesets>
             </configuration>
+          </plugin>
+
+          <!-- say what to do when the k8s.io protos are missing: the resources plugin skips a directory that does not
+               exist without a word, and protoc would then fail on an import, which does not say why -->
+          <plugin>
+            <artifactId>maven-antrun-plugin</artifactId>
+            <version>${maven-antrun-plugin.version}</version>
+            <executions>
+              <execution>
+                <id>require-bootstrapped-protos</id>
+                <phase>validate</phase>
+                <goals>
+                  <goal>run</goal>
+                </goals>
+                <configuration>
+                  <target>
+                    <fail message="The k8s.io protos are missing. Run `mage BootstrapProto` from the root of the Armada repository, then build again.">
+                      <condition>
+                        <not>
+                          <available file="${project.basedir}/../../proto/k8s.io/api/core/v1/generated.proto"/>
+                        </not>
+                      </condition>
+                    </fail>
+                  </target>
+                </configuration>
+              </execution>
+            </executions>
           </plugin>
 
           <!-- copy proto files: the ones of this checkout, as the other clients do. The k8s.io ones are in the proto
