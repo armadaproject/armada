@@ -16,6 +16,7 @@ import (
 	"github.com/armadaproject/armada/internal/common/ingest/utils"
 	"github.com/armadaproject/armada/internal/common/pointer"
 	"github.com/armadaproject/armada/internal/lookout/model"
+	"github.com/armadaproject/armada/internal/lookout/testutil"
 	"github.com/armadaproject/armada/internal/lookoutingester/instructions"
 	"github.com/armadaproject/armada/internal/lookoutingester/lookoutdb"
 	"github.com/armadaproject/armada/internal/lookoutingester/metrics"
@@ -1018,8 +1019,8 @@ func TestGroupByNode(t *testing.T) {
 		// Create jobs for node-1
 		for i := 0; i < 10; i++ {
 			runId := uuid.NewString()
-			js := NewJobSimulator(converter, store)
-			js.Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{})
+			js := testutil.NewJobSimulator(converter, store)
+			js.Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{})
 			js.Lease(runId, cluster, node1, pool, baseTime.Add(-2*time.Minute))
 			js.Pending(runId, cluster, baseTime.Add(-1*time.Minute))
 			js.Running(runId, node1, baseTime)
@@ -1029,8 +1030,8 @@ func TestGroupByNode(t *testing.T) {
 		// Create jobs for node-2
 		for i := 0; i < 5; i++ {
 			runId := uuid.NewString()
-			js := NewJobSimulator(converter, store)
-			js.Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{})
+			js := testutil.NewJobSimulator(converter, store)
+			js.Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{})
 			js.Lease(runId, cluster, node2, pool, baseTime.Add(-2*time.Minute))
 			js.Pending(runId, cluster, baseTime.Add(-1*time.Minute))
 			js.Running(runId, node2, baseTime)
@@ -1040,8 +1041,8 @@ func TestGroupByNode(t *testing.T) {
 		// Create jobs for node-3
 		for i := 0; i < 3; i++ {
 			runId := uuid.NewString()
-			js := NewJobSimulator(converter, store)
-			js.Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{})
+			js := testutil.NewJobSimulator(converter, store)
+			js.Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{})
 			js.Lease(runId, cluster, node3, pool, baseTime.Add(-2*time.Minute))
 			js.Pending(runId, cluster, baseTime.Add(-1*time.Minute))
 			js.Running(runId, node3, baseTime)
@@ -1096,8 +1097,8 @@ func TestGroupByCluster(t *testing.T) {
 		// Create jobs for cluster-1
 		for i := 0; i < 10; i++ {
 			runId := uuid.NewString()
-			js := NewJobSimulator(converter, store)
-			js.Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{})
+			js := testutil.NewJobSimulator(converter, store)
+			js.Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{})
 			js.Lease(runId, cluster1, node, pool, baseTime.Add(-2*time.Minute))
 			js.Pending(runId, cluster1, baseTime.Add(-1*time.Minute))
 			js.Running(runId, node, baseTime)
@@ -1107,8 +1108,8 @@ func TestGroupByCluster(t *testing.T) {
 		// Create jobs for cluster-2
 		for i := 0; i < 5; i++ {
 			runId := uuid.NewString()
-			js := NewJobSimulator(converter, store)
-			js.Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{})
+			js := testutil.NewJobSimulator(converter, store)
+			js.Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{})
 			js.Lease(runId, cluster2, node, pool, baseTime.Add(-2*time.Minute))
 			js.Pending(runId, cluster2, baseTime.Add(-1*time.Minute))
 			js.Running(runId, node, baseTime)
@@ -1118,8 +1119,8 @@ func TestGroupByCluster(t *testing.T) {
 		// Create jobs for cluster-3
 		for i := 0; i < 3; i++ {
 			runId := uuid.NewString()
-			js := NewJobSimulator(converter, store)
-			js.Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{})
+			js := testutil.NewJobSimulator(converter, store)
+			js.Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{})
 			js.Lease(runId, cluster3, node, pool, baseTime.Add(-2*time.Minute))
 			js.Pending(runId, cluster3, baseTime.Add(-1*time.Minute))
 			js.Running(runId, node, baseTime)
@@ -1176,8 +1177,8 @@ func TestGroupByPool(t *testing.T) {
 		// Create jobs for pool-1
 		for i := 0; i < 10; i++ {
 			runId := uuid.NewString()
-			js := NewJobSimulator(converter, store)
-			js.Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{})
+			js := testutil.NewJobSimulator(converter, store)
+			js.Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{})
 			js.Lease(runId, cluster, node, pool1, baseTime.Add(-2*time.Minute))
 			js.Pending(runId, cluster, baseTime.Add(-1*time.Minute))
 			js.Running(runId, node, baseTime)
@@ -1187,8 +1188,8 @@ func TestGroupByPool(t *testing.T) {
 		// Create jobs for pool-2
 		for i := 0; i < 5; i++ {
 			runId := uuid.NewString()
-			js := NewJobSimulator(converter, store)
-			js.Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{})
+			js := testutil.NewJobSimulator(converter, store)
+			js.Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{})
 			js.Lease(runId, cluster, node, pool2, baseTime.Add(-2*time.Minute))
 			js.Pending(runId, cluster, baseTime.Add(-1*time.Minute))
 			js.Running(runId, node, baseTime)
@@ -1198,8 +1199,8 @@ func TestGroupByPool(t *testing.T) {
 		// Create jobs for pool-3
 		for i := 0; i < 3; i++ {
 			runId := uuid.NewString()
-			js := NewJobSimulator(converter, store)
-			js.Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{})
+			js := testutil.NewJobSimulator(converter, store)
+			js.Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{})
 			js.Lease(runId, cluster, node, pool3, baseTime.Add(-2*time.Minute))
 			js.Pending(runId, cluster, baseTime.Add(-1*time.Minute))
 			js.Running(runId, node, baseTime)
@@ -1258,8 +1259,8 @@ func TestGroupByPoolWithFilter(t *testing.T) {
 		// Create jobs for pool-1 in queue-1
 		for i := 0; i < 10; i++ {
 			runId := uuid.NewString()
-			js := NewJobSimulator(converter, store)
-			js.Submit(queue1, jobSet, owner, namespace, baseTime, &JobOptions{})
+			js := testutil.NewJobSimulator(converter, store)
+			js.Submit(queue1, jobSet, owner, namespace, baseTime, &testutil.JobOptions{})
 			js.Lease(runId, cluster, node, pool1, baseTime.Add(-2*time.Minute))
 			js.Pending(runId, cluster, baseTime.Add(-1*time.Minute))
 			js.Running(runId, node, baseTime)
@@ -1269,8 +1270,8 @@ func TestGroupByPoolWithFilter(t *testing.T) {
 		// Create jobs for pool-2 in queue-1
 		for i := 0; i < 5; i++ {
 			runId := uuid.NewString()
-			js := NewJobSimulator(converter, store)
-			js.Submit(queue1, jobSet, owner, namespace, baseTime, &JobOptions{})
+			js := testutil.NewJobSimulator(converter, store)
+			js.Submit(queue1, jobSet, owner, namespace, baseTime, &testutil.JobOptions{})
 			js.Lease(runId, cluster, node, pool2, baseTime.Add(-2*time.Minute))
 			js.Pending(runId, cluster, baseTime.Add(-1*time.Minute))
 			js.Running(runId, node, baseTime)
@@ -1280,8 +1281,8 @@ func TestGroupByPoolWithFilter(t *testing.T) {
 		// Create jobs for pool-3 in queue-2
 		for i := 0; i < 3; i++ {
 			runId := uuid.NewString()
-			js := NewJobSimulator(converter, store)
-			js.Submit(queue2, jobSet, owner, namespace, baseTime, &JobOptions{})
+			js := testutil.NewJobSimulator(converter, store)
+			js.Submit(queue2, jobSet, owner, namespace, baseTime, &testutil.JobOptions{})
 			js.Lease(runId, cluster, node, pool3, baseTime.Add(-2*time.Minute))
 			js.Pending(runId, cluster, baseTime.Add(-1*time.Minute))
 			js.Running(runId, node, baseTime)
@@ -1745,15 +1746,15 @@ type createJobsOpts struct {
 	node               *string
 }
 
-type createJobsFn func(opts *createJobsOpts, simulator *JobSimulator) *JobSimulator
+type createJobsFn func(opts *createJobsOpts, simulator *testutil.JobSimulator) *testutil.JobSimulator
 
 func manyJobs(t *testing.T, n int, opts *createJobsOpts, converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb) {
 	t.Helper()
 	var sequences []*armadaevents.EventSequence
 	build := getCreateJobsFn(opts.state)
 	for i := 0; i < n; i++ {
-		job := build(opts, NewJobSimulator(converter, store))
-		sequences = append(sequences, job.eventSequences()...)
+		job := build(opts, testutil.NewJobSimulator(converter, store))
+		sequences = append(sequences, job.EventSequences()...)
 	}
 	ctx := armadacontext.Background()
 	require.NoError(t, store.Store(ctx, converter.Convert(ctx, &utils.EventsWithIds[*armadaevents.EventSequence]{Events: sequences})))
@@ -1782,7 +1783,7 @@ func getCreateJobsFn(state lookout.JobState) createJobsFn {
 	}
 }
 
-func makeQueued(opts *createJobsOpts, simulator *JobSimulator) *JobSimulator {
+func makeQueued(opts *createJobsOpts, simulator *testutil.JobSimulator) *testutil.JobSimulator {
 	tSubmit := baseTime
 	if opts.submittedTime != nil {
 		tSubmit = *opts.submittedTime
@@ -1791,12 +1792,12 @@ func makeQueued(opts *createJobsOpts, simulator *JobSimulator) *JobSimulator {
 		tSubmit = *opts.lastTransitionTime
 	}
 	return simulator.
-		Submit(opts.queue, opts.jobSet, owner, namespace, tSubmit, &JobOptions{
+		Submit(opts.queue, opts.jobSet, owner, namespace, tSubmit, &testutil.JobOptions{
 			Annotations: opts.annotations,
 		})
 }
 
-func makeLeased(opts *createJobsOpts, simulator *JobSimulator) *JobSimulator {
+func makeLeased(opts *createJobsOpts, simulator *testutil.JobSimulator) *testutil.JobSimulator {
 	tSubmit := baseTime
 	if opts.submittedTime != nil {
 		tSubmit = *opts.submittedTime
@@ -1806,13 +1807,13 @@ func makeLeased(opts *createJobsOpts, simulator *JobSimulator) *JobSimulator {
 		lastTransitionTime = *opts.lastTransitionTime
 	}
 	return simulator.
-		Submit(opts.queue, opts.jobSet, owner, namespace, tSubmit, &JobOptions{
+		Submit(opts.queue, opts.jobSet, owner, namespace, tSubmit, &testutil.JobOptions{
 			Annotations: opts.annotations,
 		}).
 		Lease(uuid.NewString(), cluster, node, pool, lastTransitionTime)
 }
 
-func makePending(opts *createJobsOpts, simulator *JobSimulator) *JobSimulator {
+func makePending(opts *createJobsOpts, simulator *testutil.JobSimulator) *testutil.JobSimulator {
 	tSubmit := baseTime
 	if opts.submittedTime != nil {
 		tSubmit = *opts.submittedTime
@@ -1822,13 +1823,13 @@ func makePending(opts *createJobsOpts, simulator *JobSimulator) *JobSimulator {
 		lastTransitionTime = *opts.lastTransitionTime
 	}
 	return simulator.
-		Submit(opts.queue, opts.jobSet, owner, namespace, tSubmit, &JobOptions{
+		Submit(opts.queue, opts.jobSet, owner, namespace, tSubmit, &testutil.JobOptions{
 			Annotations: opts.annotations,
 		}).
 		Pending(uuid.NewString(), cluster, lastTransitionTime)
 }
 
-func makeRunning(opts *createJobsOpts, simulator *JobSimulator) *JobSimulator {
+func makeRunning(opts *createJobsOpts, simulator *testutil.JobSimulator) *testutil.JobSimulator {
 	tSubmit := baseTime
 	if opts.submittedTime != nil {
 		tSubmit = *opts.submittedTime
@@ -1846,14 +1847,14 @@ func makeRunning(opts *createJobsOpts, simulator *JobSimulator) *JobSimulator {
 	if opts.node != nil {
 		nodeValue = *opts.node
 	}
-	return simulator.Submit(opts.queue, opts.jobSet, owner, namespace, tSubmit, &JobOptions{
+	return simulator.Submit(opts.queue, opts.jobSet, owner, namespace, tSubmit, &testutil.JobOptions{
 		Annotations: opts.annotations,
 	}).
 		Pending(runId, clusterValue, lastTransitionTime.Add(-1*time.Minute)).
 		Running(runId, nodeValue, lastTransitionTime)
 }
 
-func makeSucceeded(opts *createJobsOpts, simulator *JobSimulator) *JobSimulator {
+func makeSucceeded(opts *createJobsOpts, simulator *testutil.JobSimulator) *testutil.JobSimulator {
 	tSubmit := baseTime
 	if opts.submittedTime != nil {
 		tSubmit = *opts.submittedTime
@@ -1864,7 +1865,7 @@ func makeSucceeded(opts *createJobsOpts, simulator *JobSimulator) *JobSimulator 
 	}
 	runId := uuid.NewString()
 	return simulator.
-		Submit(opts.queue, opts.jobSet, owner, namespace, tSubmit, &JobOptions{
+		Submit(opts.queue, opts.jobSet, owner, namespace, tSubmit, &testutil.JobOptions{
 			Annotations: opts.annotations,
 		}).
 		Pending(runId, cluster, lastTransitionTime.Add(-2*time.Minute)).
@@ -1873,7 +1874,7 @@ func makeSucceeded(opts *createJobsOpts, simulator *JobSimulator) *JobSimulator 
 		Succeeded(lastTransitionTime)
 }
 
-func makeFailed(opts *createJobsOpts, simulator *JobSimulator) *JobSimulator {
+func makeFailed(opts *createJobsOpts, simulator *testutil.JobSimulator) *testutil.JobSimulator {
 	tSubmit := baseTime
 	if opts.submittedTime != nil {
 		tSubmit = *opts.submittedTime
@@ -1884,7 +1885,7 @@ func makeFailed(opts *createJobsOpts, simulator *JobSimulator) *JobSimulator {
 	}
 	runId := uuid.NewString()
 	return simulator.
-		Submit(opts.queue, opts.jobSet, owner, namespace, tSubmit, &JobOptions{
+		Submit(opts.queue, opts.jobSet, owner, namespace, tSubmit, &testutil.JobOptions{
 			Annotations: opts.annotations,
 		}).
 		Pending(runId, cluster, lastTransitionTime.Add(-2*time.Minute)).
@@ -1893,7 +1894,7 @@ func makeFailed(opts *createJobsOpts, simulator *JobSimulator) *JobSimulator {
 		Failed(node, 1, "error", lastTransitionTime)
 }
 
-func makeCancelled(opts *createJobsOpts, simulator *JobSimulator) *JobSimulator {
+func makeCancelled(opts *createJobsOpts, simulator *testutil.JobSimulator) *testutil.JobSimulator {
 	tSubmit := baseTime
 	if opts.submittedTime != nil {
 		tSubmit = *opts.submittedTime
@@ -1903,13 +1904,13 @@ func makeCancelled(opts *createJobsOpts, simulator *JobSimulator) *JobSimulator 
 		lastTransitionTime = *opts.lastTransitionTime
 	}
 	return simulator.
-		Submit(opts.queue, opts.jobSet, owner, namespace, tSubmit, &JobOptions{
+		Submit(opts.queue, opts.jobSet, owner, namespace, tSubmit, &testutil.JobOptions{
 			Annotations: opts.annotations,
 		}).
 		Cancelled(lastTransitionTime, cancelUser)
 }
 
-func makePreempted(opts *createJobsOpts, simulator *JobSimulator) *JobSimulator {
+func makePreempted(opts *createJobsOpts, simulator *testutil.JobSimulator) *testutil.JobSimulator {
 	tSubmit := baseTime
 	if opts.submittedTime != nil {
 		tSubmit = *opts.submittedTime
@@ -1920,7 +1921,7 @@ func makePreempted(opts *createJobsOpts, simulator *JobSimulator) *JobSimulator 
 	}
 	runId := uuid.NewString()
 	return simulator.
-		Submit(opts.queue, opts.jobSet, owner, namespace, tSubmit, &JobOptions{
+		Submit(opts.queue, opts.jobSet, owner, namespace, tSubmit, &testutil.JobOptions{
 			Annotations: opts.annotations,
 		}).
 		Pending(runId, cluster, lastTransitionTime.Add(-2*time.Minute)).

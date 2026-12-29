@@ -15,7 +15,7 @@ import (
 	"github.com/armadaproject/armada/internal/common/compress"
 	"github.com/armadaproject/armada/internal/common/database/lookout"
 	"github.com/armadaproject/armada/internal/common/util"
-	"github.com/armadaproject/armada/internal/lookout/repository"
+	lookouttestutil "github.com/armadaproject/armada/internal/lookout/testutil"
 	"github.com/armadaproject/armada/internal/lookoutingester/instructions"
 	"github.com/armadaproject/armada/internal/lookoutingester/lookoutdb"
 	"github.com/armadaproject/armada/internal/lookoutingester/metrics"
@@ -193,8 +193,8 @@ func TestReconcileZombieJobsLeavesNonZombiesAlone(t *testing.T) {
 		// Healthy running job (no terminal run yet).
 		runningJobId := util.NewULID()
 		runningRunId := uuid.NewString()
-		repository.NewJobSimulator(converter, store).
-			Submit("queue", "jobSet", "owner", "namespace", baseTime.Add(-3*time.Hour), &repository.JobOptions{JobId: runningJobId}).
+		lookouttestutil.NewJobSimulator(converter, store).
+			Submit("queue", "jobSet", "owner", "namespace", baseTime.Add(-3*time.Hour), &lookouttestutil.JobOptions{JobId: runningJobId}).
 			Lease(runningRunId, "cluster", "node", "pool", baseTime.Add(-3*time.Hour)).
 			Pending(runningRunId, "cluster", baseTime.Add(-3*time.Hour)).
 			Running(runningRunId, "node", baseTime.Add(-3*time.Hour)).
@@ -203,8 +203,8 @@ func TestReconcileZombieJobsLeavesNonZombiesAlone(t *testing.T) {
 		// Healthy terminal job (state and latest run already in agreement).
 		healthyTerminalJobId := util.NewULID()
 		healthyTerminalRunId := uuid.NewString()
-		repository.NewJobSimulator(converter, store).
-			Submit("queue", "jobSet", "owner", "namespace", baseTime.Add(-3*time.Hour), &repository.JobOptions{JobId: healthyTerminalJobId}).
+		lookouttestutil.NewJobSimulator(converter, store).
+			Submit("queue", "jobSet", "owner", "namespace", baseTime.Add(-3*time.Hour), &lookouttestutil.JobOptions{JobId: healthyTerminalJobId}).
 			Lease(healthyTerminalRunId, "cluster", "node", "pool", baseTime.Add(-3*time.Hour)).
 			Pending(healthyTerminalRunId, "cluster", baseTime.Add(-3*time.Hour)).
 			Running(healthyTerminalRunId, "node", baseTime.Add(-3*time.Hour)).
@@ -317,8 +317,8 @@ func seedTerminalJob(
 ) {
 	t.Helper()
 	runId := uuid.NewString()
-	sim := repository.NewJobSimulator(converter, store).
-		Submit("queue", "jobSet", "owner", "namespace", s.runFinishedAt.Add(-1*time.Hour), &repository.JobOptions{JobId: s.jobId}).
+	sim := lookouttestutil.NewJobSimulator(converter, store).
+		Submit("queue", "jobSet", "owner", "namespace", s.runFinishedAt.Add(-1*time.Hour), &lookouttestutil.JobOptions{JobId: s.jobId}).
 		Lease(runId, "cluster", "node", "pool", s.runFinishedAt.Add(-1*time.Hour)).
 		Pending(runId, "cluster", s.runFinishedAt.Add(-1*time.Hour)).
 		Running(runId, "node", s.runFinishedAt.Add(-1*time.Hour))
