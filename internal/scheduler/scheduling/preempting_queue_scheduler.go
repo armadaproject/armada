@@ -88,9 +88,6 @@ func (sch *PreemptingQueueScheduler) Schedule(ctx *armadacontext.Context) (*Sche
 		sch.schedulingContext.Finished = sch.clock.Now()
 	}()
 
-	preemptedJobsById := make(map[string]*schedulercontext.JobSchedulingContext)
-	scheduledJobsById := make(map[string]*schedulercontext.JobSchedulingContext)
-
 	// Evict preemptible jobs.
 	ctx.Logger().WithField("stage", "scheduling-algo").Infof("Evicting preemptible jobs")
 	evictorResult, inMemoryJobRepo, err := sch.evict(
@@ -140,6 +137,7 @@ func (sch *PreemptingQueueScheduler) Schedule(ctx *armadacontext.Context) (*Sche
 		return nil, err
 	}
 	ctx.Logger().WithField("stage", "scheduling-algo").Info("Finished evicting preemptible jobs")
+	preemptedJobsById := make(map[string]*schedulercontext.JobSchedulingContext, len(evictorResult.EvictedJctxsByJobId))
 	for _, jctx := range evictorResult.EvictedJctxsByJobId {
 		preemptedJobsById[jctx.JobId] = jctx
 	}
@@ -157,6 +155,7 @@ func (sch *PreemptingQueueScheduler) Schedule(ctx *armadacontext.Context) (*Sche
 		return nil, err
 	}
 	ctx.Logger().WithField("stage", "scheduling-algo").Info("Finished initial scheduling of jobs onto nodes")
+	scheduledJobsById := make(map[string]*schedulercontext.JobSchedulingContext, len(schedulerResult.ScheduledJobs))
 	for _, jctx := range schedulerResult.ScheduledJobs {
 		if _, ok := preemptedJobsById[jctx.JobId]; ok {
 			delete(preemptedJobsById, jctx.JobId)
@@ -339,8 +338,7 @@ func (sch *PreemptingQueueScheduler) evict(ctx *armadacontext.Context, evictor *
 		return nil, nil, err
 	}
 
-	inMemoryJobRepo := NewInMemoryJobRepository(sch.schedulingContext.Pool, jobComparator)
-	inMemoryJobRepo.EnqueueMany(evictedJctxs)
+	inMemoryJobRepo := NewInMemoryJobRepositoryWithJobs(sch.schedulingContext.Pool, jobComparator, evictedJctxs)
 	txn.Commit()
 
 	if err := sch.nodeDb.Reset(); err != nil {
