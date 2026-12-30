@@ -2,6 +2,7 @@ package observability
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"sync"
@@ -190,6 +191,12 @@ func shutdownTracerProvider(ctx context.Context, tp *sdktrace.TracerProvider) er
 	shutdownCtx, cancel := context.WithTimeout(ctx, shutdownTimeout)
 	defer cancel()
 	if err := tp.Shutdown(shutdownCtx); err != nil {
+		// Fail-open: an unreachable collector can keep the exporter retrying
+		// until the shutdown timeout, which must not fail service shutdown.
+		if errors.Is(err, context.DeadlineExceeded) {
+			logging.WithError(err).Warn("Timed out shutting down OTel tracer provider")
+			return nil
+		}
 		return fmt.Errorf("failed to shutdown OTel tracer provider: %w", err)
 	}
 
