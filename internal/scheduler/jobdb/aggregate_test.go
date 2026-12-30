@@ -12,6 +12,7 @@ import (
 	k8sResource "k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/armadaproject/armada/internal/scheduler/internaltypes"
+	"github.com/armadaproject/armada/pkg/armadaevents"
 )
 
 const aggregateTestPriorityClass = "foo"
@@ -50,8 +51,7 @@ func cpuOf(rl internaltypes.ResourceList) int64 {
 	return q.Value()
 }
 
-// demandForPool derives the bulk per-queue demand for a pool by querying the
-// aggregate one queue at a time, mirroring how the scheduler consumes the API.
+// demandForPool queries the demand for each queue in a pool.
 func demandForPool(txn *Txn, pool string, queues ...string) map[string]map[string]internaltypes.ResourceList {
 	demand := make(map[string]map[string]internaltypes.ResourceList, len(queues))
 	for _, queue := range queues {
@@ -96,9 +96,7 @@ func TestJobAggregate_JobAggregate(t *testing.T) {
 	assert.Empty(t, readTxn.GetQueueDemand("pool-1", "does-not-exist"))
 }
 
-// TestJobAggregate_DisabledSkipsMaintenance proves the both-flags-off path:
-// with the aggregate disabled, Upsert/BatchDelete apply no per-job deltas and
-// GetQueueDemand stays empty, so the scheduler pays no aggregate cost.
+// TestJobAggregate_DisabledSkipsMaintenance checks disabled maintenance does nothing.
 func TestJobAggregate_DisabledSkipsMaintenance(t *testing.T) {
 	jobDb := NewTestJobDb()
 	jobDb.SetQueuedAggregateEnabled(false)
@@ -110,26 +108,23 @@ func TestJobAggregate_DisabledSkipsMaintenance(t *testing.T) {
 	require.NoError(t, txn.Upsert([]*Job{jobA}))
 	txn.Commit()
 
+	assert.Empty(t, observedAggregate(jobDb.aggregate))
 	assert.Empty(t, jobDb.ReadTxn().GetQueueDemand("pool-1", "queue-1"))
 
 	txn = jobDb.WriteTxn()
 	require.NoError(t, txn.BatchDelete([]string{jobA.Id()}))
 	txn.Commit()
 
+	assert.Empty(t, observedAggregate(jobDb.aggregate))
 	assert.Empty(t, jobDb.ReadTxn().GetQueueDemand("pool-1", "queue-1"))
 }
 
-// storedQueuedCPU returns the queued demand for a pool/queue held in the
-// aggregate itself, bypassing the read gate, so unwanted maintenance cannot be
-// hidden by GetQueueDemand returning empty.
+// storedQueuedCPU reads the stored queued aggregate directly, bypassing the read gate.
 func storedQueuedCPU(jobDb *JobDb, pool, queue string) int64 {
 	return cpuOf(observedAggregate(jobDb.aggregate)[aggregateTestKey{pool: pool, queue: queue, pc: aggregateTestPriorityClass}])
 }
 
-// TestJobAggregate_QueuedGateOnly proves queued maintenance follows the queued
-// gate alone, across insert, replacement and deletion, even when the running
-// gate is off. The stored aggregate is checked directly because GetQueueDemand
-// is itself gated by the queued flag.
+// TestJobAggregate_QueuedGateOnly checks queued maintenance ignores the running gate.
 func TestJobAggregate_QueuedGateOnly(t *testing.T) {
 	const (
 		pool  = "pool-1"
@@ -162,9 +157,7 @@ func TestJobAggregate_QueuedGateOnly(t *testing.T) {
 	assert.Empty(t, observedAggregate(jobDb.aggregate))
 }
 
-// TestJobAggregate_RunningGateOnly proves the running gate does not enable
-// queued maintenance: insert, replacement and deletion of a queued job leave
-// the queued aggregate untouched even though maintenance as a whole is enabled.
+// TestJobAggregate_RunningGateOnly checks the running gate does not enable queued maintenance.
 func TestJobAggregate_RunningGateOnly(t *testing.T) {
 	const (
 		pool  = "pool-1"
@@ -194,7 +187,7 @@ func TestJobAggregate_RunningGateOnly(t *testing.T) {
 	assert.Empty(t, observedAggregate(jobDb.aggregate))
 }
 
-// TestJobAggregate_ClonePreservesGates proves the per-type gates survive cloning.
+// TestJobAggregate_ClonePreservesGates checks gates survive cloning.
 func TestJobAggregate_ClonePreservesGates(t *testing.T) {
 	jobDb := NewTestJobDb()
 	jobDb.SetQueuedAggregateEnabled(true)
@@ -546,6 +539,338 @@ func TestJobAggregate_NilReceiver(t *testing.T) {
 	require.Empty(t, a.getQueueDemand("pool-1", "queue-1"))
 }
 
+// runningInfo returns scheduling info with no active executors.
+func runningInfo(txn *Txn, pool string, queues ...string) *SchedulingInfo {
+	known := make(map[string]bool, len(queues))
+	for _, queue := range queues {
+		known[queue] = true
+	}
+	return txn.CalculateSchedulingInfo(map[string]bool{}, pool, nil, []string{pool}, known)
+}
+
+func TestJobAggregate_RunningDemand(t *testing.T) {
+	jobDb := NewTestJobDb()
+
+	// Leased jobs contribute running demand for the pool/executor of their run.
+	jobA := newAggregateTestJob(t, jobDb, "jobA", "queue-1", false, []string{"pool-1"}, 3).
+		WithNewRun("executor-1", "node-1", "node-1", "pool-1", 5)
+	jobB := newAggregateTestJob(t, jobDb, "jobB", "queue-1", false, []string{"pool-1"}, 2).
+		WithNewRun("executor-2", "node-2", "node-2", "pool-1", 5)
+	// A queued job contributes no running demand.
+	jobC := newAggregateTestJob(t, jobDb, "jobC", "queue-1", true, []string{"pool-1"}, 4)
+
+	txn := jobDb.WriteTxn()
+	require.NoError(t, txn.Upsert([]*Job{jobA, jobB, jobC}))
+	txn.Commit()
+
+	demand := runningInfo(jobDb.ReadTxn(), "pool-1", "queue-1").DemandByQueueAndPriorityClass
+	assert.Equal(t, int64(5), cpuOf(demand["queue-1"][aggregateTestPriorityClass]))
+
+	// Deleting a leased job removes it.
+	txn = jobDb.WriteTxn()
+	require.NoError(t, txn.BatchDelete([]string{jobA.Id()}))
+	txn.Commit()
+	demand = runningInfo(jobDb.ReadTxn(), "pool-1", "queue-1").DemandByQueueAndPriorityClass
+	assert.Equal(t, int64(2), cpuOf(demand["queue-1"][aggregateTestPriorityClass]))
+}
+
+// TestJobAggregate_DisabledSkipsRunningMaintenance checks disabled running maintenance does nothing.
+func TestJobAggregate_DisabledSkipsRunningMaintenance(t *testing.T) {
+	for _, queuedEnabled := range []bool{false, true} {
+		name := fmt.Sprintf("queued=%t", queuedEnabled)
+		t.Run(name, func(t *testing.T) {
+			jobDb := NewTestJobDb()
+			jobDb.SetQueuedAggregateEnabled(queuedEnabled)
+			jobDb.SetRunningAggregateEnabled(false)
+
+			job := newAggregateTestJob(t, jobDb, "job", "queue-1", false, []string{"pool-1"}, 1).
+				WithNewRun("executor-1", "node-1", "node-1", "pool-1", 0)
+
+			// Insert.
+			txn := jobDb.WriteTxn()
+			require.NoError(t, txn.Upsert([]*Job{job}))
+			txn.Commit()
+			assert.Empty(t, observedRunningAggregate(jobDb.aggregate))
+			assert.Empty(t, runningInfo(jobDb.ReadTxn(), "pool-1", "queue-1").DemandByQueueAndPriorityClass)
+
+			// Replacement with a different run must not populate anything either.
+			updated := job.WithNewRun("executor-2", "node-2", "node-2", "pool-1", 5)
+			txn = jobDb.WriteTxn()
+			require.NoError(t, txn.Upsert([]*Job{updated}))
+			txn.Commit()
+			assert.Empty(t, observedRunningAggregate(jobDb.aggregate))
+
+			// Deletion.
+			txn = jobDb.WriteTxn()
+			require.NoError(t, txn.BatchDelete([]string{job.Id()}))
+			txn.Commit()
+			assert.Empty(t, observedRunningAggregate(jobDb.aggregate))
+		})
+	}
+}
+
+// TestJobAggregate_ZeroResourceLeasedJobKeepsBucket checks a zero-resource
+// leased job keeps its bucket alive while another job in it is deleted.
+func TestJobAggregate_ZeroResourceLeasedJobKeepsBucket(t *testing.T) {
+	jobDb := NewTestJobDb()
+
+	zero := newAggregateTestJob(t, jobDb, "zero", "queue-1", false, []string{"pool-1"}, 0).
+		WithNewRun("executor-1", "node-1", "node-1", "pool-1", 0)
+	other := newAggregateTestJob(t, jobDb, "other", "queue-1", false, []string{"pool-1"}, 2).
+		WithNewRun("executor-1", "node-2", "node-2", "pool-1", 0)
+
+	txn := jobDb.WriteTxn()
+	require.NoError(t, txn.Upsert([]*Job{zero, other}))
+	txn.Commit()
+
+	// Delete the non-zero job it shared the (executor-1, queue-1, foo) bucket with.
+	txn = jobDb.WriteTxn()
+	require.NoError(t, txn.BatchDelete([]string{other.Id()}))
+	txn.Commit()
+
+	// The bucket stays with all-zero resources, so the still-leased zero-resource
+	// job keeps its priority class and demand entry instead of disappearing.
+	info := runningInfo(jobDb.ReadTxn(), "pool-1", "queue-1")
+	demand := info.DemandByQueueAndPriorityClass
+	require.Contains(t, demand, "queue-1")
+	require.Contains(t, demand["queue-1"], aggregateTestPriorityClass)
+	assert.Equal(t, int64(0), cpuOf(demand["queue-1"][aggregateTestPriorityClass]))
+	assert.True(t, info.InUsePriorityClasses[aggregateTestPriorityClass])
+	assert.Equal(
+		t,
+		map[aggregateRunningTestKey]internaltypes.ResourceList{
+			{pool: "pool-1", executor: "executor-1", queue: "queue-1", pc: aggregateTestPriorityClass}: zero.AllResourceRequirements(),
+		},
+		observedRunningAggregate(jobDb.aggregate),
+	)
+
+	// Removing the zero-resource job prunes the bucket for good.
+	txn = jobDb.WriteTxn()
+	require.NoError(t, txn.BatchDelete([]string{zero.Id()}))
+	txn.Commit()
+	assert.Empty(t, observedRunningAggregate(jobDb.aggregate))
+	info = runningInfo(jobDb.ReadTxn(), "pool-1", "queue-1")
+	assert.Empty(t, info.DemandByQueueAndPriorityClass)
+	assert.False(t, info.InUsePriorityClasses[aggregateTestPriorityClass])
+}
+
+// TestJobAggregate_ZeroResourceQueuedJobKeepsDemand is the queued equivalent.
+func TestJobAggregate_ZeroResourceQueuedJobKeepsDemand(t *testing.T) {
+	jobDb := NewTestJobDb()
+
+	zero := newAggregateTestJob(t, jobDb, "zero", "queue-1", true, []string{"pool-1"}, 0)
+	other := newAggregateTestJob(t, jobDb, "other", "queue-1", true, []string{"pool-1"}, 2)
+
+	txn := jobDb.WriteTxn()
+	require.NoError(t, txn.Upsert([]*Job{zero, other}))
+	txn.Commit()
+
+	txn = jobDb.WriteTxn()
+	require.NoError(t, txn.BatchDelete([]string{other.Id()}))
+	txn.Commit()
+
+	// The still-queued zero-resource job keeps its demand entry, all-zero.
+	demand := jobDb.ReadTxn().GetQueueDemand("pool-1", "queue-1")
+	require.Contains(t, demand, aggregateTestPriorityClass)
+	assert.Equal(t, int64(0), cpuOf(demand[aggregateTestPriorityClass]))
+
+	txn = jobDb.WriteTxn()
+	require.NoError(t, txn.BatchDelete([]string{zero.Id()}))
+	txn.Commit()
+	assert.Empty(t, jobDb.ReadTxn().GetQueueDemand("pool-1", "queue-1"))
+	assert.Empty(t, observedAggregate(jobDb.aggregate))
+}
+
+func TestJobAggregate_QueuedToLeasedTransitionAddsRunningDemand(t *testing.T) {
+	jobDb := NewTestJobDb()
+
+	jobA := newAggregateTestJob(t, jobDb, "jobA", "queue-1", true, []string{"pool-1"}, 1)
+	txn := jobDb.WriteTxn()
+	require.NoError(t, txn.Upsert([]*Job{jobA}))
+	txn.Commit()
+	assert.Empty(t, runningInfo(jobDb.ReadTxn(), "pool-1", "queue-1").DemandByQueueAndPriorityClass)
+
+	jobAUpdated := jobA.WithQueued(false).WithNewRun("executor-1", "node-1", "node-1", "pool-1", 0)
+	txn = jobDb.WriteTxn()
+	require.NoError(t, txn.Upsert([]*Job{jobAUpdated}))
+	txn.Commit()
+
+	assert.Empty(t, jobDb.ReadTxn().GetQueueDemand("pool-1", "queue-1"))
+	demand := runningInfo(jobDb.ReadTxn(), "pool-1", "queue-1").DemandByQueueAndPriorityClass
+	assert.Equal(t, int64(1), cpuOf(demand["queue-1"][aggregateTestPriorityClass]))
+}
+
+func TestJobAggregate_CalculateSchedulingInfo(t *testing.T) {
+	jobDb := NewTestJobDb()
+
+	home := newAggregateTestJob(t, jobDb, "home", "queue-1", false, []string{"pool-1"}, 2).
+		WithNewRun("executor-1", "node-1", "node-1", "pool-1", 0)
+	away := newAggregateTestJob(t, jobDb, "away", "queue-1", false, []string{"pool-2"}, 4).
+		WithNewRun("executor-2", "node-2", "node-2", "pool-2", 0)
+	inactive := newAggregateTestJob(t, jobDb, "inactive", "queue-1", false, []string{"pool-1"}, 8).
+		WithNewRun("executor-3", "node-3", "node-3", "pool-1", 0)
+	unknown := newAggregateTestJob(t, jobDb, "unknown", "queue-2", false, []string{"pool-1"}, 5).
+		WithNewRun("executor-4", "node-4", "node-4", "pool-1", 0)
+
+	txn := jobDb.WriteTxn()
+	require.NoError(t, txn.Upsert([]*Job{home, away, inactive, unknown}))
+	txn.Commit()
+
+	info := jobDb.ReadTxn().CalculateSchedulingInfo(
+		map[string]bool{"executor-1": true, "executor-2": true, "executor-4": true},
+		"pool-1",
+		[]string{"pool-2"},
+		[]string{"pool-1", "pool-2"},
+		map[string]bool{"queue-1": true},
+	)
+
+	assert.Equal(t, int64(10), cpuOf(info.DemandByQueueAndPriorityClass["queue-1"][aggregateTestPriorityClass]))
+	assert.NotContains(t, info.DemandByQueueAndPriorityClass, "queue-2")
+	assert.Equal(t, int64(2), cpuOf(info.AllocatedByQueueAndPriorityClass["queue-1"][aggregateTestPriorityClass]))
+	assert.Equal(t, int64(4), cpuOf(info.AwayAllocatedByQueueAndPriorityClass["queue-1"][aggregateTestPriorityClass]))
+	assert.True(t, info.InUsePriorityClasses[aggregateTestPriorityClass])
+
+	assert.ElementsMatch(t, []*Job{home, inactive}, info.JobsByPool["pool-1"])
+	assert.ElementsMatch(t, []*Job{away}, info.JobsByPool["pool-2"])
+	assert.ElementsMatch(t, []*Job{home}, info.JobsByExecutorId["executor-1"])
+	assert.ElementsMatch(t, []*Job{away}, info.JobsByExecutorId["executor-2"])
+	assert.ElementsMatch(t, []*Job{inactive}, info.JobsByExecutorId["executor-3"])
+	assert.NotContains(t, info.JobsByExecutorId["executor-4"], unknown)
+	assert.ElementsMatch(t, []*Job{home}, info.JobsByNodeId["node-1"])
+	assert.ElementsMatch(t, []*Job{away}, info.JobsByNodeId["node-2"])
+	assert.ElementsMatch(t, []*Job{inactive}, info.JobsByNodeId["node-3"])
+	assert.NotContains(t, info.JobsByNodeId, "node-4")
+}
+
+func TestJobAggregate_StoppingForPreemptionReleasesResources(t *testing.T) {
+	jobDb := NewTestJobDb()
+
+	normal := newAggregateTestJob(t, jobDb, "normal", "queue-1", false, []string{"pool-1"}, 2).
+		WithNewRun("executor-1", "node-1", "node-1", "pool-1", 0)
+	sharedStopping := newAggregateTestJob(t, jobDb, "shared-stopping", "queue-1", false, []string{"pool-1"}, 1).
+		WithNewRun("executor-1", "node-1", "node-1", "pool-1", 0)
+	sharedStopping = sharedStopping.WithUpdatedRun(sharedStopping.LatestRun().WithStopRequest(&StopRequest{
+		Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+	}))
+	soloStopping := newAggregateTestJobWithPC(t, jobDb, "solo-stopping", "queue-2", "bar", false, []string{"pool-2"}, cpuAndMemory(5, 1)).
+		WithNewRun("executor-2", "node-2", "node-2", "pool-2", 0)
+	soloStopping = soloStopping.WithUpdatedRun(soloStopping.LatestRun().WithStopRequest(&StopRequest{
+		Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+	}))
+	cancelling := newAggregateTestJobWithPC(t, jobDb, "cancelling", "queue-3", "bar", false, []string{"pool-1"}, cpuAndMemory(3, 1)).
+		WithNewRun("executor-3", "node-3", "node-3", "pool-1", 0)
+	cancelling = cancelling.WithUpdatedRun(cancelling.LatestRun().WithStopRequest(&StopRequest{
+		Cause: armadaevents.StopCause_STOP_CAUSE_CANCELLATION,
+	}))
+
+	txn := jobDb.WriteTxn()
+	require.NoError(t, txn.Upsert([]*Job{normal, sharedStopping, soloStopping, cancelling}))
+	txn.Commit()
+
+	assert.Equal(t, map[aggregateRunningTestKey]internaltypes.ResourceList{
+		{pool: "pool-1", executor: "executor-1", queue: "queue-1", pc: aggregateTestPriorityClass}: normal.AllResourceRequirements(),
+		{pool: "pool-1", executor: "executor-3", queue: "queue-3", pc: "bar"}:                      cancelling.AllResourceRequirements(),
+	}, observedRunningAggregate(jobDb.aggregate))
+
+	info := jobDb.ReadTxn().CalculateSchedulingInfo(
+		map[string]bool{"executor-1": true, "executor-2": true, "executor-3": true},
+		"pool-1",
+		nil,
+		[]string{"pool-1", "pool-2"},
+		map[string]bool{"queue-1": true, "queue-2": true, "queue-3": true},
+	)
+	assert.Equal(t, int64(2), cpuOf(info.DemandByQueueAndPriorityClass["queue-1"][aggregateTestPriorityClass]))
+	assert.NotContains(t, info.DemandByQueueAndPriorityClass, "queue-2")
+	assert.Equal(t, int64(3), cpuOf(info.DemandByQueueAndPriorityClass["queue-3"]["bar"]))
+	assert.Equal(t, int64(2), cpuOf(info.AllocatedByQueueAndPriorityClass["queue-1"][aggregateTestPriorityClass]))
+	assert.NotContains(t, info.AllocatedByQueueAndPriorityClass, "queue-2")
+	assert.Equal(t, int64(3), cpuOf(info.AllocatedByQueueAndPriorityClass["queue-3"]["bar"]))
+	assert.True(t, info.InUsePriorityClasses[aggregateTestPriorityClass])
+	assert.True(t, info.InUsePriorityClasses["bar"])
+	assert.ElementsMatch(t, []*Job{normal, sharedStopping}, info.JobsByNodeId["node-1"])
+	assert.ElementsMatch(t, []*Job{soloStopping}, info.JobsByNodeId["node-2"])
+	assert.ElementsMatch(t, []*Job{cancelling}, info.JobsByNodeId["node-3"])
+	assert.ElementsMatch(t, []*Job{normal, sharedStopping}, info.JobsByExecutorId["executor-1"])
+	assert.ElementsMatch(t, []*Job{soloStopping}, info.JobsByExecutorId["executor-2"])
+	assert.ElementsMatch(t, []*Job{cancelling}, info.JobsByExecutorId["executor-3"])
+	assert.ElementsMatch(t, []*Job{normal, sharedStopping, cancelling}, info.JobsByPool["pool-1"])
+	assert.ElementsMatch(t, []*Job{soloStopping}, info.JobsByPool["pool-2"])
+
+	// Removing a stopping-for-preemption job must not subtract from the bucket it shares with a normal job.
+	txn = jobDb.WriteTxn()
+	require.NoError(t, txn.BatchDelete([]string{sharedStopping.Id()}))
+	txn.Commit()
+	assert.Equal(t, map[aggregateRunningTestKey]internaltypes.ResourceList{
+		{pool: "pool-1", executor: "executor-1", queue: "queue-1", pc: aggregateTestPriorityClass}: normal.AllResourceRequirements(),
+		{pool: "pool-1", executor: "executor-3", queue: "queue-3", pc: "bar"}:                      cancelling.AllResourceRequirements(),
+	}, observedRunningAggregate(jobDb.aggregate))
+
+	// Transitioning a running job to stopping for preemption removes its resources but keeps the job by node.
+	normalStopping := normal.WithUpdatedRun(normal.LatestRun().WithStopRequest(&StopRequest{
+		Cause: armadaevents.StopCause_STOP_CAUSE_PREEMPTION,
+	}))
+	txn = jobDb.WriteTxn()
+	require.NoError(t, txn.Upsert([]*Job{normalStopping}))
+	txn.Commit()
+	assert.Equal(t, map[aggregateRunningTestKey]internaltypes.ResourceList{
+		{pool: "pool-1", executor: "executor-3", queue: "queue-3", pc: "bar"}: cancelling.AllResourceRequirements(),
+	}, observedRunningAggregate(jobDb.aggregate))
+	info = runningInfo(jobDb.ReadTxn(), "pool-1", "queue-1", "queue-2", "queue-3")
+	assert.NotContains(t, info.DemandByQueueAndPriorityClass, "queue-1")
+	assert.ElementsMatch(t, []*Job{normalStopping}, info.JobsByNodeId["node-1"])
+
+	// Removing a standalone stopping-for-preemption job must not record an invariant violation.
+	beforeMissingPool := testutil.ToFloat64(jobAggregateInvariantViolations.WithLabelValues("remove_missing_pool"))
+	txn = jobDb.WriteTxn()
+	require.NoError(t, txn.BatchDelete([]string{soloStopping.Id()}))
+	txn.Commit()
+	assert.Equal(t, beforeMissingPool, testutil.ToFloat64(jobAggregateInvariantViolations.WithLabelValues("remove_missing_pool")))
+	info = runningInfo(jobDb.ReadTxn(), "pool-1", "queue-1", "queue-2", "queue-3")
+	assert.NotContains(t, info.JobsByNodeId, "node-2")
+
+	// A new run without a preemption stop request contributes resources again.
+	normalResumed := normalStopping.WithNewRun("executor-1", "node-4", "node-4", "pool-1", 0)
+	txn = jobDb.WriteTxn()
+	require.NoError(t, txn.Upsert([]*Job{normalResumed}))
+	txn.Commit()
+	assert.Equal(t, map[aggregateRunningTestKey]internaltypes.ResourceList{
+		{pool: "pool-1", executor: "executor-1", queue: "queue-1", pc: aggregateTestPriorityClass}: normalResumed.AllResourceRequirements(),
+		{pool: "pool-1", executor: "executor-3", queue: "queue-3", pc: "bar"}:                      cancelling.AllResourceRequirements(),
+	}, observedRunningAggregate(jobDb.aggregate))
+	info = runningInfo(jobDb.ReadTxn(), "pool-1", "queue-1", "queue-2", "queue-3")
+	assert.Equal(t, int64(2), cpuOf(info.DemandByQueueAndPriorityClass["queue-1"][aggregateTestPriorityClass]))
+	assert.ElementsMatch(t, []*Job{normalResumed}, info.JobsByNodeId["node-4"])
+}
+
+func TestJobAggregate_RunningJobsByNodeTransitions(t *testing.T) {
+	jobDb := NewTestJobDb()
+
+	job := newAggregateTestJob(t, jobDb, "job", "queue-1", false, []string{"pool-1"}, 1).
+		WithNewRun("executor-1", "node-1", "node-1", "pool-1", 0)
+	txn := jobDb.WriteTxn()
+	require.NoError(t, txn.Upsert([]*Job{job}))
+	txn.Commit()
+
+	info := runningInfo(jobDb.ReadTxn(), "pool-1", "queue-1")
+	assert.ElementsMatch(t, []*Job{job}, info.JobsByNodeId["node-1"])
+
+	// Moving the run moves the job to the new node.
+	moved := job.WithNewRun("executor-1", "node-2", "node-2", "pool-1", 0)
+	txn = jobDb.WriteTxn()
+	require.NoError(t, txn.Upsert([]*Job{moved}))
+	txn.Commit()
+	info = runningInfo(jobDb.ReadTxn(), "pool-1", "queue-1")
+	assert.NotContains(t, info.JobsByNodeId, "node-1")
+	assert.ElementsMatch(t, []*Job{moved}, info.JobsByNodeId["node-2"])
+
+	// Deleting the job removes the node entry.
+	txn = jobDb.WriteTxn()
+	require.NoError(t, txn.BatchDelete([]string{job.Id()}))
+	txn.Commit()
+	info = runningInfo(jobDb.ReadTxn(), "pool-1", "queue-1")
+	assert.Empty(t, info.JobsByNodeId)
+}
+
 type aggregateTestKey struct {
 	pool  string
 	queue string
@@ -572,7 +897,9 @@ func TestJobAggregate_ChurnMatchesReference(t *testing.T) {
 			selectedPools := randomPoolSubset(rng, pools)
 			job := newAggregateTestJobWithPC(
 				t, jobDb, id, queues[rng.Intn(len(queues))], priorityClasses[rng.Intn(len(priorityClasses))],
-				queued, selectedPools, cpuAndMemory(int64(1+rng.Intn(4)), int64(rng.Intn(8))),
+				queued, selectedPools,
+				// Zero resources exercise zero-resource bucket survival.
+				cpuAndMemory(int64(rng.Intn(5)), int64(rng.Intn(8))),
 			)
 			if !queued && rng.Intn(2) == 0 {
 				job = job.WithNewRun("executor", "node", id, selectedPools[0], 0)
@@ -588,7 +915,7 @@ func TestJobAggregate_ChurnMatchesReference(t *testing.T) {
 		reference := referenceAggregate(jobDb.ReadTxn().GetAll())
 		requireAggregatesEqual(t, reference, observedAggregate(jobDb.aggregate), fmt.Sprintf("op %d raw", i))
 
-		// Periodically cross-check the per-queue read against the reference.
+		// Periodically cross-check the per-queue read.
 		if i%20 == 0 {
 			for _, pool := range pools {
 				requireDemandEqual(
@@ -616,8 +943,7 @@ func randomPoolSubset(rng *rand.Rand, pools []string) []string {
 	return result
 }
 
-// referenceAggregate computes the expected aggregate from the current jobs,
-// independently of the incremental maintenance.
+// referenceAggregate computes the expected queued aggregate from jobs.
 func referenceAggregate(jobs []*Job) map[aggregateTestKey]internaltypes.ResourceList {
 	result := map[aggregateTestKey]internaltypes.ResourceList{}
 	for _, job := range jobs {
@@ -657,12 +983,54 @@ func observedAggregate(a *JobAggregate) map[aggregateTestKey]internaltypes.Resou
 			}
 			pcIt := pcMap.Iterator()
 			for !pcIt.Done() {
-				pc, rl, _ := pcIt.Next()
-				result[aggregateTestKey{pool: pool, queue: queue, pc: pc}] = rl
+				pc, bucket, _ := pcIt.Next()
+				result[aggregateTestKey{pool: pool, queue: queue, pc: pc}] = bucket.resources
 			}
 		}
 	}
 	return result
+}
+
+// observedRunningAggregate reads the stored running aggregate directly, bypassing the read gate.
+func observedRunningAggregate(a *JobAggregate) map[aggregateRunningTestKey]internaltypes.ResourceList {
+	result := map[aggregateRunningTestKey]internaltypes.ResourceList{}
+	if a == nil || a.allocatedByExecutor == nil {
+		return result
+	}
+	poolIt := a.allocatedByExecutor.Iterator()
+	for !poolIt.Done() {
+		pool, executorMap, _ := poolIt.Next()
+		if executorMap == nil {
+			continue
+		}
+		executorIt := executorMap.Iterator()
+		for !executorIt.Done() {
+			executor, queueMap, _ := executorIt.Next()
+			if queueMap == nil {
+				continue
+			}
+			queueIt := queueMap.Iterator()
+			for !queueIt.Done() {
+				queue, pcMap, _ := queueIt.Next()
+				if pcMap == nil {
+					continue
+				}
+				pcIt := pcMap.Iterator()
+				for !pcIt.Done() {
+					pc, bucket, _ := pcIt.Next()
+					result[aggregateRunningTestKey{pool: pool, executor: executor, queue: queue, pc: pc}] = bucket.resources
+				}
+			}
+		}
+	}
+	return result
+}
+
+type aggregateRunningTestKey struct {
+	pool     string
+	executor string
+	queue    string
+	pc       string
 }
 
 func requireAggregatesEqual(t *testing.T, want, got map[aggregateTestKey]internaltypes.ResourceList, context string) {
