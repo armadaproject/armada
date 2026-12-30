@@ -118,6 +118,31 @@ jobs:
 $ armadactl submit ./docs/quickstart/job-queue-a-preemptive.yaml
 ```
 
+## Looking at your jobs
+
+`armadactl get job <job-id>` prints everything that is known of a job: its state, its resources, its runs, the job spec
+it was submitted with and, if it did not succeed, why. For a run that failed that is its error, such as the exit code of
+a container, and for a job that was rejected it is the reason it was rejected. It prints yaml, or json with `-o json`.
+
+```bash
+$ armadactl get job 01m8w9p44m6jdxxef6mvbw8rhg
+```
+
+`armadactl get jobs` lists jobs, newest first, a page at a time, without their job specs. `--filters` is a JSON list
+of conditions that a job must meet, `--order` says what they are ordered by, and `--skip` and `--take` page through
+them. Jobs that tie on the order, such as jobs that were submitted together, are in no fixed order, so a page can
+repeat a job or miss one: order by `jobId`, which no two jobs share and which is the default, to avoid that. A page is
+cut from the jobs that meet the filters when its request is made, so jobs that are added, removed or changed between
+two requests can still move jobs from one page to another.
+
+```bash
+$ armadactl get jobs --filters '[
+    {"field": "queue", "match": "exact", "value": "my-queue"},
+    {"field": "state", "match": "anyOf", "value": ["FAILED", "REJECTED"]}]' --take 20
+```
+
+Run `armadactl get jobs --help` for the fields and matches that a filter can have.
+
 ## Job parameters
 
 Here, we give a complete example of an Armada jobspec with all available parameters.
