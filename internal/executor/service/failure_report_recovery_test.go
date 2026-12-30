@@ -66,7 +66,7 @@ func TestPodIssueService_DeleteAction_FailedEscalationReportsOriginalFailureOnce
 
 	pod := makeFailedPodWithExitCode(t, 42)
 	addPod(t, fakeClusterContext, pod)
-	registered, err := podIssueService.DetectAndRegisterDeleteActionIssue(pod)
+	registered, err := podIssueService.DetectAndRegisterDeleteActionIssue(newFailedPod(podIssueService.clusterContext, podIssueService.classifier, pod))
 	require.NoError(t, err)
 	require.True(t, registered)
 	runId := util.ExtractJobRunId(pod)

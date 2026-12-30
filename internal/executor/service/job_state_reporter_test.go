@@ -546,7 +546,7 @@ func (s *stubIssueHandler) HasIssue(runId string) bool {
 	return exists
 }
 
-func (s *stubIssueHandler) DetectAndRegisterIssuesForFailedPod(pod *v1.Pod) (bool, error) {
+func (s *stubIssueHandler) DetectAndRegisterIssuesForFailedPod(_ FailedPod) (bool, error) {
 	return s.detectResult, s.detectError
 }
 
