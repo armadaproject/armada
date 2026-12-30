@@ -875,6 +875,7 @@ func addPoolResources(
 	knownQueues map[string]bool,
 	homePool bool,
 	awayPool bool,
+	allocate bool,
 ) {
 	executorIt := executorMap.Iterator()
 	for !executorIt.Done() {
@@ -897,7 +898,7 @@ func addPoolResources(
 				if homePool {
 					addResource(info.DemandByQueueAndPriorityClass, queue, pc, rl)
 				}
-				if active {
+				if active && allocate {
 					if homePool {
 						addResource(info.AllocatedByQueueAndPriorityClass, queue, pc, rl)
 					} else if awayPool {
