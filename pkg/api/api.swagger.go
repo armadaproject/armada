@@ -1652,6 +1652,10 @@ func SwaggerJsonTemplate() string {
 		"        \"requestor\": {\n" +
 		"          \"type\": \"string\"\n" +
 		"        },\n" +
+		"        \"retryable\": {\n" +
+		"          \"description\": \"Retryable is true when a retry policy retries the job after the preemption, so the\\njob is queued again. It is false when the preemption ends the job.\",\n" +
+		"          \"type\": \"boolean\"\n" +
+		"        },\n" +
 		"        \"runId\": {\n" +
 		"          \"type\": \"string\"\n" +
 		"        }\n" +

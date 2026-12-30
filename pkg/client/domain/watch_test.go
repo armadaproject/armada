@@ -257,16 +257,20 @@ func TestWatchContext_NonRetryableFailedEventIsTerminal(t *testing.T) {
 	assert.Equal(t, 1, watchContext.GetNumberOfFinishedJobs())
 }
 
-func TestWatchContext_PreemptedEventIsTerminal(t *testing.T) {
+func TestWatchContext_PreemptedEvent(t *testing.T) {
 	now := time.Now().UTC()
 	tests := map[string]struct {
-		events []api.Event
+		events           []api.Event
+		expectedStatus   JobStatus
+		expectedFinished bool
 	}{
 		"Preempted job is finished": {
 			events: []api.Event{
 				&api.JobRunningEvent{JobId: "1"},
 				&api.JobPreemptedEvent{JobId: "1"},
 			},
+			expectedStatus:   Preempted,
+			expectedFinished: true,
 		},
 		"Preempted job stays preempted after a JobFailedEvent": {
 			events: []api.Event{
@@ -274,6 +278,8 @@ func TestWatchContext_PreemptedEventIsTerminal(t *testing.T) {
 				&api.JobPreemptedEvent{JobId: "1"},
 				&api.JobFailedEvent{JobId: "1"},
 			},
+			expectedStatus:   Preempted,
+			expectedFinished: true,
 		},
 		"Preempted job ignores an older event": {
 			events: []api.Event{
@@ -281,6 +287,16 @@ func TestWatchContext_PreemptedEventIsTerminal(t *testing.T) {
 				&api.JobPreemptedEvent{JobId: "1", Created: protoutil.ToTimestamp(now.Add(2 * time.Second))},
 				&api.JobQueuedEvent{JobId: "1", Created: protoutil.ToTimestamp(now.Add(time.Second))},
 			},
+			expectedStatus:   Preempted,
+			expectedFinished: true,
+		},
+		"A retryable preemption queues the job again": {
+			events: []api.Event{
+				&api.JobRunningEvent{JobId: "1"},
+				&api.JobPreemptedEvent{JobId: "1", Retryable: true},
+			},
+			expectedStatus:   Queued,
+			expectedFinished: false,
 		},
 	}
 	for name, tc := range tests {
@@ -290,9 +306,13 @@ func TestWatchContext_PreemptedEventIsTerminal(t *testing.T) {
 				watchContext.ProcessEvent(event)
 			}
 
-			assert.Equal(t, JobStatus(Preempted), watchContext.GetJobInfo("1").Status)
-			assert.True(t, watchContext.AreJobsFinished([]string{"1"}))
-			assert.Equal(t, 1, watchContext.GetNumberOfFinishedJobs())
+			assert.Equal(t, tc.expectedStatus, watchContext.GetJobInfo("1").Status)
+			assert.Equal(t, tc.expectedFinished, watchContext.AreJobsFinished([]string{"1"}))
+			expectedFinishedJobs := 0
+			if tc.expectedFinished {
+				expectedFinishedJobs = 1
+			}
+			assert.Equal(t, expectedFinishedJobs, watchContext.GetNumberOfFinishedJobs(), "the job counts once")
 		})
 	}
 }

@@ -205,7 +205,13 @@ func updateJobInfo(info *JobInfo, event api.Event) {
 	case *api.JobCancelledEvent:
 		info.Status = Cancelled
 	case *api.JobPreemptedEvent:
-		info.Status = Preempted
+		if typed.Retryable {
+			// A retry policy retries the job after the preemption, so the scheduler queues the job again.
+			info.Status = Queued
+			resetPodStatus(info)
+		} else {
+			info.Status = Preempted
+		}
 
 	// pod events:
 	case *api.JobPendingEvent:

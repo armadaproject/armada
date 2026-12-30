@@ -1641,6 +1641,10 @@
         "requestor": {
           "type": "string"
         },
+        "retryable": {
+          "description": "Retryable is true when a retry policy retries the job after the preemption, so the\njob is queued again. It is false when the preemption ends the job.",
+          "type": "boolean"
+        },
         "runId": {
           "type": "string"
         }

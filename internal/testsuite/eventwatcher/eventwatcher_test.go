@@ -11,8 +11,19 @@ import (
 )
 
 func TestIsTerminalEvent(t *testing.T) {
-	msg := &api.EventMessage{Events: &api.EventMessage_Preempted{Preempted: &api.JobPreemptedEvent{JobId: "1"}}}
-	assert.True(t, isTerminalEvent(msg))
+	tests := map[string]struct {
+		retryable bool
+		expected  bool
+	}{
+		"a preemption that ends the job is terminal":               {retryable: false, expected: true},
+		"a preemption that a retry policy retries is not terminal": {retryable: true, expected: false},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			msg := &api.EventMessage{Events: &api.EventMessage_Preempted{Preempted: &api.JobPreemptedEvent{JobId: "1", Retryable: tc.retryable}}}
+			assert.Equal(t, tc.expected, isTerminalEvent(msg))
+		})
+	}
 }
 
 func TestErrorOnNoActiveJobs(t *testing.T) {
@@ -40,6 +51,23 @@ func TestErrorOnNoActiveJobs(t *testing.T) {
 			jobIds:         map[string]bool{"1": true, "2": true},
 			events:         []*api.EventMessage{submitted("1"), submitted("2"), preempted("1"), failed("1")},
 			expectNoActive: false,
+		},
+		"Retryable preempted job stays active": {
+			jobIds: map[string]bool{"1": true},
+			events: []*api.EventMessage{
+				submitted("1"),
+				{Events: &api.EventMessage_Preempted{Preempted: &api.JobPreemptedEvent{JobId: "1", Retryable: true}}},
+			},
+			expectNoActive: false,
+		},
+		"A retried job exits once at its terminal preemption": {
+			jobIds: map[string]bool{"1": true},
+			events: []*api.EventMessage{
+				submitted("1"),
+				{Events: &api.EventMessage_Preempted{Preempted: &api.JobPreemptedEvent{JobId: "1", Retryable: true}}},
+				preempted("1"),
+			},
+			expectNoActive: true,
 		},
 		"Duplicate preempted event counts as one exit": {
 			jobIds:         map[string]bool{"1": true, "2": true},
