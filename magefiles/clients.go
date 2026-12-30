@@ -127,20 +127,20 @@ func runRustClientChecks() error {
 			return err
 		}
 	}
-	return checkRustGeneratedCode(manifest)
+	return checkRustGeneratedCode()
 }
 
-// checkRustGeneratedCode regenerates the Rust code of the protos, as the build does with ARMADA_GENERATE, and fails
-// when that changes what is there. It compares the files before and after, and not with what is committed, so that
+// checkRustGeneratedCode regenerates the Rust code of the protos with BuildRust, as rust-client does, and fails when
+// that changes what is there. It compares the files before and after, and not with what is committed, so that
 // changes of the files that are not committed yet do not fail it. Files that were out of date stay regenerated, to be
 // committed.
-func checkRustGeneratedCode(manifest string) error {
+func checkRustGeneratedCode() error {
 	const genDir = "client/rust/src/gen"
 	before, err := readFiles(genDir)
 	if err != nil {
 		return err
 	}
-	if err := runCommand("", map[string]string{"ARMADA_GENERATE": "1"}, "cargo", "build", "--manifest-path", manifest); err != nil {
+	if err := BuildRust(); err != nil {
 		return err
 	}
 	after, err := readFiles(genDir)
