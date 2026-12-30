@@ -470,6 +470,37 @@ func SwaggerJsonTemplate() string {
 		"        }\n" +
 		"      }\n" +
 		"    },\n" +
+		"    \"/v1/jobs/{jobId}\": {\n" +
+		"      \"get\": {\n" +
+		"        \"tags\": [\n" +
+		"          \"Jobs\"\n" +
+		"        ],\n" +
+		"        \"summary\": \"Gets one job, with what ListJobs lists of it and what GetJobDetails gives of it, read together. It fails with\\nNOT_FOUND if the server does not know the job, as GetQueue does for a queue.\",\n" +
+		"        \"operationId\": \"GetJob\",\n" +
+		"        \"parameters\": [\n" +
+		"          {\n" +
+		"            \"type\": \"string\",\n" +
+		"            \"name\": \"jobId\",\n" +
+		"            \"in\": \"path\",\n" +
+		"            \"required\": true\n" +
+		"          }\n" +
+		"        ],\n" +
+		"        \"responses\": {\n" +
+		"          \"200\": {\n" +
+		"            \"description\": \"A successful response.\",\n" +
+		"            \"schema\": {\n" +
+		"              \"$ref\": \"#/definitions/apiGetJobResponse\"\n" +
+		"            }\n" +
+		"          },\n" +
+		"          \"default\": {\n" +
+		"            \"description\": \"An unexpected error response.\",\n" +
+		"            \"schema\": {\n" +
+		"              \"$ref\": \"#/definitions/runtimeError\"\n" +
+		"            }\n" +
+		"          }\n" +
+		"        }\n" +
+		"      }\n" +
+		"    },\n" +
 		"    \"/v1/jobset/cancel\": {\n" +
 		"      \"post\": {\n" +
 		"        \"tags\": [\n" +
@@ -1088,6 +1119,20 @@ func SwaggerJsonTemplate() string {
 		"          \"additionalProperties\": {\n" +
 		"            \"$ref\": \"#/definitions/apiActiveQueues\"\n" +
 		"          }\n" +
+		"        }\n" +
+		"      }\n" +
+		"    },\n" +
+		"    \"apiGetJobResponse\": {\n" +
+		"      \"description\": \"One job with everything that is known of it.\",\n" +
+		"      \"type\": \"object\",\n" +
+		"      \"properties\": {\n" +
+		"        \"details\": {\n" +
+		"          \"description\": \"The job as GetJobDetails gives it, with its job spec, why its runs did not succeed, and why it was rejected if it\\nwas. It is of the same moment as job: the two are read together.\",\n" +
+		"          \"$ref\": \"#/definitions/apiJobDetails\"\n" +
+		"        },\n" +
+		"        \"job\": {\n" +
+		"          \"description\": \"The job as ListJobs lists it, with what it requests, who owns it and its runs.\",\n" +
+		"          \"$ref\": \"#/definitions/apiJobSummary\"\n" +
 		"        }\n" +
 		"      }\n" +
 		"    },\n" +
