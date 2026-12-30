@@ -19,7 +19,6 @@ import (
 	log "github.com/armadaproject/armada/internal/common/logging"
 	armadamaps "github.com/armadaproject/armada/internal/common/maps"
 	"github.com/armadaproject/armada/internal/common/observability/observe"
-	protoutil "github.com/armadaproject/armada/internal/common/proto"
 	armadaslices "github.com/armadaproject/armada/internal/common/slices"
 	"github.com/armadaproject/armada/internal/common/types"
 	"github.com/armadaproject/armada/internal/common/util"
@@ -35,6 +34,7 @@ import (
 	"github.com/armadaproject/armada/internal/scheduler/schedulerobjects"
 	schedulerconstraints "github.com/armadaproject/armada/internal/scheduler/scheduling/constraints"
 	schedulercontext "github.com/armadaproject/armada/internal/scheduler/scheduling/context"
+	"github.com/armadaproject/armada/internal/scheduler/scheduling/executorstate"
 	"github.com/armadaproject/armada/internal/scheduler/scheduling/fairness"
 	"github.com/armadaproject/armada/pkg/api"
 )
@@ -190,6 +190,12 @@ func (l *FairSchedulingAlgo) Schedule(
 		return nil, observe.Error(span, err)
 	}
 
+	executorState, err := l.newExecutorState(ctx, txn, executors)
+	if err != nil {
+		return nil, observe.Error(span, err)
+	}
+	executorState.LogHealth(ctx)
+
 	for _, pool := range l.schedulingConfig.Pools {
 		startTime := l.clock.Now()
 		reconciliation, ok := reconciliationByPool[pool.Name]
@@ -201,7 +207,7 @@ func (l *FairSchedulingAlgo) Schedule(
 		if reconciliation.Err() != nil {
 			outcome = reconciliation.Outcome()
 		} else {
-			outcome, schedulingResult, err = l.runPoolSchedulingRound(ctx, pool, txn, executors, shortJobPenalty)
+			outcome, schedulingResult, err = l.runPoolSchedulingRound(ctx, pool, txn, executorState, shortJobPenalty)
 			if err != nil {
 				return nil, observe.Error(span, err)
 			}
@@ -255,7 +261,7 @@ func (l *FairSchedulingAlgo) runPoolSchedulingRound(
 	ctx *armadacontext.Context,
 	pool configuration.PoolConfig,
 	txn *jobdb.Txn,
-	executors []*schedulerobjects.Executor,
+	executorState *executorstate.ExecutorState,
 	shortJobPenalty *ShortJobPenaltySnapshot,
 ) (*PoolSchedulingOutcome, *SchedulingResult, error) {
 	select {
@@ -264,10 +270,7 @@ func (l *FairSchedulingAlgo) runPoolSchedulingRound(
 	default:
 	}
 
-	// It is important to pass the validated executors here
-	// This is because the validation ensures those nodes are inline with the jobs
-	// If we use a different copy of nodes (possibly more to date copy) it may no longer align with the jobs/runs
-	fsctx, err := l.newFairSchedulingAlgoContext(ctx, txn, executors, pool, shortJobPenalty)
+	fsctx, err := l.newFairSchedulingAlgoContext(ctx, txn, executorState, pool, shortJobPenalty)
 	if err != nil {
 		return NewPoolSchedulingOutcome(PoolSchedulingTerminationReasonSchedulingDisabled, errors.WithMessagef(err, "failed to create scheduling algo context")), nil, nil
 	}
@@ -445,7 +448,13 @@ func markAsFailedReconciliation(clock clock.Clock, job *jobdb.Job) *jobdb.Job {
 	return job.WithQueued(false).WithFailed(true).WithUpdatedRun(run)
 }
 
-func (l *FairSchedulingAlgo) newFairSchedulingAlgoContext(ctx *armadacontext.Context, txn *jobdb.Txn, executors []*schedulerobjects.Executor, currentPool configuration.PoolConfig, shortJobPenalty *ShortJobPenaltySnapshot) (*FairSchedulingAlgoContext, error) {
+func (l *FairSchedulingAlgo) newFairSchedulingAlgoContext(
+	ctx *armadacontext.Context,
+	txn *jobdb.Txn,
+	executorState *executorstate.ExecutorState,
+	currentPool configuration.PoolConfig,
+	shortJobPenalty *ShortJobPenaltySnapshot,
+) (*FairSchedulingAlgoContext, error) {
 	queues, err := l.queueCache.GetAll(ctx)
 	if err != nil {
 		return nil, err
@@ -476,12 +485,9 @@ func (l *FairSchedulingAlgo) newFairSchedulingAlgoContext(ctx *armadacontext.Con
 	allJobs = append(allJobs, leasedJobs...)
 	allJobs = append(allJobs, queuedJobs...)
 
-	activeExecutorsSet := armadamaps.FromSlice(executors,
-		func(ex *schedulerobjects.Executor) string { return ex.Id },
-		func(_ *schedulerobjects.Executor) bool { return true })
 	jobSchedulingInfo, err := l.newCalculateJobSchedulingInfo(ctx,
 		txn,
-		activeExecutorsSet,
+		executorState.ExecutorIds(),
 		queueByName,
 		allJobs,
 		currentPool.Name,
@@ -499,20 +505,6 @@ func (l *FairSchedulingAlgo) newFairSchedulingAlgoContext(ctx *armadacontext.Con
 		inUsePriorityClasses,
 		l.resourceListFactory,
 	)
-
-	// Filter out any executor that isn't acknowledging jobs in a timely fashion
-	// Note that we do this after aggregating allocation across clusters for fair share.
-	healthyExecutors := l.filterStaleExecutors(ctx, executors)
-	healthyExecutors = l.filterLaggingExecutors(ctx, healthyExecutors, jobSchedulingInfo.jobsByExecutorId)
-	executorSettings, err := l.executorRepository.GetExecutorSettings(ctx)
-	if err != nil {
-		return nil, err
-	}
-	healthyExecutors = l.filterCordonedExecutors(ctx, healthyExecutors, executorSettings)
-
-	nodes := nodeFactory.FromSchedulerObjectsExecutors(healthyExecutors, func(errMes string) {
-		ctx.Error(errMes)
-	})
 
 	currentPoolJobs := jobSchedulingInfo.jobsByPool[currentPool.Name]
 	otherPoolsJobs := []*jobdb.Job{}
@@ -536,10 +528,10 @@ func (l *FairSchedulingAlgo) newFairSchedulingAlgoContext(ctx *armadacontext.Con
 		}
 	}
 
-	crossPoolNames := currentPool.GetCrossPoolSchedulingPools()
-	poolNodes := armadaslices.Filter(nodes, func(node *internaltypes.Node) bool {
-		return node.GetPool() == currentPool.Name || slices.Contains(crossPoolNames, node.GetPool())
-	})
+	poolNodes := []*internaltypes.Node{}
+	for _, nodePool := range currentPool.GetNodePools() {
+		poolNodes = append(poolNodes, executorState.GetHealthyNodesForPool(nodePool, nodeFactory)...)
+	}
 
 	nodeDb, err := l.constructNodeDb(inUsePriorityClasses, currentPool, currentPoolJobs, otherPoolsJobs, poolNodes)
 	if err != nil {
@@ -606,7 +598,6 @@ func getQueuedJobs(txn *jobdb.Txn, pools []string) []*jobdb.Job {
 }
 
 type jobSchedulingInfo struct {
-	jobsByExecutorId                     map[string][]*jobdb.Job
 	jobsByPool                           map[string][]*jobdb.Job
 	allocatedByQueueAndPriorityClass     map[string]map[string]internaltypes.ResourceList
 	awayAllocatedByQueueAndPriorityClass map[string]map[string]internaltypes.ResourceList
@@ -673,7 +664,6 @@ func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Conte
 	queues map[string]*api.Queue, jobs []*jobdb.Job, currentPool string, awayAllocationPools []string, allPools []string,
 	shortJobPenalty *ShortJobPenaltySnapshot,
 ) (*jobSchedulingInfo, error) {
-	jobsByExecutorId := make(map[string][]*jobdb.Job, len(activeExecutorsSet))
 	jobsByPool := make(map[string][]*jobdb.Job, len(l.schedulingConfig.Pools))
 	queuedDemandByQueueAndPriorityClass := make(map[string]map[string]internaltypes.ResourceList, len(queues))
 	runningDemandByQueueAndPriorityClass := make(map[string]map[string]internaltypes.ResourceList, len(queues))
@@ -694,7 +684,7 @@ func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Conte
 			continue
 		}
 		// The resources of a job that stops for a preemption belong to the job that replaces it.
-		// The job stays in jobsByPool and jobsByExecutorId, so that the checks of its run see it.
+		// The job stays in jobsByPool, so that the checks of its run see it.
 		resourcesReleased := job.StoppingForPreemption()
 
 		inUsePriorityClasses[job.PriorityClassName()] = true
@@ -774,13 +764,10 @@ func (l *FairSchedulingAlgo) calculateJobSchedulingInfo(ctx *armadacontext.Conte
 				awayAllocation[job.PriorityClassName()] = awayAllocation[job.PriorityClassName()].Add(job.AllResourceRequirements())
 			}
 		}
-
-		jobsByExecutorId[executorId] = append(jobsByExecutorId[executorId], job)
 	}
 
 	shortJobPenaltyByQueue := shortJobPenalty.GetPenaltiesForPool(currentPool)
 	return &jobSchedulingInfo{
-		jobsByExecutorId:                     jobsByExecutorId,
 		jobsByPool:                           jobsByPool,
 		allocatedByQueueAndPriorityClass:     allocatedByQueueAndPriorityClass,
 		awayAllocatedByQueueAndPriorityClass: awayAllocatedByQueueAndPriorityClass,
@@ -1241,75 +1228,21 @@ func populateNodeDb(poolConfig configuration.PoolConfig, nodeDb *nodedb.NodeDb, 
 	return nil
 }
 
-// filterCordonedExecutors returns all executors which aren't marked as cordoned from the provided executorSettings
-func (l *FairSchedulingAlgo) filterCordonedExecutors(ctx *armadacontext.Context, executors []*schedulerobjects.Executor, executorSettings []*schedulerobjects.ExecutorSettings) []*schedulerobjects.Executor {
-	settingsMap := map[string]*schedulerobjects.ExecutorSettings{}
-	for _, es := range executorSettings {
-		settingsMap[es.ExecutorId] = es
+// newExecutorState builds the state of all executors for this scheduling cycle.
+func (l *FairSchedulingAlgo) newExecutorState(ctx *armadacontext.Context, txn *jobdb.Txn, executors []*schedulerobjects.Executor) (*executorstate.ExecutorState, error) {
+	executorSettings, err := l.executorRepository.GetExecutorSettings(ctx)
+	if err != nil {
+		return nil, err
 	}
-	notCordoned := func(e *schedulerobjects.Executor) bool {
-		settings, ok := settingsMap[e.Id]
-		cordoned := ok && settings.Cordoned
-		if cordoned {
-			ctx.Infof("Ignoring executor %s as it was cordoned for reason: %s", e.Id, settings.CordonReason)
-		}
-		return !cordoned
-	}
-	return armadaslices.Filter(executors, notCordoned)
-}
-
-// filterStaleExecutors returns all executors which have sent a lease request within the duration given by l.schedulingConfig.ExecutorTimeout.
-// This ensures that we don't continue to assign jobs to executors that are no longer active.
-func (l *FairSchedulingAlgo) filterStaleExecutors(ctx *armadacontext.Context, executors []*schedulerobjects.Executor) []*schedulerobjects.Executor {
-	activeExecutors := make([]*schedulerobjects.Executor, 0, len(executors))
-	cutoff := l.clock.Now().Add(-l.schedulingConfig.ExecutorTimeout)
-	for _, executor := range executors {
-		lastUpdateTime := protoutil.ToStdTime(executor.LastUpdateTime)
-		if lastUpdateTime.After(cutoff) {
-			activeExecutors = append(activeExecutors, executor)
-		} else {
-			ctx.Infof("Ignoring executor %s because it hasn't heartbeated since %s", executor.Id, executor.LastUpdateTime)
-		}
-	}
-	return activeExecutors
-}
-
-// filterLaggingExecutors returns all executors with <= l.schedulingConfig.MaxUnacknowledgedJobsPerExecutor unacknowledged jobs,
-// where unacknowledged means the executor has not echoed the job since it was scheduled.
-//
-// Used to rate-limit scheduling onto executors that can't keep up.
-func (l *FairSchedulingAlgo) filterLaggingExecutors(
-	ctx *armadacontext.Context,
-	executors []*schedulerobjects.Executor,
-	leasedJobsByExecutor map[string][]*jobdb.Job,
-) []*schedulerobjects.Executor {
-	activeExecutors := make([]*schedulerobjects.Executor, 0, len(executors))
-	for _, executor := range executors {
-		leasedJobs := leasedJobsByExecutor[executor.Id]
-		executorRuns := executor.AllRuns()
-		executorRunIds := make(map[string]bool, len(executorRuns))
-		for _, run := range executorRuns {
-			executorRunIds[run] = true
-		}
-
-		var numUnacknowledgedJobs uint
-		for _, leasedJob := range leasedJobs {
-			// The executor already acknowledged the run of a job that stops, and the lease API
-			// never sends that run again.
-			if leasedJob.HasRuns() && !leasedJob.InTerminalState() && !leasedJob.Stopping() {
-				if !executorRunIds[leasedJob.LatestRun().Id()] {
-					numUnacknowledgedJobs++
-				}
-			}
-		}
-		if numUnacknowledgedJobs <= l.schedulingConfig.MaxUnacknowledgedJobsPerExecutor {
-			activeExecutors = append(activeExecutors, executor)
-		} else {
-			ctx.Warnf(
-				"%d unacknowledged jobs on executor %s exceeds limit of %d; executor will not be considered for scheduling",
-				numUnacknowledgedJobs, executor.Id, l.schedulingConfig.MaxUnacknowledgedJobsPerExecutor,
-			)
-		}
-	}
-	return activeExecutors
+	return executorstate.NewExecutorState(
+		ctx,
+		executors,
+		executorSettings,
+		txn.GetAllLeasedJobs(),
+		l.clock.Now(),
+		executorstate.ExecutorHealthConfig{
+			ExecutorTimeout:                  l.schedulingConfig.ExecutorTimeout,
+			MaxUnacknowledgedJobsPerExecutor: l.schedulingConfig.MaxUnacknowledgedJobsPerExecutor,
+		},
+	), nil
 }
