@@ -9,6 +9,7 @@ import (
 	"github.com/armadaproject/armada/internal/common/armadacontext"
 	"github.com/armadaproject/armada/internal/common/compress"
 	"github.com/armadaproject/armada/internal/common/database/lookout"
+	"github.com/armadaproject/armada/internal/lookout/testutil"
 	"github.com/armadaproject/armada/internal/lookoutingester/instructions"
 	"github.com/armadaproject/armada/internal/lookoutingester/lookoutdb"
 	"github.com/armadaproject/armada/internal/lookoutingester/metrics"
@@ -24,7 +25,7 @@ func TestGetJobRunDebugMessage(t *testing.T) {
 			"",
 		}
 		for _, expected := range debugMessageStrings {
-			_ = NewJobSimulator(converter, store).
+			_ = testutil.NewJobSimulator(converter, store).
 				Submit(queue, jobSet, owner, namespace, baseTime, basicJobOpts).
 				Lease(runId, cluster, node, pool, baseTime).
 				Pending(runId, cluster, baseTime).

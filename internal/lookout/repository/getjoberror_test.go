@@ -9,6 +9,7 @@ import (
 	"github.com/armadaproject/armada/internal/common/armadacontext"
 	"github.com/armadaproject/armada/internal/common/compress"
 	"github.com/armadaproject/armada/internal/common/database/lookout"
+	"github.com/armadaproject/armada/internal/lookout/testutil"
 	"github.com/armadaproject/armada/internal/lookoutingester/instructions"
 	"github.com/armadaproject/armada/internal/lookoutingester/lookoutdb"
 	"github.com/armadaproject/armada/internal/lookoutingester/metrics"
@@ -19,8 +20,8 @@ func TestGetJobError(t *testing.T) {
 		converter := instructions.NewInstructionConverter(metrics.Get().Metrics, userAnnotationPrefix, []string{}, &compress.NoOpCompressor{})
 		store := lookoutdb.NewLookoutDb(db, nil, metrics.Get(), 10, 10)
 		errMsg := "some bad error happened!"
-		_ = NewJobSimulator(converter, store).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		_ = testutil.NewJobSimulator(converter, store).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				JobId:            jobId,
 				Priority:         priority,
 				PriorityClass:    priorityClass,

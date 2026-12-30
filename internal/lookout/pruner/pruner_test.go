@@ -16,7 +16,7 @@ import (
 	"github.com/armadaproject/armada/internal/common/database/lookout"
 	"github.com/armadaproject/armada/internal/common/slices"
 	"github.com/armadaproject/armada/internal/common/util"
-	"github.com/armadaproject/armada/internal/lookout/repository"
+	lookouttestutil "github.com/armadaproject/armada/internal/lookout/testutil"
 	"github.com/armadaproject/armada/internal/lookoutingester/instructions"
 	"github.com/armadaproject/armada/internal/lookoutingester/lookoutdb"
 	"github.com/armadaproject/armada/internal/lookoutingester/metrics"
@@ -267,8 +267,8 @@ func TestPruneDb(t *testing.T) {
 
 func storeJob(job testJob, db *lookoutdb.LookoutDb, converter *instructions.InstructionConverter) {
 	runId := uuid.NewString()
-	simulator := repository.NewJobSimulator(converter, db).
-		Submit("queue", "jobSet", "owner", "namespace", job.ts, &repository.JobOptions{
+	simulator := lookouttestutil.NewJobSimulator(converter, db).
+		Submit("queue", "jobSet", "owner", "namespace", job.ts, &lookouttestutil.JobOptions{
 			JobId: job.jobId,
 			Annotations: map[string]string{
 				"armadaproject.io/test-1": "one",

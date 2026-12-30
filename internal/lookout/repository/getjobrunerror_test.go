@@ -10,6 +10,7 @@ import (
 	"github.com/armadaproject/armada/internal/common/armadacontext"
 	"github.com/armadaproject/armada/internal/common/compress"
 	"github.com/armadaproject/armada/internal/common/database/lookout"
+	"github.com/armadaproject/armada/internal/lookout/testutil"
 	"github.com/armadaproject/armada/internal/lookoutingester/instructions"
 	"github.com/armadaproject/armada/internal/lookoutingester/lookoutdb"
 	"github.com/armadaproject/armada/internal/lookoutingester/metrics"
@@ -25,7 +26,7 @@ func TestGetJobRunError(t *testing.T) {
 			"",
 		}
 		for _, expected := range errorStrings {
-			_ = NewJobSimulator(converter, store).
+			_ = testutil.NewJobSimulator(converter, store).
 				Submit(queue, jobSet, owner, namespace, baseTime, basicJobOpts).
 				Lease(runId, cluster, node, pool, baseTime).
 				Pending(runId, cluster, baseTime).
@@ -56,7 +57,7 @@ func TestGetJobRunErrorForRetriedJob(t *testing.T) {
 			retryError = "input file could not be read"
 		)
 		retryTime := baseTime.Add(time.Minute)
-		NewJobSimulator(converter, store).
+		testutil.NewJobSimulator(converter, store).
 			Submit(queue, jobSet, owner, namespace, baseTime, basicJobOpts).
 			Lease(runId, cluster, node, pool, baseTime).
 			Pending(runId, cluster, baseTime).

@@ -8,6 +8,7 @@ import (
 	clock "k8s.io/utils/clock/testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,6 +20,7 @@ import (
 	"github.com/armadaproject/armada/internal/common/database/lookout"
 	"github.com/armadaproject/armada/internal/common/util"
 	"github.com/armadaproject/armada/internal/lookout/model"
+	"github.com/armadaproject/armada/internal/lookout/testutil"
 	"github.com/armadaproject/armada/internal/lookoutingester/instructions"
 	"github.com/armadaproject/armada/internal/lookoutingester/lookoutdb"
 	"github.com/armadaproject/armada/internal/lookoutingester/metrics"
@@ -47,7 +49,7 @@ var (
 	priorityClass    = "default"
 	runId            = "123e4567-e89b-12d3-a456-426614174001"
 	node             = "node-1"
-	basicJobOpts     = &JobOptions{
+	basicJobOpts     = &testutil.JobOptions{
 		Priority:         priority,
 		PriorityClass:    priorityClass,
 		Cpu:              cpu,
@@ -70,8 +72,8 @@ func withGetJobsSetup(f func(*instructions.InstructionConverter, *lookoutdb.Look
 
 func TestGetJobsSingle(t *testing.T) {
 	err := withGetJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGetJobsRepository, testClock *clock.FakeClock) error {
-		job := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				JobId:            jobId,
 				Priority:         priority,
 				PriorityClass:    "other-than-default",
@@ -105,7 +107,7 @@ func TestGetJobsIncludesCancelUserOnCancelled(t *testing.T) {
 	err := withGetJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGetJobsRepository, testClock *clock.FakeClock) error {
 		opts := *basicJobOpts
 		opts.JobId = jobId
-		job := NewJobSimulatorWithClock(converter, store, testClock).
+		job := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, baseTime, &opts).
 			Cancelled(baseTime.Add(time.Minute), cancelUser).
 			Build().
@@ -138,7 +140,7 @@ func TestGetJobsIncludesReprioritizeUser(t *testing.T) {
 	err := withGetJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGetJobsRepository, testClock *clock.FakeClock) error {
 		opts := *basicJobOpts
 		opts.JobId = jobId
-		job := NewJobSimulatorWithClock(converter, store, testClock).
+		job := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, baseTime, &opts).
 			ReprioritizedBy(42, owner, baseTime.Add(time.Minute)).
 			Build().
@@ -172,12 +174,12 @@ func TestGetJobsIncludesPreemptUser(t *testing.T) {
 		opts := *basicJobOpts
 		opts.JobId = jobId
 		preemptUser := "preempt-user"
-		job := NewJobSimulatorWithClock(converter, store, testClock).
+		job := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, baseTime, &opts).
 			Build().
 			Job()
 
-		_, err := repo.db.Exec(armadacontext.TODO(), "UPDATE job SET preempt_user = $1 WHERE job_id = $2", preemptUser, jobId)
+		_, err := repo.db.(*pgxpool.Pool).Exec(armadacontext.TODO(), "UPDATE job SET preempt_user = $1 WHERE job_id = $2", preemptUser, jobId)
 		require.NoError(t, err)
 
 		result, err := repo.GetJobs(
@@ -212,7 +214,7 @@ func TestGetJobsMultipleRuns(t *testing.T) {
 		firstRunId := uuid.NewString()
 		secondRunId := uuid.NewString()
 
-		job := NewJobSimulatorWithClock(converter, store, testClock).
+		job := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, baseTime, basicJobOpts).
 			Lease(firstRunId, cluster, node, pool, baseTime).
 			Pending(firstRunId, cluster, baseTime).
@@ -240,7 +242,7 @@ func TestGetJobsFilterByAnyRunId(t *testing.T) {
 	err := withGetJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGetJobsRepository, testClock *clock.FakeClock) error {
 		firstRunId := uuid.NewString()
 
-		job := NewJobSimulatorWithClock(converter, store, testClock).
+		job := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, baseTime, basicJobOpts).
 			Lease(firstRunId, cluster, node, pool, baseTime).
 			Pending(firstRunId, cluster, baseTime).
@@ -266,35 +268,43 @@ func TestGetJobsFilterByAnyRunId(t *testing.T) {
 
 func TestGetJobsPodNameOfRunFromBeforeLookoutStoredPodNames(t *testing.T) {
 	tests := map[string]struct {
-		run      func(js *JobSimulator, runId string) *JobSimulator
+		run      func(js *testutil.JobSimulator, runId string) *testutil.JobSimulator
 		wantName bool
 	}{
 		"a run that reached pending gets the job-scoped name": {
-			run:      func(js *JobSimulator, runId string) *JobSimulator { return js.Pending(runId, cluster, baseTime) },
+			run: func(js *testutil.JobSimulator, runId string) *testutil.JobSimulator {
+				return js.Pending(runId, cluster, baseTime)
+			},
 			wantName: true,
 		},
 		"a run that the executor first saw running gets the job-scoped name": {
-			run:      func(js *JobSimulator, runId string) *JobSimulator { return js.Running(runId, node, baseTime) },
+			run: func(js *testutil.JobSimulator, runId string) *testutil.JobSimulator {
+				return js.Running(runId, node, baseTime)
+			},
 			wantName: true,
 		},
 		"a run that the executor first saw succeeded gets no name": {
-			run: func(js *JobSimulator, runId string) *JobSimulator { return js.RunSucceeded(runId, baseTime) },
+			run: func(js *testutil.JobSimulator, runId string) *testutil.JobSimulator {
+				return js.RunSucceeded(runId, baseTime)
+			},
 		},
 		"a run that the executor first saw failed gets no name": {
-			run: func(js *JobSimulator, runId string) *JobSimulator {
+			run: func(js *testutil.JobSimulator, runId string) *testutil.JobSimulator {
 				return js.RunFailed(runId, node, 1, "failed", "", baseTime)
 			},
 		},
 		"a leased run gets no name": {
-			run: func(js *JobSimulator, runId string) *JobSimulator { return js },
+			run: func(js *testutil.JobSimulator, runId string) *testutil.JobSimulator { return js },
 		},
 		"a run with a returned lease gets no name": {
-			run: func(js *JobSimulator, runId string) *JobSimulator {
+			run: func(js *testutil.JobSimulator, runId string) *testutil.JobSimulator {
 				return js.LeaseReturned(runId, "returned", baseTime)
 			},
 		},
 		"a run with an expired lease gets no name": {
-			run: func(js *JobSimulator, runId string) *JobSimulator { return js.LeaseExpired(runId, baseTime, nil) },
+			run: func(js *testutil.JobSimulator, runId string) *testutil.JobSimulator {
+				return js.LeaseExpired(runId, baseTime, nil)
+			},
 		},
 	}
 	err := lookout.WithLookoutDbs(func(ordinary, hotCold *pgxpool.Pool) error {
@@ -310,8 +320,8 @@ func TestGetJobsPodNameOfRunFromBeforeLookoutStoredPodNames(t *testing.T) {
 					repo := NewSqlGetJobsRepository(db)
 					repo.clock = testClock
 
-					tc.run(NewJobSimulatorWithClock(converter, store, testClock).
-						Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{JobId: jobId}).
+					tc.run(testutil.NewJobSimulatorWithClock(converter, store, testClock).
+						Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{JobId: jobId}).
 						Lease(runId, cluster, node, pool, baseTime), runId).Build()
 					_, err := db.Exec(ctx, "UPDATE job_run SET pod_name = NULL WHERE run_id = $1", runId)
 					require.NoError(t, err)
@@ -380,22 +390,22 @@ func TestGetJobsOrderByJobId(t *testing.T) {
 		secondId := "01f3j0g1md4qx7z5qb148qnjjj"
 		thirdId := "01f3j0g1md4qx7z5qb148qnmmm"
 
-		third := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		third := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				JobId: thirdId,
 			}).
 			Build().
 			Job()
 
-		second := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		second := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				JobId: secondId,
 			}).
 			Build().
 			Job()
 
-		first := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		first := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				JobId: firstId,
 			}).
 			Build().
@@ -446,17 +456,17 @@ func TestGetJobsOrderByJobId(t *testing.T) {
 
 func TestGetJobsOrderBySubmissionTime(t *testing.T) {
 	err := withGetJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGetJobsRepository, testClock *clock.FakeClock) error {
-		third := NewJobSimulatorWithClock(converter, store, testClock).
+		third := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, baseTime.Add(3*time.Second), basicJobOpts).
 			Build().
 			Job()
 
-		second := NewJobSimulatorWithClock(converter, store, testClock).
+		second := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, baseTime.Add(2*time.Second), basicJobOpts).
 			Build().
 			Job()
 
-		first := NewJobSimulatorWithClock(converter, store, testClock).
+		first := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, baseTime, basicJobOpts).
 			Build().
 			Job()
@@ -507,7 +517,7 @@ func TestGetJobsOrderBySubmissionTime(t *testing.T) {
 func TestGetJobsOrderByLastTransitionTime(t *testing.T) {
 	err := withGetJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGetJobsRepository, testClock *clock.FakeClock) error {
 		runId1 := uuid.NewString()
-		third := NewJobSimulatorWithClock(converter, store, testClock).
+		third := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, baseTime, basicJobOpts).
 			Lease(runId1, cluster, node, pool, baseTime).
 			Pending(runId1, cluster, baseTime).
@@ -516,14 +526,14 @@ func TestGetJobsOrderByLastTransitionTime(t *testing.T) {
 			Job()
 
 		runId2 := uuid.NewString()
-		second := NewJobSimulatorWithClock(converter, store, testClock).
+		second := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, baseTime, basicJobOpts).
 			Lease(runId2, cluster, node, pool, baseTime.Add(2*time.Minute)).
 			Pending(runId2, cluster, baseTime.Add(2*time.Minute)).
 			Build().
 			Job()
 
-		first := NewJobSimulatorWithClock(converter, store, testClock).
+		first := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, baseTime, basicJobOpts).
 			Build().
 			Job()
@@ -616,18 +626,18 @@ func TestFilterByUnsupportedMatch(t *testing.T) {
 
 func TestGetJobsById(t *testing.T) {
 	err := withGetJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGetJobsRepository, testClock *clock.FakeClock) error {
-		job := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{JobId: jobId}).
+		job := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{JobId: jobId}).
 			Build().
 			Job()
 
-		_ = NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{JobId: "01f3j0g1md4qx7z5qb148qnaaa"}).
+		_ = testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{JobId: "01f3j0g1md4qx7z5qb148qnaaa"}).
 			Build().
 			Job()
 
-		_ = NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{JobId: "01f3j0g1md4qx7z5qb148qnbbb"}).
+		_ = testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{JobId: "01f3j0g1md4qx7z5qb148qnbbb"}).
 			Build().
 			Job()
 
@@ -656,27 +666,27 @@ func TestGetJobsById(t *testing.T) {
 
 func TestGetJobsByQueue(t *testing.T) {
 	err := withGetJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGetJobsRepository, testClock *clock.FakeClock) error {
-		job := NewJobSimulatorWithClock(converter, store, testClock).
+		job := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, baseTime, basicJobOpts).
 			Build().
 			Job()
 
-		job2 := NewJobSimulatorWithClock(converter, store, testClock).
+		job2 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit("queue-2", jobSet, owner, namespace, baseTime, basicJobOpts).
 			Build().
 			Job()
 
-		job3 := NewJobSimulatorWithClock(converter, store, testClock).
+		job3 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit("queue-3", jobSet, owner, namespace, baseTime, basicJobOpts).
 			Build().
 			Job()
 
-		job4 := NewJobSimulatorWithClock(converter, store, testClock).
+		job4 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit("other-queue", jobSet, owner, namespace, baseTime, basicJobOpts).
 			Build().
 			Job()
 
-		_ = NewJobSimulatorWithClock(converter, store, testClock).
+		_ = testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit("something-else", jobSet, owner, namespace, baseTime, basicJobOpts).
 			Build().
 			Job()
@@ -753,27 +763,27 @@ func TestGetJobsByQueue(t *testing.T) {
 
 func TestGetJobsByJobSet(t *testing.T) {
 	err := withGetJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGetJobsRepository, testClock *clock.FakeClock) error {
-		job := NewJobSimulatorWithClock(converter, store, testClock).
+		job := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, "job\\set\\1", owner, namespace, baseTime, basicJobOpts).
 			Build().
 			Job()
 
-		job2 := NewJobSimulatorWithClock(converter, store, testClock).
+		job2 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, "job\\set\\2", owner, namespace, baseTime, basicJobOpts).
 			Build().
 			Job()
 
-		job3 := NewJobSimulatorWithClock(converter, store, testClock).
+		job3 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, "job\\set\\3", owner, namespace, baseTime, basicJobOpts).
 			Build().
 			Job()
 
-		job4 := NewJobSimulatorWithClock(converter, store, testClock).
+		job4 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, "other-job\\set", owner, namespace, baseTime, basicJobOpts).
 			Build().
 			Job()
 
-		_ = NewJobSimulatorWithClock(converter, store, testClock).
+		_ = testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, "something-else", owner, namespace, baseTime, basicJobOpts).
 			Build().
 			Job()
@@ -850,27 +860,27 @@ func TestGetJobsByJobSet(t *testing.T) {
 
 func TestGetJobsByOwner(t *testing.T) {
 	err := withGetJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGetJobsRepository, testClock *clock.FakeClock) error {
-		job := NewJobSimulatorWithClock(converter, store, testClock).
+		job := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, baseTime, basicJobOpts).
 			Build().
 			Job()
 
-		job2 := NewJobSimulatorWithClock(converter, store, testClock).
+		job2 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, "user-2", namespace, baseTime, basicJobOpts).
 			Build().
 			Job()
 
-		job3 := NewJobSimulatorWithClock(converter, store, testClock).
+		job3 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, "user-3", namespace, baseTime, basicJobOpts).
 			Build().
 			Job()
 
-		job4 := NewJobSimulatorWithClock(converter, store, testClock).
+		job4 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, "other-user", namespace, baseTime, basicJobOpts).
 			Build().
 			Job()
 
-		_ = NewJobSimulatorWithClock(converter, store, testClock).
+		_ = testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, "something-else", namespace, baseTime, basicJobOpts).
 			Build().
 			Job()
@@ -947,13 +957,13 @@ func TestGetJobsByOwner(t *testing.T) {
 
 func TestGetJobsByState(t *testing.T) {
 	err := withGetJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGetJobsRepository, testClock *clock.FakeClock) error {
-		queued := NewJobSimulatorWithClock(converter, store, testClock).
+		queued := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, baseTime, basicJobOpts).
 			Build().
 			Job()
 
 		runId1 := uuid.NewString()
-		pending := NewJobSimulatorWithClock(converter, store, testClock).
+		pending := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, baseTime, basicJobOpts).
 			Lease(runId1, cluster, node, pool, baseTime).
 			Pending(runId1, cluster, baseTime).
@@ -961,7 +971,7 @@ func TestGetJobsByState(t *testing.T) {
 			Job()
 
 		runId2 := uuid.NewString()
-		running := NewJobSimulatorWithClock(converter, store, testClock).
+		running := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, baseTime, basicJobOpts).
 			Lease(runId2, cluster, node, pool, baseTime).
 			Pending(runId2, cluster, baseTime).
@@ -970,7 +980,7 @@ func TestGetJobsByState(t *testing.T) {
 			Job()
 
 		runId3 := uuid.NewString()
-		_ = NewJobSimulatorWithClock(converter, store, testClock).
+		_ = testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, baseTime, basicJobOpts).
 			Lease(runId3, cluster, node, pool, baseTime).
 			Pending(runId3, cluster, baseTime).
@@ -1031,8 +1041,8 @@ func TestGetJobsByState(t *testing.T) {
 
 func TestGetJobsByAnnotation(t *testing.T) {
 	err := withGetJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGetJobsRepository, testClock *clock.FakeClock) error {
-		job1 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job1 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				Annotations: map[string]string{
 					"annotation-key-1": "annotation-value-1",
 					"annotation-key-2": "annotation-value-3",
@@ -1041,8 +1051,8 @@ func TestGetJobsByAnnotation(t *testing.T) {
 			Build().
 			Job()
 
-		job2 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job2 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				Annotations: map[string]string{
 					"annotation-key-1": "annotation-value-2",
 				},
@@ -1050,8 +1060,8 @@ func TestGetJobsByAnnotation(t *testing.T) {
 			Build().
 			Job()
 
-		job3 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job3 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				Annotations: map[string]string{
 					"annotation-key-1": "annotation-value-3",
 				},
@@ -1059,8 +1069,8 @@ func TestGetJobsByAnnotation(t *testing.T) {
 			Build().
 			Job()
 
-		_ = NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		_ = testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				Annotations: map[string]string{
 					"annotation-key-2": "annotation-value-1",
 				},
@@ -1068,8 +1078,8 @@ func TestGetJobsByAnnotation(t *testing.T) {
 			Build().
 			Job()
 
-		job5 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job5 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				Annotations: map[string]string{
 					"annotation-key-1": "annotation-value-6",
 					"annotation-key-2": "annotation-value-4",
@@ -1210,29 +1220,29 @@ func TestGetJobsByAnnotation(t *testing.T) {
 
 func TestGetJobsByCpu(t *testing.T) {
 	err := withGetJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGetJobsRepository, testClock *clock.FakeClock) error {
-		job1 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job1 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				Cpu: resource.MustParse("1"),
 			}).
 			Build().
 			Job()
 
-		job2 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job2 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				Cpu: resource.MustParse("3"),
 			}).
 			Build().
 			Job()
 
-		job3 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job3 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				Cpu: resource.MustParse("5"),
 			}).
 			Build().
 			Job()
 
-		job4 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job4 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				Cpu: resource.MustParse("10"),
 			}).
 			Build().
@@ -1353,29 +1363,29 @@ func TestGetJobsByCpu(t *testing.T) {
 
 func TestGetJobsByMemory(t *testing.T) {
 	err := withGetJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGetJobsRepository, testClock *clock.FakeClock) error {
-		job1 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job1 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				Memory: resource.MustParse("1000"),
 			}).
 			Build().
 			Job()
 
-		job2 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job2 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				Memory: resource.MustParse("3000"),
 			}).
 			Build().
 			Job()
 
-		job3 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job3 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				Memory: resource.MustParse("5000"),
 			}).
 			Build().
 			Job()
 
-		job4 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job4 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				Memory: resource.MustParse("10000"),
 			}).
 			Build().
@@ -1496,29 +1506,29 @@ func TestGetJobsByMemory(t *testing.T) {
 
 func TestGetJobsByEphemeralStorage(t *testing.T) {
 	err := withGetJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGetJobsRepository, testClock *clock.FakeClock) error {
-		job1 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job1 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				EphemeralStorage: resource.MustParse("1000"),
 			}).
 			Build().
 			Job()
 
-		job2 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job2 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				EphemeralStorage: resource.MustParse("3000"),
 			}).
 			Build().
 			Job()
 
-		job3 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job3 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				EphemeralStorage: resource.MustParse("5000"),
 			}).
 			Build().
 			Job()
 
-		job4 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job4 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				EphemeralStorage: resource.MustParse("10000"),
 			}).
 			Build().
@@ -1639,29 +1649,29 @@ func TestGetJobsByEphemeralStorage(t *testing.T) {
 
 func TestGetJobsByGpu(t *testing.T) {
 	err := withGetJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGetJobsRepository, testClock *clock.FakeClock) error {
-		job1 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job1 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				Gpu: resource.MustParse("1"),
 			}).
 			Build().
 			Job()
 
-		job2 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job2 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				Gpu: resource.MustParse("3"),
 			}).
 			Build().
 			Job()
 
-		job3 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job3 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				Gpu: resource.MustParse("5"),
 			}).
 			Build().
 			Job()
 
-		job4 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job4 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				Gpu: resource.MustParse("8"),
 			}).
 			Build().
@@ -1782,29 +1792,29 @@ func TestGetJobsByGpu(t *testing.T) {
 
 func TestGetJobsByPriority(t *testing.T) {
 	err := withGetJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGetJobsRepository, testClock *clock.FakeClock) error {
-		job1 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job1 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				Priority: 10,
 			}).
 			Build().
 			Job()
 
-		job2 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job2 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				Priority: 20,
 			}).
 			Build().
 			Job()
 
-		job3 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job3 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				Priority: 30,
 			}).
 			Build().
 			Job()
 
-		job4 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job4 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				Priority: 40,
 			}).
 			Build().
@@ -1925,36 +1935,36 @@ func TestGetJobsByPriority(t *testing.T) {
 
 func TestGetJobsByPriorityClass(t *testing.T) {
 	err := withGetJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGetJobsRepository, testClock *clock.FakeClock) error {
-		job := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				PriorityClass: "priority-class-1",
 			}).
 			Build().
 			Job()
 
-		job2 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job2 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				PriorityClass: "priority-class-2",
 			}).
 			Build().
 			Job()
 
-		job3 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job3 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				PriorityClass: "priority-class-3",
 			}).
 			Build().
 			Job()
 
-		job4 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		job4 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				PriorityClass: "other-priority-class",
 			}).
 			Build().
 			Job()
 
-		_ = NewJobSimulatorWithClock(converter, store, testClock).
-			Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+		_ = testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 				PriorityClass: "something-else",
 			}).
 			Build().
@@ -2034,22 +2044,22 @@ func TestGetJobsBySubmittedTime(t *testing.T) {
 	err := withGetJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGetJobsRepository, testClock *clock.FakeClock) error {
 		timeBase := time.Date(2022, 3, 1, 15, 4, 5, 0, time.UTC)
 
-		job1 := NewJobSimulatorWithClock(converter, store, testClock).
+		job1 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, timeBase, basicJobOpts).
 			Build().
 			Job()
 
-		job2 := NewJobSimulatorWithClock(converter, store, testClock).
+		job2 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, timeBase.Add(24*time.Hour), basicJobOpts).
 			Build().
 			Job()
 
-		job3 := NewJobSimulatorWithClock(converter, store, testClock).
+		job3 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, timeBase.Add(48*time.Hour), basicJobOpts).
 			Build().
 			Job()
 
-		job4 := NewJobSimulatorWithClock(converter, store, testClock).
+		job4 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, timeBase.Add(72*time.Hour), basicJobOpts).
 			Build().
 			Job()
@@ -2184,8 +2194,8 @@ func TestGetJobsSkip(t *testing.T) {
 		jobs := make([]*model.Job, nJobs)
 		for i := 0; i < nJobs; i++ {
 			jobId := util.NewULID()
-			jobs[i] = NewJobSimulatorWithClock(converter, store, testClock).
-				Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{JobId: jobId}).
+			jobs[i] = testutil.NewJobSimulatorWithClock(converter, store, testClock).
+				Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{JobId: jobId}).
 				Build().
 				Job()
 		}
@@ -2258,8 +2268,8 @@ func TestGetJobsComplex(t *testing.T) {
 		jobs := make([]*model.Job, nJobs)
 		for i := 0; i < nJobs; i++ {
 			jobId := util.NewULID()
-			jobs[i] = NewJobSimulatorWithClock(converter, store, testClock).
-				Submit(queue, jobSet, owner, namespace, baseTime, &JobOptions{
+			jobs[i] = testutil.NewJobSimulatorWithClock(converter, store, testClock).
+				Submit(queue, jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 					JobId: jobId,
 					Annotations: map[string]string{
 						"a": "value-1",
@@ -2271,8 +2281,8 @@ func TestGetJobsComplex(t *testing.T) {
 		}
 
 		for i := 0; i < nJobs; i++ {
-			NewJobSimulatorWithClock(converter, store, testClock).
-				Submit("other-queue", jobSet, owner, namespace, baseTime, &JobOptions{
+			testutil.NewJobSimulatorWithClock(converter, store, testClock).
+				Submit("other-queue", jobSet, owner, namespace, baseTime, &testutil.JobOptions{
 					JobId: util.NewULID(),
 					Annotations: map[string]string{
 						"a": "value-1",
@@ -2325,19 +2335,19 @@ func TestGetJobsComplex(t *testing.T) {
 
 func TestGetJobsActiveJobSet(t *testing.T) {
 	err := withGetJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGetJobsRepository, testClock *clock.FakeClock) error {
-		activeJobSet1 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit("queue-1", "job-set-1", owner, namespace, baseTime, &JobOptions{}).
+		activeJobSet1 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit("queue-1", "job-set-1", owner, namespace, baseTime, &testutil.JobOptions{}).
 			Build().
 			Job()
 
-		inactiveJobSet1 := NewJobSimulatorWithClock(converter, store, testClock).
-			Submit("queue-1", "job-set-1", owner, namespace, baseTime, &JobOptions{}).
+		inactiveJobSet1 := testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit("queue-1", "job-set-1", owner, namespace, baseTime, &testutil.JobOptions{}).
 			Cancelled(baseTime.Add(1*time.Minute), cancelUser).
 			Build().
 			Job()
 
-		NewJobSimulatorWithClock(converter, store, testClock).
-			Submit("queue-2", "job-set-2", owner, namespace, baseTime, &JobOptions{}).
+		testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit("queue-2", "job-set-2", owner, namespace, baseTime, &testutil.JobOptions{}).
 			Cancelled(baseTime.Add(1*time.Minute), cancelUser).
 			Build().
 			Job()
@@ -2370,7 +2380,7 @@ func TestGetJobsWithLatestRunDetails(t *testing.T) {
 		runIdLatest := uuid.NewString()
 		// Simulate job submission and multiple runs, with the latest run being successful
 		firstRunId := uuid.NewString()
-		NewJobSimulatorWithClock(converter, store, testClock).
+		testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, baseTime, basicJobOpts).
 			Lease(firstRunId, "first-cluster", "first-node", "first-pool", baseTime).
 			Pending(firstRunId, "first-cluster", baseTime).
@@ -2406,7 +2416,7 @@ func TestGetJobsWithSpecificRunDetails(t *testing.T) {
 	err := withGetJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGetJobsRepository, testClock *clock.FakeClock) error {
 		runIdSpecific := uuid.NewString()
 		// Simulate job submission and a specific failed run
-		NewJobSimulatorWithClock(converter, store, testClock).
+		testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, baseTime, basicJobOpts).
 			Lease(runIdSpecific, "specific-cluster", "specific-node", "specific-pool", baseTime).
 			Pending(runIdSpecific, "specific-cluster", baseTime).
@@ -2439,7 +2449,7 @@ func TestJobRuntimeWhenNoStartOrEnd(t *testing.T) {
 	err := withGetJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGetJobsRepository, testClock *clock.FakeClock) error {
 		runId := uuid.NewString()
 
-		NewJobSimulatorWithClock(converter, store, testClock).
+		testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, time.Now(), basicJobOpts).
 			Lease(runId, "cluster", "node", "pool", time.Now()).
 			Build().
@@ -2464,7 +2474,7 @@ func TestJobRuntimeWhenStartedButNotFinishedWithClock(t *testing.T) {
 		startTime := testClock.Now().UTC()
 		runningTime := startTime.Add(time.Minute)
 
-		NewJobSimulatorWithClock(converter, store, testClock).
+		testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, startTime, basicJobOpts).
 			Lease(runId, "cluster", "node", "pool", startTime).
 			Pending(runId, "cluster", startTime).
@@ -2496,7 +2506,7 @@ func TestJobRuntimeWhenRunFinishedWithClock(t *testing.T) {
 		endTime := startTime.Add(5 * time.Minute)
 		runningTime := startTime.Add(time.Minute)
 
-		NewJobSimulatorWithClock(converter, store, clk).
+		testutil.NewJobSimulatorWithClock(converter, store, clk).
 			Submit(queue, jobSet, owner, namespace, startTime, basicJobOpts).
 			Lease(runId, "specific-cluster", "specific-node", "pool", startTime).
 			Pending(runId, "cluster", startTime).
@@ -2528,7 +2538,7 @@ func TestGetJobsByNodeOfLatestRun(t *testing.T) {
 		secondRunId := uuid.NewString()
 		latestRunId := uuid.NewString()
 
-		jobWithMultipleRuns := NewJobSimulatorWithClock(converter, store, testClock).
+		jobWithMultipleRuns := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, baseTime, basicJobOpts).
 			Lease(firstRunId, "cluster-1", "node-1", "pool-1", baseTime).
 			Pending(firstRunId, "cluster-1", baseTime).
@@ -2548,7 +2558,7 @@ func TestGetJobsByNodeOfLatestRun(t *testing.T) {
 
 		// Create job with a single run on a different node
 		differentNodeRunId := uuid.NewString()
-		differentNodeJob := NewJobSimulatorWithClock(converter, store, testClock).
+		differentNodeJob := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, "job-set-2", owner, namespace, baseTime, basicJobOpts).
 			Lease(differentNodeRunId, "cluster-4", "node-4", "pool-4", baseTime).
 			Pending(differentNodeRunId, "cluster-4", baseTime).
@@ -2559,7 +2569,7 @@ func TestGetJobsByNodeOfLatestRun(t *testing.T) {
 			Job()
 
 		// Create job with no runs
-		NewJobSimulatorWithClock(converter, store, testClock).
+		testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, "job-set-3", owner, namespace, baseTime, basicJobOpts).
 			Build().
 			Job()
@@ -2635,7 +2645,7 @@ func TestGetJobsByClusterOfLatestRun(t *testing.T) {
 		secondRunId := uuid.NewString()
 		latestRunId := uuid.NewString()
 
-		jobWithMultipleRuns := NewJobSimulatorWithClock(converter, store, testClock).
+		jobWithMultipleRuns := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, baseTime, basicJobOpts).
 			Lease(firstRunId, "cluster-1", "node-1", "pool-1", baseTime).
 			Pending(firstRunId, "cluster-1", baseTime).
@@ -2655,7 +2665,7 @@ func TestGetJobsByClusterOfLatestRun(t *testing.T) {
 
 		// Create job with a single run on a different cluster
 		differentClusterRunId := uuid.NewString()
-		differentClusterJob := NewJobSimulatorWithClock(converter, store, testClock).
+		differentClusterJob := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, "job-set-2", owner, namespace, baseTime, basicJobOpts).
 			Lease(differentClusterRunId, "cluster-4", "node-4", "pool-4", baseTime).
 			Pending(differentClusterRunId, "cluster-4", baseTime).
@@ -2666,7 +2676,7 @@ func TestGetJobsByClusterOfLatestRun(t *testing.T) {
 			Job()
 
 		// Create job with no runs
-		NewJobSimulatorWithClock(converter, store, testClock).
+		testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, "job-set-3", owner, namespace, baseTime, basicJobOpts).
 			Build().
 			Job()
@@ -2742,7 +2752,7 @@ func TestGetJobsByPoolOfLatestRun(t *testing.T) {
 		secondRunId := uuid.NewString()
 		latestRunId := uuid.NewString()
 
-		jobWithMultipleRuns := NewJobSimulatorWithClock(converter, store, testClock).
+		jobWithMultipleRuns := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, baseTime, basicJobOpts).
 			Lease(firstRunId, "cluster-1", "node-1", "pool-1", baseTime).
 			Pending(firstRunId, "cluster-1", baseTime).
@@ -2762,7 +2772,7 @@ func TestGetJobsByPoolOfLatestRun(t *testing.T) {
 
 		// Create job with a single run on a different pool
 		differentPoolRunId := uuid.NewString()
-		differentPoolJob := NewJobSimulatorWithClock(converter, store, testClock).
+		differentPoolJob := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, "job-set-2", owner, namespace, baseTime, basicJobOpts).
 			Lease(differentPoolRunId, "cluster-4", "node-4", "pool-4", baseTime).
 			Pending(differentPoolRunId, "cluster-4", baseTime).
@@ -2774,7 +2784,7 @@ func TestGetJobsByPoolOfLatestRun(t *testing.T) {
 
 		// Create another job on pool-3
 		anotherPool3RunId := uuid.NewString()
-		anotherPool3Job := NewJobSimulatorWithClock(converter, store, testClock).
+		anotherPool3Job := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, "job-set-3", owner, namespace, baseTime, basicJobOpts).
 			Lease(anotherPool3RunId, "cluster-5", "node-5", "pool-3", baseTime).
 			Pending(anotherPool3RunId, "cluster-5", baseTime).
@@ -2785,7 +2795,7 @@ func TestGetJobsByPoolOfLatestRun(t *testing.T) {
 			Job()
 
 		// Create job with no runs
-		NewJobSimulatorWithClock(converter, store, testClock).
+		testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, "job-set-4", owner, namespace, baseTime, basicJobOpts).
 			Build().
 			Job()
@@ -2894,7 +2904,7 @@ func TestGetJobsIncludesIngressAddresses(t *testing.T) {
 			80: "ingress.example.com",
 		}
 
-		job := NewJobSimulatorWithClock(converter, store, testClock).
+		job := testutil.NewJobSimulatorWithClock(converter, store, testClock).
 			Submit(queue, jobSet, owner, namespace, baseTime, basicJobOpts).
 			Lease(runId, cluster, node, pool, baseTime).
 			Pending(runId, cluster, baseTime).
@@ -2911,6 +2921,33 @@ func TestGetJobsIncludesIngressAddresses(t *testing.T) {
 		assert.Equal(t, job, result.Jobs[0])
 		require.Len(t, result.Jobs[0].Runs, 1)
 		assert.Equal(t, ingressAddresses, result.Jobs[0].Runs[0].IngressAddresses)
+		return nil
+	})
+	require.NoError(t, err)
+}
+
+// A query can fail while its rows are read: this one is accepted when it is made, and fails when the database finds that
+// the value cannot be a number. Without a check of the rows that is an empty result, which looks like no jobs.
+func TestGetJobsReturnsTheErrorOfAQueryThatFailsWhileItsRowsAreRead(t *testing.T) {
+	err := withGetJobsSetup(func(converter *instructions.InstructionConverter, store *lookoutdb.LookoutDb, repo *SqlGetJobsRepository, testClock *clock.FakeClock) error {
+		testutil.NewJobSimulatorWithClock(converter, store, testClock).
+			Submit(queue, jobSet, owner, namespace, baseTime, basicJobOpts).
+			Build().
+			Job()
+
+		result, err := repo.GetJobs(
+			armadacontext.TODO(),
+			[]*model.Filter{{Field: "cpu", Match: model.MatchGreaterThan, Value: "lots"}},
+			false,
+			&model.Order{Field: "jobId", Direction: model.DirectionDesc},
+			0,
+			10,
+		)
+
+		assert.Nil(t, result)
+		var pgErr *pgconn.PgError
+		require.ErrorAs(t, err, &pgErr)
+		assert.Equal(t, "22P02", pgErr.Code)
 		return nil
 	})
 	require.NoError(t, err)
