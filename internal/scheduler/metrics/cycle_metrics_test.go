@@ -269,7 +269,7 @@ func TestResetLeaderMetrics_Counters(t *testing.T) {
 	}
 
 	testResetCounter(m.scheduledJobs, append(poolAndQueueAndPriorityClassTypeLabels, homePlacementType))
-	testResetCounter(m.preemptedJobs, poolAndQueueAndPriorityClassTypeLabels)
+	testResetCounter(m.preemptedJobs, append(poolAndQueueAndPriorityClassTypeLabels, "pool2"))
 	testResetCounter(m.failedJobs, poolAndQueueAndPriorityClassTypeLabels)
 }
 
@@ -331,7 +331,7 @@ func TestDisableLeaderMetrics(t *testing.T) {
 
 	collect := func(m *cycleMetrics) []prometheus.Metric {
 		m.scheduledJobs.WithLabelValues(append(poolAndQueueAndPriorityClassTypeLabels, homePlacementType)...).Inc()
-		m.preemptedJobs.WithLabelValues(poolAndQueueAndPriorityClassTypeLabels...).Inc()
+		m.preemptedJobs.WithLabelValues(append(poolAndQueueAndPriorityClassTypeLabels, "pool2")...).Inc()
 		m.latestCycleMetrics.Load().consideredJobs.WithLabelValues(poolQueueLabelValues...).Inc()
 		m.latestCycleMetrics.Load().fairShare.WithLabelValues(poolQueueLabelValues...).Inc()
 		m.latestCycleMetrics.Load().adjustedFairShare.WithLabelValues(poolQueueLabelValues...).Inc()

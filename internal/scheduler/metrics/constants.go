@@ -5,6 +5,7 @@ const (
 
 	// Prometheus Labels
 	checkpointLabel          = "checkpoint_interval"
+	preemptingPoolLabel      = "preempting_pool"
 	poolLabel                = "pool"
 	typeLabel                = "type"
 	priorityLabel            = "priority"
