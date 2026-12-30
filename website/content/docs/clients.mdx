@@ -11,7 +11,7 @@ Client libraries let your own programs submit jobs, follow their events and mana
 | ---------- | -------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
 | **Python** | `armada-client` on PyPI                                                                                                          | Scripts, data and ML workflows.                          |
 | **Go**     | `github.com/armadaproject/armada/pkg/client`                                                                                     | Go programs. `armadactl` itself is built on it.          |
-| **Java**   | `io.armadaproject:java-client` on Maven Central, or build from source (needs only Docker)                                        | JVM applications                                         |
+| **Java**   | `io.armadaproject:java-client` on Maven Central, or build from source (needs Go, `protoc` and Docker)                            | JVM applications                                         |
 | **Scala**  | `io.armadaproject:armada-scala-client_2.13` on Maven Central (`_2.12` too), or build from source (needs Go, `protoc` and Docker) | Scala applications and Spark                             |
 | **.NET**   | `ArmadaProject.Io.Client` on NuGet                                                                                               | C# applications (.NET 10)                                |
 | **Rust**   | `armada-client` on crates.io                                                                                                     | Rust programs: submitting, watching and cancelling jobs. |
@@ -236,9 +236,10 @@ For a team installation, set one of the login fields of `client.ApiConnectionDet
 
 ### Java
 
-Published on Maven Central as `io.armadaproject:java-client` (0.0.3, from April 2025). For the latest code, build it from a clone of the [Armada repository](https://github.com/armadaproject/armada). You need either Java 11 and Maven 3.9, or just Docker. With Docker, from the repository's root folder:
+Published on Maven Central as `io.armadaproject:java-client` (0.0.3, from April 2025). For the latest code, build it from a clone of the [Armada repository](https://github.com/armadaproject/armada), working from its root folder. First fetch the proto files it needs (this needs Go and `protoc` on your machine), then build with Maven, here in Docker:
 
 ```bash
+go run github.com/magefile/mage@v1.17.2 BootstrapProto
 docker run --rm -v "$PWD":/src -v "$HOME/.m2":/root/.m2 -w /src/client/java \
   maven:3.9.9-eclipse-temurin-11 mvn -B clean package -DskipTests
 ```
@@ -247,7 +248,7 @@ With Java and Maven installed, run `mvn clean package` in `client/java` instead.
 
 **Success:** after about 1.5 minutes, `client/java/target/java-client-<version>.jar` exists.
 
-`mage BuildJava` does this in Docker too, and also needs Go and `protoc` on your machine. See the [Java client](https://github.com/armadaproject/armada/tree/master/client/java).
+`mage BuildJava` does both steps for you, building in Docker. See the [Java client](https://github.com/armadaproject/armada/tree/master/client/java).
 
 ### Scala
 

@@ -5,7 +5,13 @@ import pytest
 
 from armada_client.typings import JobState
 from armada_client.armada.job_pb2 import JobRunState
-from server_mock import EventService, SubmitService, QueryAPIService, QueueService
+from server_mock import (
+    ARMADA_TEST_PORT,
+    EventService,
+    SubmitService,
+    QueryAPIService,
+    QueueService,
+)
 
 from armada_client.armada import (
     event_pb2_grpc,
@@ -30,17 +36,17 @@ def server_mock():
     submit_pb2_grpc.add_QueueServiceServicer_to_server(QueueService(), server)
     event_pb2_grpc.add_EventServicer_to_server(EventService(), server)
     job_pb2_grpc.add_JobsServicer_to_server(QueryAPIService(), server)
-    server.add_insecure_port("[::]:50051")
+    server.add_insecure_port(f"[::]:{ARMADA_TEST_PORT}")
     server.start()
 
     yield
     server.stop(False)
 
 
-channel = grpc.insecure_channel(target="127.0.0.1:50051")
+channel = grpc.insecure_channel(target=f"127.0.0.1:{ARMADA_TEST_PORT}")
 tester = ArmadaClient(
     grpc.insecure_channel(
-        target="127.0.0.1:50051",
+        target=f"127.0.0.1:{ARMADA_TEST_PORT}",
         options={
             "grpc.keepalive_time_ms": 30000,
         }.items(),

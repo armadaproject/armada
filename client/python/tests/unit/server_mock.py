@@ -1,3 +1,5 @@
+import os
+
 from google.protobuf import empty_pb2
 
 from armada_client.armada import (
@@ -13,6 +15,13 @@ from armada_client.armada import (
 )
 from armada_client.armada.job_pb2 import JobRunState
 from armada_client.armada.submit_pb2 import JobState
+
+# The ports that the mock servers of the unit tests listen on. By default they are
+# the ports of a real Armada server and of Binoculars, which a server running on the
+# same machine, such as the one of a local stack, is using, so the tests can be given
+# others.
+ARMADA_TEST_PORT = int(os.environ.get("ARMADA_TEST_PORT", "50051"))
+BINOCULARS_TEST_PORT = int(os.environ.get("ARMADA_TEST_BINOCULARS_PORT", "4000"))
 
 
 class QueueService(submit_pb2_grpc.QueueServiceServicer):

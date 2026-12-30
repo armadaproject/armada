@@ -25,6 +25,21 @@ jobs:
     - name: Inspect GPG
       run: gpg -k
 
+    - name: Setup Go
+      uses: ./.github/actions/setup-go-cache
+      with:
+        cache-prefix: java-client-release
+
+    - name: Install Protoc
+      uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3.0.0
+      with:
+        version: '23.3'
+        repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+    # The client is built from the protos of the checkout, whose k8s.io and google imports are downloaded into ./proto.
+    - name: Bootstrap proto dependencies
+      run: go run github.com/magefile/mage@v1.17.2 -v BootstrapProto
+
     - name: Build
       run: |
         cd client/java
