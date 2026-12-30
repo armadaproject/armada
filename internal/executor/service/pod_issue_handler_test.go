@@ -316,39 +316,32 @@ func TestPodIssueService_DetectAndRegisterFailedPodIssue(t *testing.T) {
 		issueAlreadyExists       bool
 		shouldErrorGettingEvents bool
 		expectIssueAdded         bool
-		expectError              bool
 	}{
 		"FailedPodWithIssue": {
 			pod:              failedPodWithRetryableIssue,
 			expectIssueAdded: true,
-			expectError:      false,
 		},
 		"FailedPodWithoutIssue": {
 			pod:              failedPodWithNonRetryableIssue,
 			expectIssueAdded: false,
-			expectError:      false,
 		},
 		"FailedPodWithIssue_IssueAlreadyRegistered": {
 			pod:                failedPodWithRetryableIssue,
 			issueAlreadyExists: true,
 			expectIssueAdded:   false,
-			expectError:        false,
 		},
-		"FailedPodWithIssue_EventErrors": {
+		"FailedPodWithIssue_EventErrors_StillDetectsFromPodStatus": {
 			pod:                      failedPodWithRetryableIssue,
 			shouldErrorGettingEvents: true,
-			expectIssueAdded:         false,
-			expectError:              true,
+			expectIssueAdded:         true,
 		},
 		"UnmanagedPod": {
 			pod:              &v1.Pod{},
 			expectIssueAdded: false,
-			expectError:      false,
 		},
 		"RunningPod": {
 			pod:              makeRunningPod(),
 			expectIssueAdded: false,
-			expectError:      false,
 		},
 	}
 
@@ -368,14 +361,10 @@ func TestPodIssueService_DetectAndRegisterFailedPodIssue(t *testing.T) {
 				fakeClusterContext.GetPodEventsErr = fmt.Errorf("failed getting events")
 			}
 
-			issueAdded, err := podIssueService.DetectAndRegisterFailedPodIssue(tc.pod)
+			issueAdded, err := podIssueService.DetectAndRegisterFailedPodIssue(newFailedPod(podIssueService.clusterContext, podIssueService.classifier, tc.pod))
 
 			assert.Equal(t, tc.expectIssueAdded, issueAdded)
-			if tc.expectError {
-				assert.Error(t, err)
-			} else {
-				assert.NoError(t, err)
-			}
+			assert.NoError(t, err)
 		})
 	}
 }
@@ -419,7 +408,7 @@ func TestPodIssueService_RegistersFailedPodIssueDuringHandlingPass(t *testing.T)
 	go func() {
 		defer close(registered)
 		<-start
-		issueAdded, registerErr = podIssueService.DetectAndRegisterIssuesForFailedPod(failedPod)
+		issueAdded, registerErr = podIssueService.DetectAndRegisterIssuesForFailedPod(newFailedPod(podIssueService.clusterContext, podIssueService.classifier, failedPod))
 	}()
 	// Releasing both together leaves the registration unordered with the pass collecting the known issues.
 	close(start)
@@ -477,7 +466,7 @@ func TestPodIssueService_DeletesPod_IfIssueRegisteredAfterPodsLoaded(t *testing.
 	// The pod is submitted and fails after detection loaded the pods, but before the known issues are handled.
 	podIssueService.jobRunState = &hookedRunStateStore{RunStateStore: runStateStore, afterGetAllWithFilter: func() {
 		addPod(t, fakeClusterContext, failedPod)
-		issueAdded, err := podIssueService.DetectAndRegisterIssuesForFailedPod(failedPod)
+		issueAdded, err := podIssueService.DetectAndRegisterIssuesForFailedPod(newFailedPod(podIssueService.clusterContext, podIssueService.classifier, failedPod))
 		require.NoError(t, err)
 		require.True(t, issueAdded)
 	}}
@@ -496,7 +485,7 @@ func TestPodIssueService_DoesNotHandleIssues_IfPodsFailToLoad(t *testing.T) {
 	require.NoError(t, err)
 	failedPod := makeTestPod(v1.PodStatus{Phase: v1.PodFailed, Message: retryableFailedPodStatusMessage})
 	addPod(t, fakeClusterContext, failedPod)
-	issueAdded, err := podIssueService.DetectAndRegisterIssuesForFailedPod(failedPod)
+	issueAdded, err := podIssueService.DetectAndRegisterIssuesForFailedPod(newFailedPod(podIssueService.clusterContext, podIssueService.classifier, failedPod))
 	require.NoError(t, err)
 	require.True(t, issueAdded)
 	podIssueService.clusterContext = &failingPodListClusterContext{ClusterContext: fakeClusterContext}
@@ -1241,7 +1230,7 @@ func TestPodIssueService_ClassifiesIssueWithPodEventsWhenDetected(t *testing.T) 
 		"a failed pod that a failed pod check retries gets the category from the events at detection": {
 			pod: failedPodWithRetryableIssue,
 			detect: func(t *testing.T, handler *PodIssueHandler, pod *v1.Pod) {
-				added, err := handler.DetectAndRegisterFailedPodIssue(pod)
+				added, err := handler.DetectAndRegisterFailedPodIssue(newFailedPod(handler.clusterContext, handler.classifier, pod))
 				require.NoError(t, err)
 				require.True(t, added)
 			},
@@ -1598,7 +1587,7 @@ func TestDetectAndRegisterDeleteActionIssue(t *testing.T) {
 				fakeClusterContext.GetPodEventsErr = fmt.Errorf("events unavailable")
 			}
 
-			registered, err := podIssueService.DetectAndRegisterDeleteActionIssue(pod)
+			registered, err := podIssueService.DetectAndRegisterIssuesForFailedPod(newFailedPod(podIssueService.clusterContext, podIssueService.classifier, pod))
 			require.NoError(t, err)
 			assert.Equal(t, tc.expectRegistered, registered)
 			assert.Equal(t, tc.expectRegistered, podIssueService.HasIssue(util.ExtractJobRunId(pod)))
@@ -1628,7 +1617,7 @@ func TestPodIssueService_DeleteAction_FailedPodChecksKeepPrecedence(t *testing.T
 	})
 	addPod(t, fakeClusterContext, pod)
 
-	registered, err := podIssueService.DetectAndRegisterIssuesForFailedPod(pod)
+	registered, err := podIssueService.DetectAndRegisterIssuesForFailedPod(newFailedPod(podIssueService.clusterContext, podIssueService.classifier, pod))
 	require.NoError(t, err)
 	require.True(t, registered)
 
@@ -1671,7 +1660,7 @@ func TestPodIssueService_DeleteAction_PreservesFailureCause(t *testing.T) {
 	require.NoError(t, err)
 	pod := makeTestPod(v1.PodStatus{Phase: v1.PodFailed, Reason: errormatch.ConditionEvicted})
 	addPod(t, fakeClusterContext, pod)
-	registered, err := podIssueService.DetectAndRegisterDeleteActionIssue(pod)
+	registered, err := podIssueService.DetectAndRegisterDeleteActionIssue(newFailedPod(podIssueService.clusterContext, podIssueService.classifier, pod))
 	require.NoError(t, err)
 	require.True(t, registered)
 
@@ -1777,7 +1766,7 @@ func TestPodIssueService_DeleteActionLifecycle(t *testing.T) {
 			pod := makeFailedPodWithExitCode(t, 42)
 			addPod(t, clusterContext, pod)
 			runId := util.ExtractJobRunId(pod)
-			registered, err := podIssueService.DetectAndRegisterDeleteActionIssue(pod)
+			registered, err := podIssueService.DetectAndRegisterDeleteActionIssue(newFailedPod(podIssueService.clusterContext, podIssueService.classifier, pod))
 			require.NoError(t, err)
 			require.True(t, registered)
 
