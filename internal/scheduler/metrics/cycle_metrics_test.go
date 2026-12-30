@@ -319,6 +319,7 @@ func TestResetLeaderMetrics_ResetsLatestCycleMetrics(t *testing.T) {
 		return m.latestCycleMetrics.Load().nodeAllocatedResource
 	}, nodeResourceLabelValues)
 	testResetGauge(func(metrics *cycleMetrics) *prometheus.GaugeVec { return m.latestCycleMetrics.Load().nodePoolSize }, poolLabelValues)
+	testResetGauge(func(metrics *cycleMetrics) *prometheus.GaugeVec { return m.latestCycleMetrics.Load().nodeTypes }, []string{"pool1", "pool=pool1;taints=;labels="})
 	testResetGauge(func(metrics *cycleMetrics) *prometheus.GaugeVec {
 		return m.latestCycleMetrics.Load().queueHierarchyRelativeShare
 	}, queueHierarchyLabelValues)
@@ -358,6 +359,7 @@ func TestDisableLeaderMetrics(t *testing.T) {
 		m.latestCycleMetrics.Load().nodeAllocatableResource.WithLabelValues("pool1", "node1", "cluster1", "type1", "cpu", "", "true", "false", "pool1", CapacityClassDedicated, "", "none").Inc()
 		m.latestCycleMetrics.Load().nodeAllocatedResource.WithLabelValues("pool1", "node1", "cluster1", "type1", "cpu", "", "true", "false", "pool1", CapacityClassDedicated, "", "none").Inc()
 		m.latestCycleMetrics.Load().nodePoolSize.WithLabelValues("pool1").Inc()
+		m.latestCycleMetrics.Load().nodeTypes.WithLabelValues("pool1", "pool=pool1;taints=;labels=").Inc()
 		m.latestCycleMetrics.Load().queueHierarchyRelativeShare.WithLabelValues("pool1", "pool1", "queue1", "/pool1", "/pool1/queue1").Inc()
 
 		ch := make(chan prometheus.Metric, 1000)
