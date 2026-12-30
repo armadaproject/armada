@@ -263,6 +263,48 @@ func TestLogAtLevel(t *testing.T) {
 	}
 }
 
+// countingStringer counts how often it's formatted.
+type countingStringer struct{ calls *int }
+
+func (c countingStringer) String() string {
+	*c.calls++
+	return "formatted"
+}
+
+func TestDisabledLevelsDoNotFormatTheMessage(t *testing.T) {
+	var buf bytes.Buffer
+	logger := FromZerolog(zerolog.New(&buf).Level(zerolog.FatalLevel))
+	calls := 0
+
+	logAtEveryLevel(logger, countingStringer{calls: &calls})
+
+	assert.Equal(t, 0, calls)
+	assert.Empty(t, buf.String())
+}
+
+func TestEnabledLevelsFormatTheMessage(t *testing.T) {
+	var buf bytes.Buffer
+	logger := FromZerolog(zerolog.New(&buf).Level(zerolog.DebugLevel))
+	calls := 0
+
+	logAtEveryLevel(logger, countingStringer{calls: &calls})
+
+	assert.Equal(t, 8, calls)
+	assert.Equal(t, 8, strings.Count(buf.String(), "message: formatted"))
+}
+
+// logAtEveryLevel logs arg once with each of Debug, Info, Warn and Error, and their f variants.
+func logAtEveryLevel(logger *Logger, arg countingStringer) {
+	logger.Debug("message: ", arg)
+	logger.Info("message: ", arg)
+	logger.Warn("message: ", arg)
+	logger.Error("message: ", arg)
+	logger.Debugf("message: %s", arg)
+	logger.Infof("message: %s", arg)
+	logger.Warnf("message: %s", arg)
+	logger.Errorf("message: %s", arg)
+}
+
 // testLogger sets up a Zerolog logger that writes to a buffer for testing
 func testLogger() (*Logger, *bytes.Buffer) {
 	var buf bytes.Buffer

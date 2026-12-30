@@ -33,22 +33,42 @@ func FromZerolog(l zerolog.Logger) *Logger {
 
 // Debug logs a message at level Debug
 func (l *Logger) Debug(args ...any) {
-	l.underlying.Debug().Caller(1 + l.skipCount).Msg(fmt.Sprint(args...))
+	e := l.underlying.Debug()
+	// Don't format the message if the event is going to be filtered out.
+	if !e.Enabled() {
+		return
+	}
+	e.Caller(1 + l.skipCount).Msg(fmt.Sprint(args...))
 }
 
 // Info logs a message at level Info
 func (l *Logger) Info(args ...any) {
-	l.underlying.Info().Caller(1 + l.skipCount).Msg(fmt.Sprint(args...))
+	e := l.underlying.Info()
+	// Don't format the message if the event is going to be filtered out.
+	if !e.Enabled() {
+		return
+	}
+	e.Caller(1 + l.skipCount).Msg(fmt.Sprint(args...))
 }
 
 // Warn logs a message at level Warn
 func (l *Logger) Warn(args ...any) {
-	l.underlying.Warn().Caller(1 + l.skipCount).Msg(fmt.Sprint(args...))
+	e := l.underlying.Warn()
+	// Don't format the message if the event is going to be filtered out.
+	if !e.Enabled() {
+		return
+	}
+	e.Caller(1 + l.skipCount).Msg(fmt.Sprint(args...))
 }
 
 // Error logs a message at level Error
 func (l *Logger) Error(args ...any) {
-	l.underlying.Error().Caller(1 + l.skipCount).Msg(fmt.Sprint(args...))
+	e := l.underlying.Error()
+	// Don't format the message if the event is going to be filtered out.
+	if !e.Enabled() {
+		return
+	}
+	e.Caller(1 + l.skipCount).Msg(fmt.Sprint(args...))
 }
 
 // Panic logs a message at level Panic and panics
