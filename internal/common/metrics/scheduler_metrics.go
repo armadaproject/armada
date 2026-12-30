@@ -33,6 +33,20 @@ var PoolInfoDesc = prometheus.NewDesc(
 	nil,
 )
 
+var ExecutorInfoDesc = prometheus.NewDesc(
+	MetricPrefix+"cluster_info",
+	"Information about the clusters known to Armada",
+	[]string{"cluster"},
+	nil,
+)
+
+var QueueInfoDesc = prometheus.NewDesc(
+	MetricPrefix+"queue_info",
+	"Information about the queues known to Armada",
+	[]string{"queueName", "queue"},
+	nil,
+)
+
 var QueueSizeDesc = prometheus.NewDesc(
 	MetricPrefix+"queue_size",
 	"Number of jobs in a queue",
@@ -324,6 +338,8 @@ var QueueLabelDesc = prometheus.NewDesc(
 
 var AllDescs = []*prometheus.Desc{
 	PoolInfoDesc,
+	QueueInfoDesc,
+	ExecutorInfoDesc,
 	QueueSizeDesc,
 	QueuePriorityDesc,
 	QueueResourcesDesc,
@@ -465,6 +481,7 @@ func CollectQueueMetrics(pools []configuration.PoolConfig, queueCounts map[strin
 		}
 	}
 	for _, queue := range metricsProvider.GetAllQueues() {
+		metrics = append(metrics, NewQueueInfoMetric(queue.Name))
 		metrics = append(metrics, NewQueuePriorityMetric(queue.PriorityFactor, queue.Name))
 		metrics = append(metrics, NewQueueLabelsMetric(queue.Name, queue.Labels))
 	}
@@ -473,6 +490,14 @@ func CollectQueueMetrics(pools []configuration.PoolConfig, queueCounts map[strin
 
 func NewPoolInfoMetric(pool string) prometheus.Metric {
 	return prometheus.MustNewConstMetric(PoolInfoDesc, prometheus.GaugeValue, float64(1), pool)
+}
+
+func NewQueueInfoMetric(queue string) prometheus.Metric {
+	return prometheus.MustNewConstMetric(QueueInfoDesc, prometheus.GaugeValue, float64(1), queue, queue)
+}
+
+func NewExecutorInfoMetric(executor string) prometheus.Metric {
+	return prometheus.MustNewConstMetric(ExecutorInfoDesc, prometheus.GaugeValue, float64(1), executor)
 }
 
 func NewBidPriceCacheLastRefreshMetric(t time.Time) prometheus.Metric {

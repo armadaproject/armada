@@ -609,6 +609,9 @@ func (c *MetricsCollector) updateClusterMetrics(ctx *armadacontext.Context) ([]p
 			),
 		)
 	}
+	for _, executor := range executors {
+		clusterMetrics = append(clusterMetrics, commonmetrics.NewExecutorInfoMetric(executor.Id))
+	}
 	for cluster, v := range cordonedStatusByCluster {
 		clusterMetrics = append(clusterMetrics, commonmetrics.NewClusterCordonedStatus(v.status, cluster, v.reason, v.setByUser))
 	}
