@@ -14,6 +14,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/grpc/codes"
+	"k8s.io/utils/clock"
 
 	"github.com/armadaproject/armada/internal/common"
 	"github.com/armadaproject/armada/internal/common/app"
@@ -446,7 +447,7 @@ func Run(config schedulerconfig.Configuration) error {
 		leaderController,
 		jobSetEventPublisher,
 		submitChecker,
-		NewGangValidator(),
+		NewGangValidator(config.SubmitCheck.IncompleteGangTimeout, clock.RealClock{}),
 		config.CyclePeriod,
 		config.SchedulePeriod,
 		config.ExecutorTimeout,

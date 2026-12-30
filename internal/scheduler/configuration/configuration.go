@@ -113,6 +113,10 @@ type SubmitCheckConfig struct {
 	//
 	// Set to 0 to disable (no per-queue time limit on submit check).
 	MaxDurationPerQueue time.Duration `validate:"omitempty,gt=0"`
+	// IncompleteGangTimeout limits how long unvalidated jobs may wait for
+	// their gang to complete, measured from the earliest submission time
+	// among active members. Set to 0 to disable expiration.
+	IncompleteGangTimeout time.Duration `validate:"omitempty,gt=0"`
 }
 
 type FloatingResourceConfig struct {
