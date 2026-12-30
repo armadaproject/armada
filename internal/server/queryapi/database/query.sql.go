@@ -260,6 +260,32 @@ func (q *Queries) GetJobErrorsByJobIds(ctx context.Context, jobIds []string) ([]
 	return items, nil
 }
 
+const getJobRejectionErrorsByJobIds = `-- name: GetJobRejectionErrorsByJobIds :many
+SELECT job_id, error FROM job_error WHERE job_id = ANY($1::text[])
+`
+
+// The error that is recorded for a job itself, which is why it was rejected. Unlike GetJobErrorsByJobIds, it does not
+// fall back to the error of the latest run.
+func (q *Queries) GetJobRejectionErrorsByJobIds(ctx context.Context, jobIds []string) ([]JobError, error) {
+	rows, err := q.db.Query(ctx, getJobRejectionErrorsByJobIds, jobIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []JobError
+	for rows.Next() {
+		var i JobError
+		if err := rows.Scan(&i.JobID, &i.Error); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getJobRunsByJobIds = `-- name: GetJobRunsByJobIds :many
 SELECT run_id, job_id, cluster, node, pending, started, finished, job_run_state, error, exit_code, leased, debug, pool, ingress_addresses, failure_category, failure_subcategory, scheduler_termination_reason, pod_name FROM job_run WHERE job_id = ANY($1::text[]) order by leased  desc
 `
