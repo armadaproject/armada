@@ -218,6 +218,47 @@ func (rl ResourceList) Cap(cap ResourceList) ResourceList {
 	return ResourceList{factory: rl.factory, resources: result}
 }
 
+// ResourceListAccumulator sums resource lists into one allocation. It is not
+// safe for concurrent use and should be converted with ToResourceList when done.
+type ResourceListAccumulator struct {
+	factory   *ResourceListFactory
+	resources []int64
+}
+
+// Accumulator returns an accumulator initialised with a copy of rl.
+func (rl ResourceList) Accumulator() *ResourceListAccumulator {
+	if rl.IsEmpty() {
+		return &ResourceListAccumulator{}
+	}
+	resources := make([]int64, len(rl.resources))
+	copy(resources, rl.resources)
+	return &ResourceListAccumulator{factory: rl.factory, resources: resources}
+}
+
+// Add adds other into the accumulated resource list in place.
+func (a *ResourceListAccumulator) Add(other ResourceList) {
+	if other.IsEmpty() {
+		return
+	}
+	if a.factory == nil {
+		a.factory = other.factory
+		a.resources = make([]int64, len(other.resources))
+	} else {
+		assertSameResourceListFactory(a.factory, other.factory)
+	}
+	for i, r := range other.resources {
+		a.resources[i] += r
+	}
+}
+
+// ToResourceList returns the accumulated resource list.
+func (a *ResourceListAccumulator) ToResourceList() ResourceList {
+	if a == nil || a.factory == nil {
+		return ResourceList{}
+	}
+	return ResourceList{factory: a.factory, resources: a.resources}
+}
+
 func (rl ResourceList) Add(other ResourceList) ResourceList {
 	assertSameResourceListFactory(rl.factory, other.factory)
 	if rl.IsEmpty() {

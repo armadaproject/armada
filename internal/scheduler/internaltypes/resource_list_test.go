@@ -405,6 +405,18 @@ func TestString_HandlesEmptyCorrectly(t *testing.T) {
 	assert.Equal(t, "(empty)", ResourceList{}.String())
 }
 
+func TestResourceListAccumulator(t *testing.T) {
+	factory := testFactory()
+	acc := testResourceList(factory, "1", "1Gi").Accumulator()
+	acc.Add(testResourceList(factory, "2", "2Gi"))
+	assert.Equal(t, testResourceList(factory, "3", "3Gi"), acc.ToResourceList())
+
+	emptyAcc := ResourceList{}.Accumulator()
+	emptyAcc.Add(testResourceList(factory, "1", "1Gi"))
+	assert.Equal(t, testResourceList(factory, "1", "1Gi"), emptyAcc.ToResourceList())
+	assert.Equal(t, ResourceList{}, (&ResourceListAccumulator{}).ToResourceList())
+}
+
 func testResourceList(factory *ResourceListFactory, cpu string, memory string) ResourceList {
 	return factory.FromJobResourceListIgnoreUnknown(map[string]k8sResource.Quantity{
 		"cpu":    k8sResource.MustParse(cpu),

@@ -604,6 +604,11 @@ func (txn *Txn) Upsert(jobs []*Job) error {
 	// First, delete any jobs to be upserted from the sets of queued and unvalidated jobs
 	// We will replace these jobs later if they are still queued
 	if hasJobs {
+		aggregateEnabled := txn.aggregate.enabled()
+		var existingJobs []*Job
+		if aggregateEnabled {
+			existingJobs = make([]*Job, 0, len(jobs))
+		}
 		for _, job := range jobs {
 			existingJob, ok := txn.jobsById.Get(job.id)
 			if ok {
@@ -634,10 +639,13 @@ func (txn *Txn) Upsert(jobs []*Job) error {
 					txn.unvalidatedJobs = &newUnvalidatedJobs
 				}
 
-				if txn.aggregate.enabled() {
-					txn.aggregate.remove(existingJob)
+				if aggregateEnabled {
+					existingJobs = append(existingJobs, existingJob)
 				}
 			}
+		}
+		if len(existingJobs) > 0 {
+			txn.aggregate.removeAll(existingJobs)
 		}
 	}
 
@@ -833,11 +841,8 @@ func (txn *Txn) Upsert(jobs []*Job) error {
 	// Queued-demand and running-demand aggregate.
 	go func() {
 		defer wg.Done()
-		if txn.aggregate.enabled() {
-			for _, job := range jobs {
-				txn.aggregate.add(job)
-			}
-		}
+		// No-op when both aggregate types are disabled.
+		txn.aggregate.addAll(jobs)
 	}()
 
 	wg.Wait()
@@ -1093,8 +1098,20 @@ func (txn *Txn) BatchDelete(jobIds []string) error {
 	if err := txn.checkWritableTransaction(); err != nil {
 		return err
 	}
+	var deletedJobs []*Job
+	if txn.aggregate.enabled() {
+		deletedJobs = make([]*Job, 0, len(jobIds))
+	}
 	for _, id := range jobIds {
-		txn.delete(id)
+		if job, present := txn.jobsById.Get(id); present {
+			if deletedJobs != nil {
+				deletedJobs = append(deletedJobs, job)
+			}
+			txn.delete(id)
+		}
+	}
+	if len(deletedJobs) > 0 {
+		txn.aggregate.removeAll(deletedJobs)
 	}
 	return nil
 }
@@ -1104,9 +1121,6 @@ func (txn *Txn) BatchDelete(jobIds []string) error {
 func (txn *Txn) delete(jobId string) {
 	job, present := txn.jobsById.Get(jobId)
 	if present {
-		if txn.aggregate.enabled() {
-			txn.aggregate.remove(job)
-		}
 		txn.jobsById = txn.jobsById.Delete(jobId)
 		for _, run := range job.runsById {
 			txn.jobsByRunId = txn.jobsByRunId.Delete(run.id)
