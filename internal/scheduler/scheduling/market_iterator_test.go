@@ -148,5 +148,5 @@ func createJobIterator(sctx *context.SchedulingContext, queue string, prices ...
 		jctx := context.JobSchedulingContextFromJob(job)
 		jctxs = append(jctxs, jctx)
 	}
-	return NewQueuedGangIterator(sctx, NewInMemoryJobIterator(jctxs), 1000, false)
+	return NewQueuedGangIterator(sctx, "A", NewInMemoryJobIterator(jctxs), 1000, false)
 }

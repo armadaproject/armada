@@ -1508,3 +1508,16 @@ func demandAtCustomPriorityClass(demand internaltypes.ResourceList, priorityClas
 		priorityClass: demand,
 	}
 }
+
+func TestSchedulingContext_SetQueueTerminationReason(t *testing.T) {
+	sctx := &SchedulingContext{
+		QueueSchedulingContexts: map[string]*QueueSchedulingContext{
+			"A": {Queue: "A", TerminationReason: "queue scheduling rate limit exceeded"},
+			"B": {Queue: "B"},
+		},
+	}
+	sctx.SetQueueTerminationReason("maximum resources scheduled")
+	sctx.SetQueueTerminationReason("later reason")
+	assert.Equal(t, "queue scheduling rate limit exceeded", sctx.QueueSchedulingContexts["A"].TerminationReason)
+	assert.Equal(t, "maximum resources scheduled", sctx.QueueSchedulingContexts["B"].TerminationReason)
+}

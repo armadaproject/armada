@@ -32,6 +32,7 @@ var (
 	poolQueueAndResourceLabels             = []string{poolLabel, queueLabel, resourceLabel}
 	poolQueueHierarchyLabels               = []string{poolLabel, groupLabel, queueLabel, pathRootToGroupLabel, pathGroupToQueueLabel}
 	poolAndOutcomeLabels                   = []string{poolLabel, outcomeLabel, terminationReasonLabel}
+	poolQueueAndOutcomeLabels              = []string{poolLabel, queueLabel, outcomeLabel, terminationReasonLabel}
 	loopTypeAndOutcomeLabels               = []string{typeLabel, outcomeLabel}
 	nodeLabels                             = []string{poolLabel, nodeLabel, clusterLabel, nodeTypeLabel, resourceLabel, reservationLabel, schedulableLabel, overAllocatedLabel, physicalPoolLabel, capacityClassLabel, scalableUnitLabel, nodeCategoryLabel}
 	defaultType                            = "unknown"
@@ -403,6 +404,7 @@ type cycleMetrics struct {
 	preemptedJobs           *prometheus.CounterVec
 	failedJobs              *prometheus.CounterVec
 	poolSchedulingOutcome   *prometheus.CounterVec
+	queueSchedulingOutcome  *prometheus.CounterVec
 	poolSchedulingCycleTime *prometheus.HistogramVec
 	schedulingDuration      prometheus.Histogram
 	scheduleCycleOutcome    *prometheus.CounterVec
@@ -488,6 +490,14 @@ func newCycleMetrics(publisher pulsarutils.Publisher[*metricevents.Event], scala
 		poolAndOutcomeLabels,
 	)
 
+	queueSchedulingOutcome := prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: ArmadaSchedulerMetricsPrefix + "queue_scheduling_outcome",
+			Help: "Number of scheduling attempts per queue by outcome",
+		},
+		poolQueueAndOutcomeLabels,
+	)
+
 	poolSchedulingCycleTime := prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Name:    ArmadaSchedulerMetricsPrefix + "pool_scheduling_cycle_times",
@@ -513,6 +523,7 @@ func newCycleMetrics(publisher pulsarutils.Publisher[*metricevents.Event], scala
 		preemptedJobs:           preemptedJobs,
 		failedJobs:              failedJobs,
 		poolSchedulingOutcome:   poolSchedulingOutcome,
+		queueSchedulingOutcome:  queueSchedulingOutcome,
 		poolSchedulingCycleTime: poolSchedulingCycleTime,
 		schedulingDuration:      schedulingDuration,
 		scheduleCycleTime:       scheduleCycleTime,
@@ -541,6 +552,7 @@ func (m *cycleMetrics) resetLeaderMetrics() {
 	m.scheduledJobs.Reset()
 	m.failedJobs.Reset()
 	m.poolSchedulingOutcome.Reset()
+	m.queueSchedulingOutcome.Reset()
 	m.latestCycleMetrics.Store(newPerCycleMetrics())
 }
 
@@ -584,6 +596,10 @@ func (m *cycleMetrics) ReportPoolSchedulingOutcome(pool string, outcome scheduli
 	m.poolSchedulingOutcome.WithLabelValues(pool, result, terminationReason).Inc()
 }
 
+func (m *cycleMetrics) ReportQueueSchedulingOutcome(pool, queue string, reason scheduling.QueueSchedulingTerminationReason) {
+	m.queueSchedulingOutcome.WithLabelValues(pool, queue, SchedulingOutcomeSuccess, string(reason)).Inc()
+}
+
 func (m *cycleMetrics) ReportPoolSchedulingCycleTime(pool string, cycleTime time.Duration) {
 	m.poolSchedulingCycleTime.WithLabelValues(pool).Observe(float64(cycleTime.Milliseconds()))
 }
@@ -618,6 +634,7 @@ func (m *cycleMetrics) ReportSchedulerResult(ctx *armadacontext.Context, result 
 			schedContext := schedulingResult.SchedulingContext
 			if schedContext != nil {
 				for queue, queueContext := range schedContext.QueueSchedulingContexts {
+					m.ReportQueueSchedulingOutcome(pool, queue, scheduling.QueueSchedulingTerminationReasonFromString(queueContext.TerminationReason))
 					jobsConsidered := float64(len(queueContext.UnsuccessfulJobSchedulingContexts) + len(queueContext.SuccessfulJobSchedulingContexts))
 					actualShare := schedContext.FairnessCostProvider.UnweightedCostFromAllocation(queueContext.GetAllocation())
 					demand := schedContext.FairnessCostProvider.UnweightedCostFromAllocation(queueContext.Demand)
@@ -781,6 +798,7 @@ func (m *cycleMetrics) describe(ch chan<- *prometheus.Desc) {
 		m.preemptedJobs.Describe(ch)
 		m.failedJobs.Describe(ch)
 		m.poolSchedulingOutcome.Describe(ch)
+		m.queueSchedulingOutcome.Describe(ch)
 		m.poolSchedulingCycleTime.Describe(ch)
 		m.schedulingDuration.Describe(ch)
 		m.scheduleCycleTime.Describe(ch)
@@ -834,6 +852,7 @@ func (m *cycleMetrics) collect(ch chan<- prometheus.Metric) {
 		m.preemptedJobs.Collect(ch)
 		m.failedJobs.Collect(ch)
 		m.poolSchedulingOutcome.Collect(ch)
+		m.queueSchedulingOutcome.Collect(ch)
 		m.poolSchedulingCycleTime.Collect(ch)
 		m.schedulingDuration.Collect(ch)
 		m.scheduleCycleTime.Collect(ch)

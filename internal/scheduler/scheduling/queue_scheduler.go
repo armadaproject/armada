@@ -30,6 +30,8 @@ type CandidateGangIterator interface {
 	SecondPrice(priceSettingQueue string) float64
 }
 
+const noRemainingCandidateJobsTerminationReason = "no remaining candidate jobs"
+
 // QueueScheduler is responsible for choosing the order in which to attempt scheduling queued gangs.
 // Relies on GangScheduler for scheduling once a gang is chosen.
 type QueueScheduler struct {
@@ -67,7 +69,7 @@ func NewQueueScheduler(
 	}
 	gangIteratorsByQueue := make(map[string]*QueuedGangIterator, len(jobIteratorByQueue))
 	for queue, it := range jobIteratorByQueue {
-		gangIteratorsByQueue[queue] = NewQueuedGangIterator(sctx, it, maxQueueLookBack, true)
+		gangIteratorsByQueue[queue] = NewQueuedGangIterator(sctx, queue, it, maxQueueLookBack, true)
 	}
 	var candidateGangIterator CandidateGangIterator
 	if marketDriven {
@@ -206,6 +208,8 @@ func (sch *QueueScheduler) Schedule(ctx *armadacontext.Context) (*SchedulingResu
 			// If unschedulableReason indicates no more new jobs can be scheduled,
 			// instruct the underlying iterator to only yield evicted jobs from now on.
 			sctx.TerminationReason = unschedulableReason
+			// Also record the reason for queues that were never considered before the limit was hit.
+			sctx.SetQueueTerminationReason(unschedulableReason)
 			err := sch.candidateGangIterator.OnlyYieldEvicted()
 			if err != nil {
 				return nil, err
@@ -213,6 +217,7 @@ func (sch *QueueScheduler) Schedule(ctx *armadacontext.Context) (*SchedulingResu
 		} else if schedulerconstraints.IsTerminalQueueUnschedulableReason(unschedulableReason) {
 			// If unschedulableReason indicates no more new jobs can be scheduled for this queue,
 			// instruct the underlying iterator to only yield evicted jobs for this queue from now on.
+			sctx.QueueSchedulingContexts[gctx.Queue].SetTerminationReason(unschedulableReason)
 			err := sch.candidateGangIterator.OnlyYieldEvictedForQueue(gctx.Queue)
 			if err != nil {
 				return nil, err
@@ -287,7 +292,7 @@ func (sch *QueueScheduler) Schedule(ctx *armadacontext.Context) (*SchedulingResu
 	}))
 
 	if sctx.TerminationReason == "" {
-		sctx.TerminationReason = "no remaining candidate jobs"
+		sctx.TerminationReason = noRemainingCandidateJobsTerminationReason
 	}
 
 	schedulingStats := &SchedulingInformation{
@@ -317,6 +322,8 @@ type QueuedGangIterator struct {
 	skipKnownUnschedulableJobs bool
 	// Number of jobs we have seen so far.
 	jobsSeen uint
+	// Queue of the jobs yielded by this iterator.
+	queue string
 	// If the iterator should only be yielding evicted jobs
 	onlyYieldEvicted bool
 	// A non-evicted gang that was already peeked (and so consumed from the underlying iterator) when
@@ -325,9 +332,10 @@ type QueuedGangIterator struct {
 	next              *schedulercontext.GangSchedulingContext
 }
 
-func NewQueuedGangIterator(sctx *schedulercontext.SchedulingContext, it JobContextIterator, maxLookback uint, skipKnownUnschedulableJobs bool) *QueuedGangIterator {
+func NewQueuedGangIterator(sctx *schedulercontext.SchedulingContext, queue string, it JobContextIterator, maxLookback uint, skipKnownUnschedulableJobs bool) *QueuedGangIterator {
 	return &QueuedGangIterator{
 		schedulingContext:          sctx,
+		queue:                      queue,
 		queuedJobsIterator:         it,
 		maxLookback:                maxLookback,
 		skipKnownUnschedulableJobs: skipKnownUnschedulableJobs,
@@ -387,6 +395,11 @@ func (it *QueuedGangIterator) Peek() (*schedulercontext.GangSchedulingContext, e
 		if err != nil {
 			return nil, err
 		} else if jctx == nil || reflect.ValueOf(jctx).IsNil() {
+			if !it.onlyYieldEvicted && it.queue != "" {
+				if qctx, ok := it.schedulingContext.QueueSchedulingContexts[it.queue]; ok {
+					qctx.SetTerminationReason(noRemainingCandidateJobsTerminationReason)
+				}
+			}
 			return nil, nil
 		}
 
@@ -445,6 +458,11 @@ func (it *QueuedGangIterator) stopYieldingNewJobsIfLimitHit() {
 	}
 	if it.jobsSeen >= it.maxLookback {
 		it.OnlyYieldEvicted()
+		if it.queue != "" {
+			if qctx, ok := it.schedulingContext.QueueSchedulingContexts[it.queue]; ok {
+				qctx.SetTerminationReason(QueueMaxLookbackTerminationReason)
+			}
+		}
 	}
 }
 

@@ -92,6 +92,14 @@ type QueueSchedulingContext struct {
 	EvictedJobsById map[string]bool
 	// Time spent scheduling new jobs in this round.
 	TotalNewJobSchedulingTime time.Duration
+	// Why scheduling for this queue stopped in this round. Written once; the first reason wins.
+	TerminationReason string
+}
+
+func (qctx *QueueSchedulingContext) SetTerminationReason(reason string) {
+	if reason != "" && qctx.TerminationReason == "" {
+		qctx.TerminationReason = reason
+	}
 }
 
 func (qctx *QueueSchedulingContext) String() string {

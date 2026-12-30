@@ -141,3 +141,13 @@ func TestQueueSchedulingContext_RemoveJob(t *testing.T) {
 		})
 	}
 }
+
+func TestQueueSchedulingContext_SetTerminationReason(t *testing.T) {
+	qctx := &QueueSchedulingContext{}
+	qctx.SetTerminationReason("")
+	assert.Empty(t, qctx.TerminationReason)
+
+	qctx.SetTerminationReason("first")
+	qctx.SetTerminationReason("second")
+	assert.Equal(t, "first", qctx.TerminationReason)
+}

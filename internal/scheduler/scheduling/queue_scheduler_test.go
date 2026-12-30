@@ -1296,7 +1296,7 @@ func TestQueuedGangIterator(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			sctx := context.NewSchedulingContext(configuration.PoolConfig{Name: "pool"}, nil, nil, nil, testfixtures.TestResourceListFactory.MakeAllZero(), testfixtures.TestPriorityClasses)
-			it := NewQueuedGangIterator(sctx, NewInMemoryJobIterator(tc.jctxs), tc.maxLookback, false)
+			it := NewQueuedGangIterator(sctx, "A", NewInMemoryJobIterator(tc.jctxs), tc.maxLookback, false)
 			if tc.onlyYieldEvicted {
 				it.OnlyYieldEvicted()
 			}
@@ -1323,6 +1323,23 @@ func TestQueuedGangIterator(t *testing.T) {
 	}
 }
 
+func TestQueuedGangIterator_MaxLookbackSetsQueueTerminationReason(t *testing.T) {
+	sctx := context.NewSchedulingContext(configuration.PoolConfig{Name: "pool"}, nil, nil, nil, testfixtures.TestResourceListFactory.MakeAllZero(), testfixtures.TestPriorityClasses)
+	qctx := &context.QueueSchedulingContext{Queue: "A"}
+	sctx.QueueSchedulingContexts["A"] = qctx
+
+	it := NewQueuedGangIterator(sctx, "A", NewInMemoryJobIterator([]*context.JobSchedulingContext{createJctx(false), createJctx(false)}), 1, false)
+	gctx, err := it.Peek()
+	require.NoError(t, err)
+	require.NotNil(t, gctx)
+	it.Clear()
+
+	gctx, err = it.Peek()
+	require.NoError(t, err)
+	assert.Nil(t, gctx)
+	assert.Equal(t, QueueMaxLookbackTerminationReason, qctx.TerminationReason)
+}
+
 func TestQueuedGangIterator_PreservesCachedFailureDiagnostics(t *testing.T) {
 	jctxs := context.JobSchedulingContextsFromJobs(testfixtures.N1Cpu4GiJobs("A", testfixtures.PriorityClass1, 2))
 	first, next := jctxs[0], jctxs[1]
@@ -1336,7 +1353,7 @@ func TestQueuedGangIterator_PreservesCachedFailureDiagnostics(t *testing.T) {
 	require.NoError(t, sctx.AddQueueSchedulingContext("A", 1, 1, nil, internaltypes.ResourceList{}, map[string]internaltypes.ResourceList{}, internaltypes.ResourceList{}, nil))
 	sctx.UnfeasibleSchedulingKeys[first.Job.SchedulingKey()] = first
 
-	it := NewQueuedGangIterator(sctx, NewInMemoryJobIterator(jctxs[1:]), 100, true)
+	it := NewQueuedGangIterator(sctx, "A", NewInMemoryJobIterator(jctxs[1:]), 100, true)
 	gctx, err := it.Peek()
 	require.NoError(t, err)
 	assert.Nil(t, gctx)
@@ -1358,7 +1375,7 @@ func TestQueuedGangIterator_OnlyYieldEvicted_TopItemEvicted(t *testing.T) {
 	}
 
 	sctx := context.NewSchedulingContext(configuration.PoolConfig{Name: "pool"}, nil, nil, nil, testfixtures.TestResourceListFactory.MakeAllZero(), testfixtures.TestPriorityClasses)
-	it := NewQueuedGangIterator(sctx, NewInMemoryJobIterator(jctxs), 1, false)
+	it := NewQueuedGangIterator(sctx, "A", NewInMemoryJobIterator(jctxs), 1, false)
 
 	gctx, err := it.Peek()
 	require.NoError(t, err)
@@ -1382,7 +1399,7 @@ func TestQueuedGangIterator_OnlyYieldEvicted_TopItemNonEvicted(t *testing.T) {
 	}
 
 	sctx := context.NewSchedulingContext(configuration.PoolConfig{Name: "pool"}, nil, nil, nil, testfixtures.TestResourceListFactory.MakeAllZero(), testfixtures.TestPriorityClasses)
-	it := NewQueuedGangIterator(sctx, NewInMemoryJobIterator(jctxs), 1, false)
+	it := NewQueuedGangIterator(sctx, "A", NewInMemoryJobIterator(jctxs), 1, false)
 
 	gctx, err := it.Peek()
 	require.NoError(t, err)
@@ -1411,7 +1428,7 @@ func TestQueuedGangIterator_ResumeNonEvicted(t *testing.T) {
 	combined := NewMultiJobsIterator(evictedIt, newIt)
 
 	sctx := context.NewSchedulingContext(configuration.PoolConfig{Name: "pool"}, nil, nil, nil, testfixtures.TestResourceListFactory.MakeAllZero(), testfixtures.TestPriorityClasses)
-	it := NewQueuedGangIterator(sctx, combined, 0, false)
+	it := NewQueuedGangIterator(sctx, "A", combined, 0, false)
 
 	// Peek gives evicted job prior to only yield evicted
 	gctx, err := it.Peek()
@@ -1448,7 +1465,7 @@ func TestQueuedGangIterator_ResumeNonEvicted_NoEvicted(t *testing.T) {
 	combined := NewMultiJobsIterator(evictedIt, newIt)
 
 	sctx := context.NewSchedulingContext(configuration.PoolConfig{Name: "pool"}, nil, nil, nil, testfixtures.TestResourceListFactory.MakeAllZero(), testfixtures.TestPriorityClasses)
-	it := NewQueuedGangIterator(sctx, combined, 0, false)
+	it := NewQueuedGangIterator(sctx, "A", combined, 0, false)
 
 	// Peek gives new job prior to only yield evicted
 	gctx, err := it.Peek()
