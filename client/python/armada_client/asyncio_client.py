@@ -264,6 +264,49 @@ class ArmadaAsyncIOClient:
         resp = await self.job_stub.GetJobRunDetails(req)
         return resp
 
+    async def list_jobs(
+        self,
+        filters: Optional[List[job_pb2.JobFilter]] = None,
+        order: Optional[job_pb2.JobOrder] = None,
+        skip: int = 0,
+        take: int = 100,
+        active_job_sets: bool = False,
+    ) -> job_pb2.ListJobsResponse:
+        """
+        Asynchronously lists the jobs that meet the filters, in an order, a page at
+        a time.
+
+        :param filters: A job must meet every filter. None means every job.
+        :param order: How to order the jobs. If not set, newest first.
+        :param skip: How many jobs to skip, for paging.
+        :param take: The most jobs to return, up to the limit of the server.
+        :param active_job_sets: Only the jobs of job sets that are still active.
+
+        :returns: The Armada list jobs response.
+        """
+        req = job_pb2.ListJobsRequest(
+            filters=filters,
+            order=order,
+            skip=skip,
+            take=take,
+            active_job_sets=active_job_sets,
+        )
+        return await self.job_stub.ListJobs(req)
+
+    async def get_job(self, job_id: str) -> job_pb2.GetJobResponse:
+        """
+        Asynchronously gets one job, with its summary and its details read together.
+
+        Raises a grpc.RpcError with status NOT_FOUND if the server does not
+        know the job.
+
+        :param job_id: The unique job identifier.
+
+        :returns: The Armada get job response.
+        """
+        req = job_pb2.GetJobRequest(job_id=job_id)
+        return await self.job_stub.GetJob(req)
+
     async def cancel_jobs(
         self,
         queue: str,

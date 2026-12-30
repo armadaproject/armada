@@ -7,8 +7,10 @@ use tonic::transport::{Channel, ClientTlsConfig};
 use tracing::instrument;
 
 use crate::api::{
-    CancellationResult, EventStreamMessage, JobCancelRequest, JobSetCancelRequest, JobSetRequest,
-    JobSubmitRequest, JobSubmitResponse, event_client::EventClient, submit_client::SubmitClient,
+    CancellationResult, EventStreamMessage, GetJobRequest, GetJobResponse, JobCancelRequest,
+    JobSetCancelRequest, JobSetRequest, JobSubmitRequest, JobSubmitResponse, ListJobsRequest,
+    ListJobsResponse, event_client::EventClient, jobs_client::JobsClient,
+    submit_client::SubmitClient,
 };
 use crate::auth::TokenProvider;
 use crate::error::Error;
@@ -79,6 +81,7 @@ use crate::error::Error;
 pub struct ArmadaClient {
     submit_client: SubmitClient<Channel>,
     event_client: EventClient<Channel>,
+    jobs_client: JobsClient<Channel>,
     token_provider: Arc<dyn TokenProvider + Send + Sync>,
     timeout: Option<Duration>,
 }
@@ -173,7 +176,8 @@ impl ArmadaClient {
     fn from_parts(channel: Channel, token_provider: impl TokenProvider + 'static) -> Self {
         Self {
             submit_client: SubmitClient::new(channel.clone()),
-            event_client: EventClient::new(channel),
+            event_client: EventClient::new(channel.clone()),
+            jobs_client: JobsClient::new(channel),
             token_provider: Arc::new(token_provider),
             timeout: None,
         }
@@ -267,6 +271,87 @@ impl ArmadaClient {
         // `.clone()` on a tonic client is O(1) — it clones an Arc over the
         // shared channel, not the underlying connection.
         let resp = self.submit_client.clone().submit_jobs(req).await?;
+        Ok(resp.into_inner())
+    }
+
+    /// List the jobs that meet the filters, in an order, a page at a time.
+    ///
+    /// # Arguments
+    ///
+    /// * `request.filters` — a job must meet every filter; none means every job.
+    /// * `request.order` — how to order the jobs; unset means newest first.
+    /// * `request.skip` — how many jobs to skip, for paging.
+    /// * `request.take` — the most jobs to return, up to the server's limit.
+    /// * `request.active_job_sets` — only jobs of job sets that are still active.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use armada_client::{ArmadaClient, ListJobsRequest, StaticTokenProvider};
+    ///
+    /// # async fn example() -> Result<(), armada_client::Error> {
+    /// # let client = ArmadaClient::connect("http://localhost:50051", StaticTokenProvider::new("")).await?;
+    /// let response = client
+    ///     .list_jobs(ListJobsRequest { take: 10, ..Default::default() })
+    ///     .await?;
+    /// for job in &response.jobs {
+    ///     println!("{} {} {:?}", job.job_id, job.queue, job.state());
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Auth`] if the token provider fails.
+    /// - [`Error::InvalidMetadata`] if the token contains invalid header characters.
+    /// - [`Error::Grpc`] if the server returns a non-OK status.
+    #[instrument(skip(self, request))]
+    pub async fn list_jobs(&self, request: ListJobsRequest) -> Result<ListJobsResponse, Error> {
+        let token = self.token_provider.token().await?;
+        let mut req = tonic::Request::new(request);
+        if !token.is_empty() {
+            req.metadata_mut().insert("authorization", token.parse()?);
+        }
+        self.apply_timeout(&mut req);
+        let resp = self.jobs_client.clone().list_jobs(req).await?;
+        Ok(resp.into_inner())
+    }
+
+    /// Get one job with everything that is known of it: its summary, and its
+    /// details with its job spec and why its runs did not succeed.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use armada_client::{ArmadaClient, StaticTokenProvider};
+    ///
+    /// # async fn example() -> Result<(), armada_client::Error> {
+    /// # let client = ArmadaClient::connect("http://localhost:50051", StaticTokenProvider::new("")).await?;
+    /// let response = client.get_job("01abc").await?;
+    /// if let Some(job) = response.job {
+    ///     println!("{} is {:?}", job.job_id, job.state());
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Auth`] if the token provider fails.
+    /// - [`Error::InvalidMetadata`] if the token contains invalid header characters.
+    /// - [`Error::Grpc`] with `NOT_FOUND` if the server does not know the job.
+    #[instrument(skip(self, job_id))]
+    pub async fn get_job(&self, job_id: impl Into<String>) -> Result<GetJobResponse, Error> {
+        let token = self.token_provider.token().await?;
+        let mut req = tonic::Request::new(GetJobRequest {
+            job_id: job_id.into(),
+        });
+        if !token.is_empty() {
+            req.metadata_mut().insert("authorization", token.parse()?);
+        }
+        self.apply_timeout(&mut req);
+        let resp = self.jobs_client.clone().get_job(req).await?;
         Ok(resp.into_inner())
     }
 

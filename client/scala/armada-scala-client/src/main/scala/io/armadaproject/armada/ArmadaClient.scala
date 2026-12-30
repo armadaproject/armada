@@ -1,6 +1,14 @@
 package io.armadaproject.armada
 
-import api.job.{JobStatusRequest, JobStatusResponse, JobsGrpc}
+import api.job.{
+  GetJobRequest,
+  GetJobResponse,
+  JobStatusRequest,
+  JobStatusResponse,
+  JobsGrpc,
+  ListJobsRequest,
+  ListJobsResponse
+}
 import api.event.{EventGrpc, WatchRequest}
 import api.submit.{
   CancellationResult,
@@ -35,6 +43,14 @@ class ArmadaClient(channel: ManagedChannel) {
   def getJobStatus(jobId: String): JobStatusResponse = {
     val blockingStub = JobsGrpc.blockingStub(channel)
     blockingStub.getJobStatus(JobStatusRequest(jobIds = Seq(jobId)))
+  }
+
+  def listJobs(request: ListJobsRequest): ListJobsResponse = {
+    JobsGrpc.blockingStub(channel).listJobs(request)
+  }
+
+  def getJob(jobId: String): GetJobResponse = {
+    JobsGrpc.blockingStub(channel).getJob(GetJobRequest(jobId = jobId))
   }
 
   def cancelJobs(
