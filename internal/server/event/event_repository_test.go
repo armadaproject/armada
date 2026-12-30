@@ -212,10 +212,10 @@ func TestGetLastId(t *testing.T) {
 	ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 10*time.Second)
 	defer cancel()
 	withRedisEventRepository(ctx, func(r *RedisEventRepository) {
-		// Event doesn't exist- should be "0"
+		// Event doesn't exist- should be nil
 		retrievedLastId, err := r.GetLastMessageId(ctx, testQueue, jobSetName)
 		assert.NoError(t, err)
-		assert.Equal(t, "0", retrievedLastId)
+		assert.Nil(t, retrievedLastId)
 
 		// Now create the stream and fetch the events to manually determine the last id
 		err = storeEvents(ctx, r, testQueue, assigned, running)
@@ -227,7 +227,7 @@ func TestGetLastId(t *testing.T) {
 		// Assert that the test id matches
 		retrievedLastId, err = r.GetLastMessageId(ctx, testQueue, jobSetName)
 		assert.NoError(t, err)
-		assert.Equal(t, actualLastId, retrievedLastId)
+		assert.Equal(t, actualLastId, retrievedLastId.String())
 	})
 }
 
@@ -299,7 +299,7 @@ func TestReadEvents_ResumeOnAServerWithAnotherPreemptionSetting(t *testing.T) {
 
 		lastId, err := withoutFailed.GetLastMessageId(ctx, testQueue, jobSetName)
 		require.NoError(t, err)
-		assert.Equal(t, all[3].Id, lastId)
+		assert.Equal(t, all[3].Id, lastId.String())
 	})
 }
 
