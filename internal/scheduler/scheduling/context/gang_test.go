@@ -27,3 +27,52 @@ func TestNewGangSchedulingContext(t *testing.T) {
 		),
 	)
 }
+
+func TestGangSchedulingContext_SchedulingType(t *testing.T) {
+	gang := func(schedulingTypes ...SchedulingType) *GangSchedulingContext {
+		gctx := &GangSchedulingContext{}
+		for _, schedulingType := range schedulingTypes {
+			gctx.JobSchedulingContexts = append(gctx.JobSchedulingContexts, &JobSchedulingContext{
+				PodSchedulingContext: &PodSchedulingContext{SchedulingMethod: schedulingType},
+			})
+		}
+		return gctx
+	}
+	tests := map[string]struct {
+		gctx     *GangSchedulingContext
+		expected SchedulingType
+	}{
+		"single job": {
+			gctx:     gang(ScheduledWithoutPreemption),
+			expected: ScheduledWithoutPreemption,
+		},
+		"most disruptive type in the gang": {
+			gctx:     gang(ScheduledWithoutPreemption, ScheduledWithUrgencyBasedPreemption, ScheduledWithFairSharePreemption),
+			expected: ScheduledWithUrgencyBasedPreemption,
+		},
+		"jobs that were not scheduled are ignored": {
+			gctx:     gang(None, ScheduledWithFairSharePreemption),
+			expected: ScheduledWithFairSharePreemption,
+		},
+		"jobs without a pod scheduling context are ignored": {
+			gctx: &GangSchedulingContext{JobSchedulingContexts: []*JobSchedulingContext{
+				{},
+				{PodSchedulingContext: &PodSchedulingContext{SchedulingMethod: ScheduledWithoutPreemption}},
+			}},
+			expected: ScheduledWithoutPreemption,
+		},
+		"gang that was not scheduled": {
+			gctx:     gang(None, None),
+			expected: None,
+		},
+		"no jobs": {
+			gctx:     gang(),
+			expected: None,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, tc.gctx.SchedulingType())
+		})
+	}
+}

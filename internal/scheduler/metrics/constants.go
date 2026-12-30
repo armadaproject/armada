@@ -28,6 +28,8 @@ const (
 	jobShapeLabel            = "job_shape"
 	unschedulableReasonLabel = "unschedulable_reason"
 	outcomeLabel             = "outcome"
+	jobTypeLabel             = "job_type"
+	schedulingTypeLabel      = "scheduling_type"
 	terminationReasonLabel   = "termination_reason"
 	retryPolicyLabel         = "policy"
 	retryDecisionLabel       = "decision"
@@ -37,6 +39,9 @@ const (
 
 	SchedulingOutcomeSuccess = "success"
 	SchedulingOutcomeFailure = "failure"
+
+	newJobType      = "new"
+	existingJobType = "existing"
 
 	// Job state strings
 	queued    = "queued"

@@ -1,6 +1,7 @@
 package context
 
 import (
+	"slices"
 	"time"
 
 	"github.com/armadaproject/armada/internal/scheduler/internaltypes"
@@ -45,6 +46,29 @@ func NewGangSchedulingContext(jctxs []*JobSchedulingContext) *GangSchedulingCont
 		AllJobsEvicted:            allJobsEvicted,
 		RequestsFloatingResources: requestsFloatingResources,
 	}
+}
+
+var schedulingTypeOrdering = []SchedulingType{
+	None,
+	Rescheduled,
+	ScheduledWithoutPreemption,
+	ScheduledWithFairSharePreemption,
+	ScheduledWithUrgencyBasedPreemption,
+	ScheduledWithFairShareAndUrgencyPreemption,
+	ScheduledWithFairnessOptimiser,
+}
+
+// SchedulingType returns how the gang was scheduled.
+// Each job in a gang is scheduled separately and can use a different method, so take the highest method based on schedulingTypeOrdering
+func (gctx *GangSchedulingContext) SchedulingType() SchedulingType {
+	schedulingType := None
+	for _, jctx := range gctx.JobSchedulingContexts {
+		if pctx := jctx.PodSchedulingContext; pctx != nil &&
+			slices.Index(schedulingTypeOrdering, pctx.SchedulingMethod) > slices.Index(schedulingTypeOrdering, schedulingType) {
+			schedulingType = pctx.SchedulingMethod
+		}
+	}
+	return schedulingType
 }
 
 // JobIds returns a sliced composed of the ids of the jobs that make up the gang.

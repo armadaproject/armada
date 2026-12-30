@@ -19,6 +19,7 @@ import (
 	"github.com/armadaproject/armada/internal/common/pulsarutils"
 	"github.com/armadaproject/armada/internal/scheduler/configuration"
 	"github.com/armadaproject/armada/internal/scheduler/internaltypes"
+	"github.com/armadaproject/armada/internal/scheduler/nodedb"
 	"github.com/armadaproject/armada/internal/scheduler/scheduling"
 	"github.com/armadaproject/armada/internal/scheduler/scheduling/context"
 	"github.com/armadaproject/armada/internal/scheduler/scheduling/fairness"
@@ -209,6 +210,58 @@ func TestReportOutcomes(t *testing.T) {
 	assert.Equal(t, 1.0, errorOutcome)
 }
 
+func TestReportPerQueueGangStats(t *testing.T) {
+	config := testfixtures.TestSchedulingConfig()
+	nodeDb, err := nodedb.NewNodeDb(config.PriorityClasses, config.IndexedResources, config.IndexedTaints, config.IndexedNodeLabels, config.WellKnownNodeTypes, testfixtures.TestResourceListFactory)
+	require.NoError(t, err)
+	result := scheduling.SchedulerResult{
+		PoolResults: []*scheduling.PoolSchedulingResult{{
+			Name: "pool1",
+			SchedulingResult: &scheduling.SchedulingResult{
+				AdditionalSchedulingInfo: &scheduling.SchedulingInformation{
+					NodeDb: nodeDb,
+					StatsPerQueue: map[string]scheduling.QueueStats{
+						"queue1": {
+							NewGangs: scheduling.GangAttemptStats{BySchedulingType: map[context.SchedulingType]scheduling.AttemptStats{
+								context.ScheduledWithoutPreemption:       {Count: 2, Time: 20 * time.Millisecond},
+								context.ScheduledWithFairSharePreemption: {Count: 1, Time: 10 * time.Millisecond},
+								context.None:                             {Count: 2, Time: 10 * time.Millisecond},
+							}},
+							ExistingGangs: scheduling.GangAttemptStats{BySchedulingType: map[context.SchedulingType]scheduling.AttemptStats{
+								context.Rescheduled: {Count: 2, Time: 5 * time.Millisecond},
+							}},
+						},
+					},
+				},
+			},
+		}},
+	}
+
+	m := newCycleMetrics(pulsarutils.NoOpPublisher[*metricevents.Event]{}, "")
+	m.ReportSchedulerResult(armadacontext.Background(), result)
+	cycle := m.latestCycleMetrics.Load()
+
+	tests := map[string]struct {
+		gauge    *prometheus.GaugeVec
+		labels   []string
+		expected float64
+	}{
+		"new jobs scheduled without preemption":    {cycle.gangsConsidered, []string{"pool1", "queue1", newJobType, "no-preemption"}, 2},
+		"new jobs scheduled with fair share":       {cycle.gangsConsidered, []string{"pool1", "queue1", newJobType, "fairshare"}, 1},
+		"new jobs failed":                          {cycle.gangsConsidered, []string{"pool1", "queue1", newJobType, "none"}, 2},
+		"existing jobs rescheduled":                {cycle.gangsConsidered, []string{"pool1", "queue1", existingJobType, "rescheduled"}, 2},
+		"time spent scheduling without preemption": {cycle.perQueueCycleTime, []string{"pool1", "queue1", newJobType, "no-preemption"}, 20},
+		"time spent scheduling with fair share":    {cycle.perQueueCycleTime, []string{"pool1", "queue1", newJobType, "fairshare"}, 10},
+		"time spent failing new jobs":              {cycle.perQueueCycleTime, []string{"pool1", "queue1", newJobType, "none"}, 10},
+		"time spent rescheduling existing jobs":    {cycle.perQueueCycleTime, []string{"pool1", "queue1", existingJobType, "rescheduled"}, 5},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, testutil.ToFloat64(tc.gauge.WithLabelValues(tc.labels...)))
+		})
+	}
+}
+
 func TestReportSubmitCheckDuration(t *testing.T) {
 	m := newCycleMetrics(pulsarutils.NoOpPublisher[*metricevents.Event]{}, "")
 
@@ -300,7 +353,7 @@ func TestResetLeaderMetrics_ResetsLatestCycleMetrics(t *testing.T) {
 	testResetGauge(func(metrics *cycleMetrics) *prometheus.GaugeVec { return m.latestCycleMetrics.Load().demand }, poolQueueLabelValues)
 	testResetGauge(func(metrics *cycleMetrics) *prometheus.GaugeVec { return m.latestCycleMetrics.Load().constrainedDemand }, poolQueueLabelValues)
 	testResetGauge(func(metrics *cycleMetrics) *prometheus.GaugeVec { return m.latestCycleMetrics.Load().shortJobPenalty }, poolQueueLabelValues)
-	testResetGauge(func(metrics *cycleMetrics) *prometheus.GaugeVec { return m.latestCycleMetrics.Load().gangsConsidered }, poolQueueLabelValues)
+	testResetGauge(func(metrics *cycleMetrics) *prometheus.GaugeVec { return m.latestCycleMetrics.Load().gangsConsidered }, append(poolQueueLabelValues, newJobType, "no-preemption"))
 	testResetGauge(func(metrics *cycleMetrics) *prometheus.GaugeVec { return m.latestCycleMetrics.Load().gangsScheduled }, poolQueueLabelValues)
 	testResetGauge(func(metrics *cycleMetrics) *prometheus.GaugeVec {
 		return m.latestCycleMetrics.Load().firstGangQueuePosition
@@ -308,7 +361,7 @@ func TestResetLeaderMetrics_ResetsLatestCycleMetrics(t *testing.T) {
 	testResetGauge(func(metrics *cycleMetrics) *prometheus.GaugeVec {
 		return m.latestCycleMetrics.Load().lastGangQueuePosition
 	}, poolQueueLabelValues)
-	testResetGauge(func(metrics *cycleMetrics) *prometheus.GaugeVec { return m.latestCycleMetrics.Load().perQueueCycleTime }, poolQueueLabelValues)
+	testResetGauge(func(metrics *cycleMetrics) *prometheus.GaugeVec { return m.latestCycleMetrics.Load().perQueueCycleTime }, append(poolQueueLabelValues, newJobType, "no-preemption"))
 	testResetGauge(func(metrics *cycleMetrics) *prometheus.GaugeVec { return m.latestCycleMetrics.Load().loopNumber }, poolLabelValues)
 	testResetGauge(func(metrics *cycleMetrics) *prometheus.GaugeVec { return m.latestCycleMetrics.Load().evictedJobs }, poolQueueLabelValues)
 	testResetGauge(func(metrics *cycleMetrics) *prometheus.GaugeVec { return m.latestCycleMetrics.Load().evictedResources }, poolQueueResourceLabelValues)
@@ -347,11 +400,11 @@ func TestDisableLeaderMetrics(t *testing.T) {
 		m.ReportMainLoopCycleCompleted(20*time.Millisecond, true, Reconciliation)
 		m.poolSchedulingCycleTime.WithLabelValues("pool1").Observe(float64(1000))
 		m.poolSchedulingOutcome.WithLabelValues("pool1", SchedulingOutcomeSuccess, "reason")
-		m.latestCycleMetrics.Load().gangsConsidered.WithLabelValues("pool1", "queue1").Inc()
+		m.latestCycleMetrics.Load().gangsConsidered.WithLabelValues("pool1", "queue1", newJobType, "no-preemption").Inc()
 		m.latestCycleMetrics.Load().gangsScheduled.WithLabelValues("pool1", "queue1").Inc()
 		m.latestCycleMetrics.Load().firstGangQueuePosition.WithLabelValues("pool1", "queue1").Inc()
 		m.latestCycleMetrics.Load().lastGangQueuePosition.WithLabelValues("pool1", "queue1").Inc()
-		m.latestCycleMetrics.Load().perQueueCycleTime.WithLabelValues("pool1", "queue1").Inc()
+		m.latestCycleMetrics.Load().perQueueCycleTime.WithLabelValues("pool1", "queue1", newJobType, "no-preemption").Inc()
 		m.latestCycleMetrics.Load().loopNumber.WithLabelValues("pool1").Inc()
 		m.latestCycleMetrics.Load().evictedJobs.WithLabelValues("pool1", "queue1").Inc()
 		m.latestCycleMetrics.Load().evictedResources.WithLabelValues("pool1", "queue1", "cpu").Inc()

@@ -228,11 +228,7 @@ func (sch *QueueScheduler) Schedule(ctx *armadacontext.Context) (*SchedulingResu
 		}
 		stats := statsPerQueue[gctx.Queue]
 
-		stats.GangsConsidered++
 		stats.JobsConsidered += gctx.Cardinality()
-		if scheduledOk {
-			stats.GangsScheduled++
-		}
 
 		if stats.FirstGangConsideredSampleJobId == "" {
 			stats.FirstGangConsideredSampleJobId = gctx.FirstJobId()
@@ -258,7 +254,15 @@ func (sch *QueueScheduler) Schedule(ctx *armadacontext.Context) (*SchedulingResu
 			}
 		}
 
-		stats.Time += duration
+		schedulingType := schedulercontext.None
+		if scheduledOk {
+			schedulingType = gctx.SchedulingType()
+		}
+		if gctx.AllJobsEvicted {
+			stats.RecordExistingJobScheduling(duration, schedulingType)
+		} else {
+			stats.RecordNewJobScheduling(duration, schedulingType)
+		}
 		statsPerQueue[gctx.Queue] = stats
 		if duration.Seconds() > 1 {
 			ctx.Infof("Slow schedule: queue %s, gang cardinality %d, sample job id %s, time %fs", gctx.Queue, gctx.Cardinality(), gctx.FirstJobId(), duration.Seconds())
@@ -272,9 +276,9 @@ func (sch *QueueScheduler) Schedule(ctx *armadacontext.Context) (*SchedulingResu
 			"firstGangConsideredSampleJobId=%s, firstGangConsideredResult=%s, firstGangConsideredQueuePosition=%d, "+
 			"lastGangScheduledSampleJobId=%s, lastGangScheduledQueuePosition=%d, lastGangScheduledQueueCost=%f,"+
 			"lastGangScheduledResources=%s, lastGangScheduledQueueResources=%s, time=%fs}",
-			s.GangsConsidered,
+			s.GangsConsidered(),
 			s.JobsConsidered,
-			s.GangsScheduled,
+			s.GangsScheduled(),
 			s.FirstGangConsideredSampleJobId,
 			s.FirstGangConsideredResult,
 			s.FirstGangConsideredQueuePosition,
@@ -283,7 +287,7 @@ func (sch *QueueScheduler) Schedule(ctx *armadacontext.Context) (*SchedulingResu
 			s.LastGangScheduledQueueCost,
 			s.LastGangScheduledResources.String(),
 			s.LastGangScheduledQueueResources.String(),
-			s.Time.Seconds())
+			s.TotalTime().Seconds())
 	}))
 
 	if sctx.TerminationReason == "" {
