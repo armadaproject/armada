@@ -1,4 +1,4 @@
-ARG NODE_BUILD_IMAGE=node:22.12-bullseye
+ARG NODE_BUILD_IMAGE=node:24.24.0-bookworm
 ARG OPENAPI_BUILD_IMAGE=openapitools/openapi-generator-cli:v5.4.0
 ARG BASE_IMAGE=alpine:3.21.3
 
