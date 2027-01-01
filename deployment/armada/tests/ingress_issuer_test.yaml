@@ -1,0 +1,97 @@
+suite: Ingress cert-manager issuer annotations
+templates:
+  - templates/ingress.yaml
+  - templates/ingressrest.yaml
+set:
+  hostnames:
+    - armada.example.test
+tests:
+  - it: sets both ClusterIssuer annotations from clusterIssuer
+    set:
+      clusterIssuer: shared
+    asserts:
+      - equal:
+          path: metadata.annotations["certmanager.k8s.io/cluster-issuer"]
+          value: shared
+      - equal:
+          path: metadata.annotations["cert-manager.io/cluster-issuer"]
+          value: shared
+      - notExists:
+          path: metadata.annotations["cert-manager.io/issuer"]
+
+  - it: uses a namespaced Issuer from ingress.annotations and drops the ClusterIssuer annotations
+    set:
+      ingress:
+        annotations:
+          cert-manager.io/issuer: local
+    asserts:
+      - equal:
+          path: metadata.annotations["cert-manager.io/issuer"]
+          value: local
+      - notExists:
+          path: metadata.annotations["certmanager.k8s.io/cluster-issuer"]
+      - notExists:
+          path: metadata.annotations["cert-manager.io/cluster-issuer"]
+---
+# Rendering stops at the first error, so each template needs its own suite for the failing cases.
+suite: gRPC Ingress rejects invalid issuer settings
+templates:
+  - templates/ingress.yaml
+set:
+  hostnames:
+    - armada.example.test
+tests:
+  - it: fails when neither clusterIssuer nor a namespaced Issuer is set
+    asserts:
+      - failedTemplate:
+          errorMessage: A value is required for .Values.clusterIssuer
+
+  - it: fails when both clusterIssuer and a namespaced Issuer are set
+    set:
+      clusterIssuer: shared
+      ingress:
+        annotations:
+          cert-manager.io/issuer: local
+    asserts:
+      - failedTemplate:
+          errorMessage: Set either clusterIssuer or ingress.annotations[cert-manager.io/issuer], not both
+
+  - it: fails when the namespaced Issuer annotation is empty
+    set:
+      ingress:
+        annotations:
+          cert-manager.io/issuer: ""
+    asserts:
+      - failedTemplate:
+          errorMessage: ingress.annotations[cert-manager.io/issuer] must not be empty
+---
+suite: REST Ingress rejects invalid issuer settings
+templates:
+  - templates/ingressrest.yaml
+set:
+  hostnames:
+    - armada.example.test
+tests:
+  - it: fails when neither clusterIssuer nor a namespaced Issuer is set
+    asserts:
+      - failedTemplate:
+          errorMessage: A value is required for .Values.clusterIssuer
+
+  - it: fails when both clusterIssuer and a namespaced Issuer are set
+    set:
+      clusterIssuer: shared
+      ingress:
+        annotations:
+          cert-manager.io/issuer: local
+    asserts:
+      - failedTemplate:
+          errorMessage: Set either clusterIssuer or ingress.annotations[cert-manager.io/issuer], not both
+
+  - it: fails when the namespaced Issuer annotation is empty
+    set:
+      ingress:
+        annotations:
+          cert-manager.io/issuer: ""
+    asserts:
+      - failedTemplate:
+          errorMessage: ingress.annotations[cert-manager.io/issuer] must not be empty
