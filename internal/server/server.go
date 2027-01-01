@@ -90,6 +90,9 @@ func Serve(ctx *armadacontext.Context, config *configuration.ArmadaConfig, healt
 		return errors.WithMessage(err, "error creating postgres pool")
 	}
 	defer dbPool.Close()
+	if err := database.RegisterPoolMetrics(prometheus.DefaultRegisterer, dbPool, database.MainDatabase); err != nil {
+		return err
+	}
 
 	var queryDb queryapi.QueryDB = dbPool
 	if config.QueryApi.Mirror.Enabled {
@@ -102,6 +105,9 @@ func Serve(ctx *armadacontext.Context, config *configuration.ArmadaConfig, healt
 			// In-flight mirror queries use a detached context, so shutdown may
 			// block here for up to the mirror query timeout while they drain.
 			defer mirrorPool.Close()
+			if err := database.RegisterPoolMetrics(prometheus.DefaultRegisterer, mirrorPool, "queryapi_mirror"); err != nil {
+				log.WithError(err).Warn("failed to register query api mirror pool metrics")
+			}
 			queryDb = queryapi.NewMirroringDB(dbPool, mirrorPool, config.QueryApi.Mirror.MaxInFlight)
 		}
 	}
