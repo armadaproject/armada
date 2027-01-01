@@ -18,6 +18,7 @@ import (
 	"github.com/armadaproject/armada/internal/common/armadacontext"
 	"github.com/armadaproject/armada/internal/common/armadaerrors"
 	"github.com/armadaproject/armada/internal/common/auth/permission"
+	"github.com/armadaproject/armada/internal/common/ctxkeys"
 	log "github.com/armadaproject/armada/internal/common/logging"
 	commonMocks "github.com/armadaproject/armada/internal/common/mocks"
 	"github.com/armadaproject/armada/internal/common/util"
@@ -82,7 +83,7 @@ func TestSubmit_Success(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 5*time.Second)
-			ctx = armadacontext.WithValue(ctx, "principal", testfixtures.DefaultPrincipal)
+			ctx = armadacontext.WithValue(ctx, ctxkeys.PrincipalKey, testfixtures.DefaultPrincipal)
 
 			server, mockedObjects := createTestServer(t)
 
@@ -228,7 +229,7 @@ func TestCancelJobs(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 5*time.Second)
-			ctx = armadacontext.WithValue(ctx, "principal", testfixtures.DefaultPrincipal)
+			ctx = armadacontext.WithValue(ctx, ctxkeys.PrincipalKey, testfixtures.DefaultPrincipal)
 
 			server, mockedObjects := createTestServer(t)
 
@@ -278,7 +279,7 @@ func TestCancelJobs_RequestFieldsLoggedOnOneLine(t *testing.T) {
 
 	ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 5*time.Second)
 	defer cancel()
-	ctx = armadacontext.WithValue(ctx, "principal", testfixtures.DefaultPrincipal)
+	ctx = armadacontext.WithValue(ctx, ctxkeys.PrincipalKey, testfixtures.DefaultPrincipal)
 	server, mockedObjects := createTestServer(t)
 	mockedObjects.queueRepo.EXPECT().GetQueue(ctx, gomock.Any()).Return(testfixtures.DefaultQueue, nil).AnyTimes()
 	mockedObjects.authorizer.EXPECT().AuthorizeQueueAction(ctx, gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
@@ -341,7 +342,7 @@ func TestPreemptJobs(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 5*time.Second)
-			ctx = armadacontext.WithValue(ctx, "principal", testfixtures.DefaultPrincipal)
+			ctx = armadacontext.WithValue(ctx, ctxkeys.PrincipalKey, testfixtures.DefaultPrincipal)
 
 			server, mockedObjects := createTestServer(t)
 
@@ -539,7 +540,7 @@ func TestReprioritizeJobs(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := armadacontext.WithTimeout(armadacontext.Background(), 5*time.Second)
-			ctx = armadacontext.WithValue(ctx, "principal", testfixtures.DefaultPrincipal)
+			ctx = armadacontext.WithValue(ctx, ctxkeys.PrincipalKey, testfixtures.DefaultPrincipal)
 
 			server, mockedObjects := createTestServer(t)
 
