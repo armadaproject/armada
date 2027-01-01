@@ -306,6 +306,13 @@ var BidPriceCacheLastRefreshDesc = prometheus.NewDesc(
 	nil,
 )
 
+var StoppingJobsDesc = prometheus.NewDesc(
+	MetricPrefix+"scheduler_stopping_jobs",
+	"Number of jobs that wait for the pod of their run to stop after the scheduler preempted or cancelled them",
+	[]string{"pool", "cause"},
+	nil,
+)
+
 var (
 	queueLabelMetricName        = MetricPrefix + "queue_labels"
 	queueLabelMetricDescription = "Queue labels"
@@ -354,6 +361,7 @@ var AllDescs = []*prometheus.Desc{
 	QueuePriceBandPhaseBidDesc,
 	JobDBCumulativeInternedStrings,
 	BidPriceCacheLastRefreshDesc,
+	StoppingJobsDesc,
 }
 
 func Describe(out chan<- *prometheus.Desc) {
@@ -477,6 +485,10 @@ func NewPoolInfoMetric(pool string) prometheus.Metric {
 
 func NewBidPriceCacheLastRefreshMetric(t time.Time) prometheus.Metric {
 	return prometheus.MustNewConstMetric(BidPriceCacheLastRefreshDesc, prometheus.GaugeValue, float64(t.Unix()))
+}
+
+func NewStoppingJobsMetric(value int, pool string, cause string) prometheus.Metric {
+	return prometheus.MustNewConstMetric(StoppingJobsDesc, prometheus.GaugeValue, float64(value), pool, cause)
 }
 
 func NewQueueSizeMetric(value int, queue string, state string) prometheus.Metric {
