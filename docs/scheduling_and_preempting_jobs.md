@@ -136,6 +136,8 @@ Jobs that explicitly set a termination period higher than the limit will be reje
 
 The scheduler setting `scheduling.awaitPodTermination` controls when a preempted or cancelled job ends. When the setting is false, the scheduler ends the job in the cycle of the decision, and the pod stops later. When the setting is true, the scheduler requests the stop of the run and ends the job after the pod stops. A cancelled job holds its resources until the pod stops, and a preempted job gives them to the preempting job at the decision. Watchers receive `JobPreemptedEvent` or `JobCancelledEvent` after the `SIGTERM` handler of the pod ends. The default is false. For the events of each step, see [End after the pod stops](developer/job-lifecycle-events.md#end-after-the-pod-stops).
 
+When the setting is true, the retry policy of the job decides about a preemption after the pod stops. A policy with a rule for the category `preemption`, or with the default action `Retry`, queues the job again while the retry limits allow it. Watchers then receive `JobPreemptedEvent` with `Retryable` true, and the job gets a new run. A gang job, a fail-fast job, and a job with a cancel request end as preempted. For the rules and the limits, see [retry_policies.md](retry_policies.md). When an executor is lost, the scheduler ends the stop without the pod, and a retried job can meet its old pod under the same name. The pod create then fails, and the executor returns the lease. Each returned lease counts as an attempt, so the job fails when its attempts reach `scheduling.maxRetries` plus 1. The server setting `submission.runScopedPodNames` gives each run its own pod name, so a retried job never meets its old pod. It applies to the jobs that are submitted after you set it.
+
 #### Rollout
 
 Deploy the components in this order:
@@ -159,6 +161,8 @@ Roll back in this order:
 3. Roll back the scheduler if necessary.
 
 Do step 2 before step 3. A scheduler of an earlier version leases a run with a stop request again after its pod stops, and the executor creates a second pod. Do not roll back the scheduler ingester while a job waits for its pod. A scheduler ingester of an earlier version does not write the stop time, so the job does not end.
+
+A job that a retry policy queued again after a preemption request through the API needs one more check before step 3. If the job is still queued, a scheduler of an earlier version acts on the old request again and ends the job as preempted. To keep the job, wait until it has a new run. The gauge does not count these jobs.
 
 #### Metrics
 
