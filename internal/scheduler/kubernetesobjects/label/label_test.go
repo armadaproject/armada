@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
 )
 
 func TestMatchNodeSelectorTermsMatch(t *testing.T) {
@@ -19,12 +20,12 @@ func TestMatchNodeSelectorTermsNoMatch(t *testing.T) {
 	assert.Nil(t, err)
 }
 
-func testNodeSelector() *v1.NodeSelector {
-	return &v1.NodeSelector{
+func testNodeSelector() *nodeaffinity.LazyErrorNodeSelector {
+	return nodeaffinity.NewLazyErrorNodeSelector(&v1.NodeSelector{
 		NodeSelectorTerms: []v1.NodeSelectorTerm{
 			{
 				MatchExpressions: []v1.NodeSelectorRequirement{{Key: "key", Operator: v1.NodeSelectorOpIn, Values: []string{"val"}}},
 			},
 		},
-	}
+	})
 }

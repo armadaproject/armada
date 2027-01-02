@@ -4,8 +4,12 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	v1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/armadaproject/armada/internal/scheduler/configuration"
+	"github.com/armadaproject/armada/internal/scheduler/internaltypes"
 	"github.com/armadaproject/armada/internal/scheduler/testfixtures"
 )
 
@@ -50,4 +54,50 @@ func TestJobSchedulingContext_IsHomePool(t *testing.T) {
 	job = job.WithNewRun("executor", "node-id", "node", "other", 1).WithQueued(true)
 	jctx = &JobSchedulingContext{Job: job}
 	assert.True(t, jctx.IsHomeJob(testfixtures.TestPool))
+}
+
+func TestJobSchedulingContext_RequiredNodeAffinity(t *testing.T) {
+	nodeWithLabel := func(value string) *v1.Node {
+		return &v1.Node{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"key": value}}}
+	}
+	requiring := func(operator v1.NodeSelectorOperator) *internaltypes.PodRequirements {
+		return &internaltypes.PodRequirements{
+			Affinity: &v1.Affinity{
+				NodeAffinity: &v1.NodeAffinity{
+					RequiredDuringSchedulingIgnoredDuringExecution: &v1.NodeSelector{
+						NodeSelectorTerms: []v1.NodeSelectorTerm{{
+							MatchExpressions: []v1.NodeSelectorRequirement{{Key: "key", Operator: operator, Values: []string{"value"}}},
+						}},
+					},
+				},
+			},
+		}
+	}
+
+	jctx := &JobSchedulingContext{PodRequirements: &internaltypes.PodRequirements{}}
+	nodeSelector, parsed := jctx.RequiredNodeAffinity()
+	assert.Nil(t, nodeSelector)
+	assert.Nil(t, parsed)
+
+	jctx.PodRequirements = requiring(v1.NodeSelectorOpIn)
+	nodeSelector, parsed = jctx.RequiredNodeAffinity()
+	assert.Same(t, jctx.PodRequirements.GetAffinityNodeSelector(), nodeSelector)
+	matches, err := parsed.Match(nodeWithLabel("value"))
+	require.NoError(t, err)
+	assert.True(t, matches)
+	matches, err = parsed.Match(nodeWithLabel("other"))
+	require.NoError(t, err)
+	assert.False(t, matches)
+
+	// The selector is parsed once for all the nodes it is matched against.
+	_, again := jctx.RequiredNodeAffinity()
+	assert.Same(t, parsed, again)
+
+	// New requirements are parsed again.
+	jctx.PodRequirements = requiring(v1.NodeSelectorOpNotIn)
+	nodeSelector, parsed = jctx.RequiredNodeAffinity()
+	assert.Same(t, jctx.PodRequirements.GetAffinityNodeSelector(), nodeSelector)
+	matches, err = parsed.Match(nodeWithLabel("value"))
+	require.NoError(t, err)
+	assert.False(t, matches)
 }

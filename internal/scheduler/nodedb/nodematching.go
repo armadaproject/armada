@@ -181,7 +181,7 @@ func StaticJobRequirementsMet(node *internaltypes.Node, jctx *schedulercontext.J
 		return matches, reason, nil
 	}
 
-	matches, reason, err := NodeAffinityRequirementsMet(node, jctx.PodRequirements.GetAffinityNodeSelector())
+	matches, reason, err := NodeAffinityRequirementsMet(node, jctx)
 	if !matches || err != nil {
 		return matches, reason, err
 	}
@@ -246,9 +246,10 @@ func NodeSelectorRequirementsMet(nodeLabelGetter func(string) (string, bool), un
 	return true, nil
 }
 
-func NodeAffinityRequirementsMet(node *internaltypes.Node, nodeSelector *v1.NodeSelector) (bool, PodRequirementsNotMetReason, error) {
+func NodeAffinityRequirementsMet(node *internaltypes.Node, jctx *schedulercontext.JobSchedulingContext) (bool, PodRequirementsNotMetReason, error) {
+	nodeSelector, parsedNodeSelector := jctx.RequiredNodeAffinity()
 	if nodeSelector != nil {
-		matchesNodeSelector, err := node.MatchNodeSelectorTerms(nodeSelector)
+		matchesNodeSelector, err := node.MatchNodeSelectorTerms(parsedNodeSelector)
 		if err != nil {
 			return false, nil, err
 		}
