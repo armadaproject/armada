@@ -6,6 +6,7 @@ import (
 
 	"github.com/apache/pulsar-client-go/pulsar"
 	"github.com/go-viper/mapstructure/v2"
+	"github.com/gogo/protobuf/types"
 	"github.com/stretchr/testify/assert"
 	"k8s.io/apimachinery/pkg/api/resource"
 )
@@ -115,6 +116,32 @@ func TestQuantityDecodeHook(t *testing.T) {
 }
 
 // optInType opts in to string decoding via StringConfigUnmarshaler.
+func TestProtoDurationDecodeHook(t *testing.T) {
+	tests := map[string]HookTest{
+		"minutes": {
+			value:    "5m",
+			expected: types.Duration{Seconds: 300},
+		},
+		"fractional seconds": {
+			value:    "1.5s",
+			expected: types.Duration{Seconds: 1, Nanos: 500000000},
+		},
+		"compound": {
+			value:    "1h30m",
+			expected: types.Duration{Seconds: 5400},
+		},
+		"no unit": {
+			value:       "300",
+			expectError: true,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			runHookTest(t, tc, reflect.TypeOf(types.Duration{}), ProtoDurationDecodeHook())
+		})
+	}
+}
+
 type optInType struct{ Name string }
 
 func (o *optInType) UnmarshalConfigString(s string) error {

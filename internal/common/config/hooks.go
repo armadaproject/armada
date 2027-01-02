@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/apache/pulsar-client-go/pulsar"
 	"github.com/go-viper/mapstructure/v2"
+	"github.com/gogo/protobuf/types"
 	"github.com/pkg/errors"
 	"github.com/spf13/viper"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -18,6 +20,7 @@ var CustomHooks = []viper.DecoderConfigOption{
 	addDecodeHook(PulsarCompressionTypeHookFunc()),
 	addDecodeHook(PulsarCompressionLevelHookFunc()),
 	addDecodeHook(QuantityDecodeHook()),
+	addDecodeHook(ProtoDurationDecodeHook()),
 	addDecodeHook(StringConfigUnmarshalerHook()),
 }
 
@@ -113,6 +116,25 @@ func QuantityDecodeHook() mapstructure.DecodeHookFuncType {
 			return data, nil
 		}
 		return resource.ParseQuantity(fmt.Sprintf("%v", data))
+	}
+}
+
+// ProtoDurationDecodeHook decodes a duration string in time.ParseDuration's
+// format, such as "5m" or "1h30m", into a protobuf Duration.
+func ProtoDurationDecodeHook() mapstructure.DecodeHookFuncType {
+	return func(
+		f reflect.Type,
+		t reflect.Type,
+		data interface{},
+	) (interface{}, error) {
+		if f.Kind() != reflect.String || t != reflect.TypeOf(types.Duration{}) {
+			return data, nil
+		}
+		d, err := time.ParseDuration(reflect.ValueOf(data).String())
+		if err != nil {
+			return nil, err
+		}
+		return *types.DurationProto(d), nil
 	}
 }
 
